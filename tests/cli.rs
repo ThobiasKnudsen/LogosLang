@@ -610,6 +610,12 @@ fn a_function_of_a_type_builds_takes_and_gives_values_of_that_type() {
         "t := type ( x := pub i32, f := static pub fn () -> t ( return t (x + y, 1) ), y := pub i32 )",
         &[("v := t (4, 6), w := v.f(), print «{w.x} {w.y}»", "10 1\n")],
     );
+    // The parameters of one are laid out once the type is.
+    assert_prints(&[(
+        "t := type ( x := pub mut i32, f := static pub fn (p := t, q := i64) -> i64 ( q ) ), \
+         print «{t.f.input.size_bytes}»",
+        "24",
+    )]);
 }
 
 /// A function that may fail gives its type's value or the error, and one that takes such a union
@@ -884,6 +890,30 @@ fn functions_of_a_type_that_call_each_other_know_what_the_other_does() {
             ),
             &[("print «{t.k (1)}», a = 5, print «{t.k (1)}»", "1\n5\n")],
         );
+    }
+}
+
+/// A freed place takes a new value where a function writes it, also where the call stands in one
+/// read before that write is: the value is the place's, and is freed with it. It takes none where
+/// the function only reads, one of two that call each other included (›`free` and `move` end a
+/// name; no drop flag‹ [[R60]]).
+#[test]
+fn a_freed_place_takes_a_new_value_only_from_a_function_that_writes_it() {
+    let freed = |functions: &str, call: &str| {
+        format!(
+            "t := type ( x := pub mut i32, free := static pub fn () -> void ( print «end {{x}}» ), \
+             {functions} ), w := mut t (1), \
+             p := try alloc 1 of (mut t (4)), p@.free(), print «{{{call}}}», p@.free()"
+        )
+    };
+    let writes = "f := static pub fn (n := i32, q := @(mut t)) -> i32 ( \
+                  if n > 0 ( return g(n - 1, q) ), x = 8, x ), \
+                  g := static pub fn (n := i32, q := @(mut t)) -> i32 ( q@.f(n, q) )";
+    assert_prints(&[(&freed(writes, "w.f(1, p)"), "end 4\n8\nend 8\nend 1")]);
+    let reads = "f := static pub fn (n := i32) -> i32 ( if n == 0 ( return x ), g(n - 1) ), \
+                 g := static pub fn (n := i32) -> i32 ( if n == 0 ( return x ), f(n - 1) )";
+    for call in ["p@.f(0)", "p@.g(0)"] {
+        assert_refused(&[(&freed(reads, call), "run error: no value holds this field here")]);
     }
 }
 
@@ -1210,6 +1240,19 @@ fn a_freed_name_is_dead_to_a_ring_through_the_function_that_declares_it() {
             (&deep(members, "a + b"), "error: `b` is dead here"),
         ]);
     }
+    // `g` hands on to `e`, read already, the name `d` then gives it.
+    let e = "e := static pub fn (n := i32) -> i32 ( if n == 20 ( return g(n - 1) ), n )";
+    let g = "g := static pub fn (n := i32) -> i32 ( \
+             if n == 20 ( return d(n - 1) ), if n == 21 ( return e(n - 1) ), n )";
+    let d = "d := static pub fn (n := i32) -> i32 ( \
+             if n == 9 ( return a ), if n == 21 ( return e(n - 1) ), n )";
+    assert_refused(&[(
+        &format!(
+            "f := fn (n := i32) -> i32 ( if n == 0 ( return 1 ), a := static mut i32 5, \
+             u := static type ( x := pub i32, {g}, {d}, {e} ), free a, u.e(1) ), print «{{f(1)}}»"
+        ),
+        "error: `a` is dead here",
+    )]);
 }
 
 /// A function is told which names are its own, so no function that reads one hands it back, and is
@@ -7523,6 +7566,13 @@ fn a_static_name_in_a_function_is_made_once_at_the_definition() {
     let out = logos().arg(src).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "14\n");
+    // A name beside an inner `static`, in the bracket of an outer one, ends with that bracket.
+    assert_prints(&[(
+        "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «end {n}» ) ), \
+         b := fn (n := i32) -> bag ( bag (n) ), \
+         V := static ( W := static b (4), x := b (3), x.n ), print «{V}»",
+        "end 3\n3\nend 4",
+    )]);
 }
 
 /// The power operator, minting through a function of its own by the base's type, on one line
@@ -14369,6 +14419,7 @@ fn a_dyad_of_a_type_whose_nodes_hold_nothing_is_a_new_node_of_it() {
     let at = "V := static dyad NIL, at := fn (p := @dyad) -> bool ( p == &V )";
     let mut cases = vec![
         ("V := static mut dyad void, V = 5, print «{V}»".to_string(), "5\n"),
+        ("V := dyad mut void, print «{&V == &V}»".to_string(), "true\n"),
         ("(dyad void).free(), print «end»".to_string(), "end\n"),
         ("f := fn () -> void ( print «f» ), f(), f()".to_string(), "f\nf\n"),
         (
@@ -30421,6 +30472,392 @@ fn plain_fields_lie_as_c_lays_out_a_struct() {
         ));
     }
     assert_runs(&cases);
+}
+
+/// ›Inside a type body, where a field starts is its `offset N` relation, counted in bits: `a :=
+/// offset 8 mut i32`‹ [[R385]]: a write of a field is read through each field on its bytes,
+/// whichever of their bytes each starts at.
+#[test]
+fn a_write_is_read_through_every_field_on_its_bytes() {
+    assert_runs_on_both_tiers(
+        "w := type ( all := pub mut i64, low := pub offset 0 mut u8, \
+                     mid := pub offset 8 mut u8, top := pub offset 48 mut u16 ), \
+         g := fn (v := mut w) -> i64 ( v.mid = 9, v.all = 258, i64 v.mid + v.all ), \
+         h := fn (n := i64) -> i64 ( v := mut w, v.all = n, v.mid = 1, v.all ), \
+         g.compile(), h.compile()",
+        &[
+            ("v := mut w, v.mid = 9, v.all = 258, print «{v.mid}»", "1\n"),
+            ("v := mut w, v.all = 0, v.mid = 1, print «{v.all}»", "256\n"),
+            ("v := mut w, v.top = 1, v.all = 0, print «{v.top}»", "0\n"),
+            (
+                "v := mut w, v.low = 1, v.all = 258, v.mid = 3, print «{v.low} {v.mid} {v.all}»",
+                "2 3 770\n",
+            ),
+            (
+                "v := mut w, v.all = 0, v.mid = 0, \
+                 for i in 0..5 ( v.all = v.all + 100, v.mid = v.mid + 1 ), print «{v.all} {v.mid}»",
+                "1780 6\n",
+            ),
+            (
+                "v := mut w, v.all = 0, v.low = 0, v.mid = 0, v.top = 0, print «{g(v)} {v.all} {h(5)}»",
+                "259 0 261\n",
+            ),
+        ],
+    );
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a write of a record writes
+/// its bytes, those no field lies on as zero, however the record was made and whatever its memory
+/// held before.
+#[test]
+fn a_record_writes_zero_into_the_bytes_no_field_lies_on() {
+    let max = "9223372036854775807";
+    let defs = format!(
+        "error.odd := «odd», pair := type ( a := pub mut u8, b := pub mut u32 ), \
+         over := type ( wide := pub mut pair, all := pub offset 0 mut u64, gap := pub offset 8 mut u8 ), \
+         fills := fn () -> u64 ( a := mut u64 {max}, b := mut u64 {max}, c := mut u64 {max}, \
+         d := mut u64 {max}, a + b - c ), \
+         outer := type ( k := pub mut u8, p := pub mut pair ), \
+         either := type ( k := pub mut u8, u := pub mut union ( i := mut u64, p := mut pair ) ), \
+         made := fn () -> pair ( pair (1, 2) ), \
+         by_field := fn () -> pair ( p := mut pair, p.a = 1, p.b = 2, return p ), \
+         in_result := fn () -> pair ( return.a = 1, return.b = 2, return ), \
+         same := fn (p := pair) -> pair ( p ), \
+         may := fn (n := i32) -> pair! ( if n < 0 ( return error.odd «below» ), return pair (1, 2) ), \
+         held := type ( a := pub mut u8 1, b := pub mut u32 2 ), \
+         holds := type ( p := pub mut held, k := pub mut u8 ), \
+         over_held := type ( wide := pub mut held, all := pub offset 0 mut u64, \
+         gap := pub offset 8 mut u8 )"
+    );
+    // Each pass runs in memory `fills` and the pass before it wrote.
+    let looped = |over: &str, write: &str| {
+        format!(
+            "n := mut u64 0, i := mut i32 0, while i < 3 ( n = fills(), v := mut {over}, \
+             v.all = {max}, v.gap = 3, {write}, print «{{v.gap}}», v.all = {max}, i = i + 1 )"
+        )
+    };
+    let writes = [
+        ("over", "v.wide = pair (1, 2)"),
+        ("over", "v.wide = made()"),
+        ("over", "v.wide = by_field()"),
+        ("over", "v.wide = in_result()"),
+        ("over", "v.wide = same(pair (1, 2))"),
+        ("over", "v.wide = may(1) catch ( pair (3, 4) )"),
+        ("over", "v.wide = may(0 - 1) catch ( pair (3, 4) )"),
+        ("over", "v.wide = if i < 1 ( pair (1, 2) ) else ( pair (3, 4) )"),
+        ("over", "p := mut pair, p.a = 1, p.b = 2, v.wide = p"),
+        ("over", "o := mut over, o.wide.a = 1, o.wide.b = 2, v.wide = o.wide, o.all = v.all"),
+        ("over", "o := outer (1, pair (1, 2)), v.wide = o.p"),
+        ("over", "o := mut outer, o.k = 1, o.p = pair (1, 2), v.wide = o.p"),
+        ("over", "o := mut outer, o.k = 1, o.p.a = 1, o.p.b = 2, v.wide = o.p"),
+        ("over", "o := mut either, o.u.p = pair (1, 2), v.wide = o.u.p"),
+        ("over", "o := mut either, o.u.p.a = 1, o.u.p.b = 2, v.wide = o.u.p"),
+        ("over", "a := array mut pair [pair (1, 2), pair (3, 4)], v.wide = a[1]"),
+        ("over", "a := mut vec mut pair [pair (1, 2)], a.append(pair (3, 4)), v.wide = a[1]"),
+        ("over_held", "v.wide = held (1, 2)"),
+        ("over_held", "h := mut held, v.wide = h"),
+        ("over_held", "h := mut holds, v.wide = h.p"),
+    ];
+    let bodies = writes.map(|(over, write)| looped(over, write));
+    let cases: Vec<_> = bodies.iter().map(|body| (body.as_str(), "0\n0\n0\n")).collect();
+    assert_runs_on_both_tiers(&defs, &cases);
+
+    // Written field by field, the record's own two writes fill no byte between them.
+    assert_runs_on_both_tiers(
+        &defs,
+        &[("v := mut over, v.gap = 3, v.wide.a = 1, v.wide.b = 2, print «{v.gap}»", "3\n")],
+    );
+    assert_refused_on_both_tiers(
+        &defs,
+        "`v.gap` is read before it is written",
+        &["v := mut over, v.wide.a = 1, v.wide.b = 2, print «{v.gap}»"],
+    );
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a write of a field writes
+/// each field that lies completely inside its bytes, and no other, on a name, in a value passed on
+/// and in the result place.
+#[test]
+fn a_write_of_a_field_fills_the_fields_inside_its_bytes() {
+    let node = "node := type ( bits := pub offset 0 mut u64, low := pub offset 0 mut u8, \
+                own := static pub fn () -> u8 ( h := mut node, h.bits = 6, h.low ) ), \
+                low_of := fn (n := node) -> u8 ( n.low ), \
+                made := fn () -> node ( return.bits = 7, return ), \
+                may := fn () -> node! ( return.value.bits = 8, return )";
+    assert_runs_on_both_tiers(
+        node,
+        &[
+            ("hole := mut node, hole.bits = 1, print «{hole.low}»", "1\n"),
+            (
+                "v := mut vec mut node [], hole := mut node, hole.bits = 1, v.append(hole), \
+                 print «{v[0].low}»",
+                "1\n",
+            ),
+            ("hole := mut node, hole.bits = 1, print «{low_of(hole)} {hole.own()}»", "1 6\n"),
+            ("n := made(), print «{n.low}»", "7\n"),
+            ("n := may() catch ( made() ), print «{n.low}»", "8\n"),
+            ("for i in 0..2 ( hole := mut node, hole.bits = 261, print «{hole.low}» )", "5\n5\n"),
+            (
+                "if true ( hole := mut node, hole.bits = 1, print «{hole.low}» ) \
+                 else ( print «other» )",
+                "1\n",
+            ),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        node,
+        "`hole.bits` is read before it is written",
+        &["hole := mut node, hole.low = 2, print «{hole.bits}»"],
+    );
+    assert_refused_on_both_tiers(
+        node,
+        "`hole.low` is read before it is written",
+        &[
+            "hole := mut node, print «{hole.low}»",
+            "hole := mut node, if true ( hole.bits = 1 ), print «{hole.low}»",
+            "hole := mut node, if true ( hole.bits = 1 ) else ( hole.bits = 2 ), \
+             print «{hole.low}»",
+        ],
+    );
+    assert_refused_on_both_tiers(
+        node,
+        "`hole` is read before it is written",
+        &["hole := mut node, print «{hole.own()}»", "hole := mut node, hole.low = 1, n := hole"],
+    );
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a field that reaches outside
+/// the bytes written waits for a write of its own, though others have written each of its bytes.
+#[test]
+fn a_field_no_one_write_covers_waits_for_its_own() {
+    let defs = "t := type ( all := pub mut u64, low := pub offset 0 mut u32, \
+                high := pub offset 32 mut u32, mid := pub offset 16 mut u32, \
+                in_low := pub offset 8 mut u16 )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("v := mut t, v.low = 256, print «{v.in_low}»", "1\n"),
+            (
+                "v := mut t, v.mid = 0, v.low = 1, v.high = 2, print «{v.low} {v.high} {v.in_low}»",
+                "1 2 0\n",
+            ),
+            (
+                "v := mut t, v.all = 4295032832, \
+                 print «{v.low} {v.high} {v.mid} {v.in_low}», c := v, print «{c.high}»",
+                "65536 1 65537 256\n1\n",
+            ),
+        ],
+    );
+    for (field, bodies) in [
+        ("mid", ["v.low = 1", "v.low = 1, v.high = 2"]),
+        ("all", ["v.low = 1, v.high = 2", "v.low = 1, v.mid = 2, v.high = 3"]),
+        ("high", ["v.mid = 1", "v.low = 1, v.mid = 2"]),
+    ] {
+        let bodies = bodies.map(|writes| format!("v := mut t, {writes}, print «{{v.{field}}}»"));
+        assert_refused_on_both_tiers(
+            defs,
+            &format!("`v.{field}` is read before it is written"),
+            &bodies.each_ref().map(String::as_str),
+        );
+    }
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a write further down a path
+/// fills by the bytes it writes, in the values around it and in those beside them, and a field
+/// written in part keeps waiting for the rest.
+#[test]
+fn a_write_down_a_path_fills_by_its_own_bytes() {
+    let defs = "pair := type ( a := pub mut u32, b := pub mut u32 ), \
+                deep := type ( p := pub mut pair, k := pub mut u32 ), \
+                t := type ( d := pub mut deep, low := pub offset 0 mut u8, \
+                next := pub offset 32 mut u8, both := pub offset 0 mut u64, \
+                other := pub offset 0 mut pair )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("v := mut t, v.d.p.a = 5, print «{v.low} {v.other.a}»", "5 5\n"),
+            (
+                "v := mut t, v.d.p.a = 5, v.d.p.b = 6, print «{v.low} {v.next} {v.d.p.b}», \
+                 o := v.other, print «{o.b}»",
+                "5 6 6\n6\n",
+            ),
+            ("v := mut t, v.both = 4294967298, print «{v.d.p.a} {v.d.p.b}»", "2 1\n"),
+            (
+                "v := mut t, v.other.b = 3, print «{v.next} {v.d.p.b}», v.both = 1, v.d.k = 9, \
+                 w := v, print «{w.d.k} {w.next}»",
+                "3 3\n9 0\n",
+            ),
+        ],
+    );
+    for (says, body) in [
+        ("`v.next`", "v := mut t, v.d.p.a = 5, print «{v.next}»"),
+        ("`v.both`", "v := mut t, v.d.p.a = 5, v.d.p.b = 6, print «{v.both}»"),
+        ("`v.other.b`", "v := mut t, v.d.p.a = 5, print «{v.other.b}»"),
+        ("`v.other`", "v := mut t, v.d.p.a = 5, o := v.other"),
+        ("`v.d.k`", "v := mut t, v.both = 1, print «{v.d.k}»"),
+        ("`v.d`", "v := mut t, v.next = 1, print «{v.d.p.a}»"),
+    ] {
+        assert_refused_on_both_tiers(
+            defs,
+            &format!("{says} is read before it is written"),
+            &[body],
+        );
+    }
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a default is a write, so it
+/// fills the fields inside its bytes too, in the value that declares it and in one around it.
+#[test]
+fn a_default_fills_the_fields_inside_its_bytes() {
+    let defs = "wide := type ( bits := pub offset 0 mut u64 1, low := pub offset 0 mut u8, \
+                unset := static pub fn () -> void ( bits = 1 ) ), \
+                narrow := type ( bits := pub offset 0 mut u64, low := pub offset 0 mut u8 1 ), \
+                held := type ( a := pub mut u32 3, b := pub mut u32 ), \
+                over := type ( h := pub mut held, low := pub offset 0 mut u8, \
+                next := pub offset 32 mut u8, all := pub offset 0 mut u64 ), \
+                under := type ( all := pub mut u64 4294967298, h := pub offset 0 mut held ), \
+                apart := type ( h := pub mut wide, low := pub offset 0 mut u8, \
+                k := pub mut u8 ), \
+                part := type ( a := pub mut u8 1, b := pub mut u32 2 ), \
+                gapped := type ( wide := pub mut part, gap := pub offset 8 mut u8 )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("hole := mut wide, print «{hole.low}»", "1\n"),
+            ("hole := mut wide, hole.unset(), print «{hole.low}»", "1\n"),
+            ("hole := mut wide, hole.bits = 261, print «{hole.low}»", "5\n"),
+            ("hole := mut narrow, print «{hole.low}»", "1\n"),
+            ("hole := mut narrow, hole.bits = 5, print «{hole.low}»", "5\n"),
+            ("v := mut over, print «{v.low} {v.h.a}»", "3 3\n"),
+            ("v := mut over, v.h.b = 4, print «{v.next} {v.h.b}»", "4 4\n"),
+            ("v := mut under, print «{v.h.a} {v.h.b} {v.all}»", "3 1 4294967299\n"),
+            (
+                "v := mut apart, print «{v.low} {v.h.low}», v.k = 2, w := v, print «{w.low}»",
+                "1 1\n1\n",
+            ),
+            ("v := mut gapped, v.wide = part (3, 4), print «{v.gap}»", "0\n"),
+        ],
+    );
+    for (says, body) in [
+        ("`hole.bits`", "hole := mut narrow, print «{hole.bits}»"),
+        ("`v.next`", "v := mut over, print «{v.next}»"),
+        ("`v.all`", "v := mut over, print «{v.all}»"),
+        ("`v.all`", "v := mut over, v.h.b = 4, print «{v.all}»"),
+        ("`v.h.b`", "v := mut over, print «{v.h.b}»"),
+        // Two defaults, and no byte between them is either's.
+        ("`v.gap`", "v := mut gapped, print «{v.gap}»"),
+    ] {
+        assert_refused_on_both_tiers(
+            defs,
+            &format!("{says} is read before it is written"),
+            &[body],
+        );
+    }
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a value whose fields share
+/// bytes is ended once, by its type's `free`, and one never written is not ended, whichever write
+/// filled the field that owns something.
+#[test]
+fn a_field_filled_by_another_is_ended_once() {
+    let defs = "one := type ( n := pub mut i32, low := pub offset 0 mut u8, \
+                free := static pub fn () -> void ( print «one {n}» ) ), \
+                inner := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «inner {n}» ) ), \
+                outer := type ( bits := pub mut u64, r := pub offset 0 mut inner, \
+                low := pub offset 0 mut u8, \
+                free := static pub fn () -> void ( print «outer», if bits > 0 ( r.free() ) ) )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("v := mut one, v.n = 7, print «{v.low}»", "7\none 7\n"),
+            ("v := mut one, print «none»", "none\n"),
+            ("v := mut outer, print «none»", "none\n"),
+            ("v := mut outer, v.bits = 0, print «{v.low}»", "0\nouter\n"),
+            ("v := mut outer, v.r = inner (4), print «{v.bits > 0}»", "true\nouter\ninner 4\n"),
+            (
+                "v := mut outer, v.bits = 0, v.r = inner (4), w := v, print «{w.r.n}»",
+                "4\nouter\ninner 4\nouter\ninner 4\n",
+            ),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.low` is read before it is written",
+        // What `r` holds lies in memory of its own.
+        &["v := mut outer, v.r.n = 4, print «{v.low}»"],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "no value holds this field here",
+        &["v := mut outer, v.bits = 0, print «{v.r.n}»"],
+    );
+
+    let owners = "o := type ( p := pub mut own @i32 ?, q := pub offset 0 mut own @i32 ?, \
+                  bits := pub offset 0 mut u64, \
+                  free := static pub fn () -> void ( print «free», p.free() ) ), \
+                  l := type ( a := pub mut vec mut i32, b := pub offset 0 mut vec mut i32, \
+                  free := static pub fn () -> void ( a.free() ) )";
+    assert_runs(&[
+        (
+            format!("{owners}, v := mut o, v.p = (alloc 1 of i32 5).value, print «{{v.q@}}»"),
+            "5\nfree\n",
+        ),
+        (
+            format!(
+                "{owners}, v := mut o, v.p = (alloc 1 of i32 5).value, w := v, \
+                 print «{{w.q@}} {{w.bits == v.bits}}»"
+            ),
+            "5 false\nfree\nfree\n",
+        ),
+        (
+            format!("{owners}, v := mut l, v.a = vec mut i32 [1, 2], w := v, print «{{w.b[1]}}»"),
+            "2\n",
+        ),
+    ]);
+}
+
+/// ›A union holds one of its members at a time: `union ( a := T, b := U )`‹ [[R379]]: a write of a
+/// field over a union fills it for the parse, and which member it holds is still its tag's to say;
+/// a write of a member fills the fields inside that member's bytes, and none that holds the tag.
+#[test]
+fn a_union_written_through_another_field_is_read_through_its_tag() {
+    let defs = "two := type ( a := pub mut u64, b := pub mut u64 ), \
+                q := type ( w := pub mut two, u := pub offset 0 mut union ( i := mut u64, f := mut f64 ), \
+                tag := pub offset 0 mut u64, room := pub offset 64 mut u64 )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("v := mut q, v.u.i = 7, print «{v.room} {v.w.b} {v.u.i}»", "7 7 7\n"),
+            ("v := mut q, v.w = two (0, 7), v.u.i = 8, print «{v.u.i} {v.room}»", "8 8\n"),
+            ("v := mut q, v.w = two (0, 0), v.u.i = 7, w := v, print «{w.u.i} {w.room}»", "7 7\n"),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "this union holds no member yet, so `i` is not there to read",
+        &[
+            "v := mut q, v.w = two (0, 7), print «{v.u.i}»",
+            "v := mut q, v.w = two (99, 7), print «{v.u.i}»",
+            "v := mut q, v.room = 7, print «{v.u.i}»",
+        ],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "this union holds `i`, not `f`",
+        &["v := mut q, v.w = two (0, 7), v.u.i = 8, print «{v.u.f}»"],
+    );
+    for (says, body) in [
+        ("`v.tag`", "v := mut q, v.u.i = 7, print «{v.tag}»"),
+        ("`v.w.a`", "v := mut q, v.u.i = 7, print «{v.w.a}»"),
+        ("`v.u`", "v := mut q, v.room = 7, w := v.u"),
+    ] {
+        assert_refused_on_both_tiers(
+            defs,
+            &format!("{says} is read before it is written"),
+            &[body],
+        );
+    }
 }
 
 /// ›Inside a type body, where a field starts is its `offset N` relation, counted in bits: `a :=
