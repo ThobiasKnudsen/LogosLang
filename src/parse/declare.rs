@@ -141,14 +141,15 @@ impl<'a> Parser<'a> {
     /// granted by what the pointer points at, as each field after it grants its own step
     /// (›An access along a path needs every gate on the path to grant it‹ [[R122]]), but for the
     /// first write of the cell past a type's last element ([`Self::is_slot_past_size`]). A call
-    /// that ends in a dereference, `a[0]`, is that dereference (›`a[k]` is an application,
+    /// that ends in a dereference, `a[0]`, is that dereference, and an entry of a map, `m[k]`, is
+    /// granted by the map's value type as an element is by its own (›`a[k]` is an application,
     /// exactly as `a(k)`‹ [[R227]]).
     ///
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
     unsafe fn check_through_pointer(&self, node: DyadPtr) -> Result<(), ParseError> {
-        use crate::identities::read::{place_of, Place};
-        use crate::identities::{pointer, this};
+        use crate::identities::read::{self, place_of, Place};
+        use crate::identities::{gate, pointer, this};
         let types = self.types;
         let mut at = node;
         while !at.is_null() {
@@ -168,11 +169,18 @@ impl<'a> Parser<'a> {
                 if into_result || first_write || pointer::writes_through(types, at) {
                     return Ok(());
                 }
-                return Err(if crate::identities::read::output_type(types, at) == types.dyad_ {
+                return Err(if read::output_type(types, at) == types.dyad_ {
                     ParseError::DyadPointeeNotMutable
                 } else {
                     ParseError::PointeeNotMutable
                 });
+            }
+            if dyad::ty(at) == types.hashmap.get {
+                return if gate::has(read::given_type(types, at), types.mut_) {
+                    Ok(())
+                } else {
+                    Err(ParseError::PointeeNotMutable)
+                };
             }
             let Some((into, _)) = this::field_step(types, at) else { break };
             at = into;
@@ -370,19 +378,19 @@ impl<'a> Parser<'a> {
             Some(Unheld::Value) => return Err(ParseError::MadeNotMutable),
             None => {}
         }
-        let holder = crate::identities::hashmap::outermost_map(self.types, node);
-        // stand-in for #1153
-        if holder != node && read::output_type(self.types, node) == self.types.dyad_ {
-            return Err(ParseError::BadAssignTarget);
-        }
-        // A map kept in another is written through the place that holds the outer one.
-        let path = if holder == node { self.path_of(receiver) } else { self.path_to(holder) };
+        let path = self.path_of(receiver);
         if !path.is_empty() {
             self.check_gates(&path)?;
         } else if !self.cx.member_root.is_null() {
             self.check_gates(&[self.cx.member_root])?;
         }
-        self.check_through_pointer(receiver.value(self.types))
+        self.check_through_pointer(receiver.value(self.types))?;
+        // stand-in for #1231
+        let entry = dyad::ty(node) == self.types.hashmap.get;
+        if entry && read::output_type(self.types, node) == self.types.dyad_ {
+            return Err(ParseError::BadAssignTarget);
+        }
+        Ok(())
     }
 
     /// `=` over a field of the value a `static` function is reading.
