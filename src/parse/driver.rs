@@ -464,6 +464,16 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// The word at the center, built now by its own constructor for a word to its left, the value it
+    /// reads to its right built already.
+    pub(crate) fn build_center(&mut self, tape: &mut ParsingTape) -> Result<(), ParseError> {
+        let Some(id) = tape.at(0).map(|c| self.cell_identity(c)) else { return Ok(()) };
+        match self.ctor_of(id) {
+            Some(construct) => self.run_ctor(construct, id, tape, false),
+            None => Ok(()),
+        }
+    }
+
     /// At the boundary: the unconstructed cells built highest parse_rank first,
     /// associativity breaking ties, no lookahead. Before each, the comment cells
     /// built so far are lifted out, one a constructor built here included; what

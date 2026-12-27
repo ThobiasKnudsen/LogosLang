@@ -6496,7 +6496,7 @@ fn a_write_into_a_field_of_type_needs_mut_on_that_field_alone() {
     let one = "f := fn (a := i32) -> i32 ( a + 1 ), ";
     for (write, read) in [
         ("i32.add.translations.set(cr, f)", "i32.add"),
-        ("i32.translations.set(cr, i32), (i32.translations)[cr] = f", "i32"),
+        ("i32.translations.set(cr, i32), i32.translations.set(cr, f)", "i32"),
         ("t := type i32, t.add.translations.set(cr, f)", "i32.add"),
         ("w := fn (t := type) -> void ( t.translations.set(cr, f) ), w(i64), w(i32)", "i64"),
         ("w := fn (t := type) -> void ( t.add.translations.set(cr, f) ), w(i32)", "i32.add"),
@@ -8218,22 +8218,22 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         ),
         // A fixed name that holds a map holds entries that can change.
         (
-            "tab := mut hashmap i32 -> i32, tab.set(1, 10), \
+            "tab := mut hashmap i32 -> mut i32, tab.set(1, 10), \
              mk := fn () -> type ( type ( v := static pub i32 tab[1] ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
                 .to_string(),
             1020,
         ),
         (
-            "tab := mut hashmap i32 -> i32, tab.set(1, 10), get := fn () -> i32 ( tab[1] ), \
+            "tab := mut hashmap i32 -> mut i32, tab.set(1, 10), get := fn () -> i32 ( tab[1] ), \
              mk := fn () -> type ( type ( v := static pub i32 get() ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
                 .to_string(),
             1020,
         ),
         (
-            "get := fn (t := hashmap i32 -> i32 ?) -> i32 ( t[1] ), \
-             tab := mut hashmap i32 -> i32, tab.set(1, 10), \
+            "get := fn (t := hashmap i32 -> mut i32 ?) -> i32 ( t[1] ), \
+             tab := mut hashmap i32 -> mut i32, tab.set(1, 10), \
              mk := fn () -> type ( type ( v := static pub i32 get(tab) ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
                 .to_string(),

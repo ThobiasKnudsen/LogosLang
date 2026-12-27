@@ -163,37 +163,62 @@ unsafe fn from_scope(
     Ok(Some(value))
 }
 
-/// The map type `K -> V` right of the center names, its three cells consumed. A value type
-/// written `hashmap K2 -> V2` is read the same way where it stands, so a map's values may be maps.
+/// The map type `K -> V` right of the center names, its three cells consumed.
 fn map_type(p: &mut Parser, tape: &mut ParsingTape) -> Result<DyadPtr, ParseError> {
     let types = p.types();
-    let key = param(p, tape, 1)?;
+    let key = param(p, tape, 1, Param::Key)?;
     let arrow = p.cell_at(tape, 2)?.ok_or(ParseError::HashmapShape)?;
     if arrow.constructed || arrow.identity(types) != types.arrow_ {
         return Err(ParseError::HashmapShape);
     }
-    let value = match p.cell_at(tape, 3)? {
-        Some(c) if !c.constructed && c.identity(types) == types.hashmap.hashmap => {
-            let mark = tape.mark();
-            tape.recenter(3);
-            let inner = map_type(p, tape);
-            tape.restore(mark);
-            inner?
-        }
-        _ => param(p, tape, 3)?,
-    };
+    let marked = value_type(p, tape, 3)?;
     for _ in 0..3 {
         tape.remove(1);
     }
-    // SAFETY: `key` and `value` are type identities from the store, and a map type's body is a
+    // SAFETY: `key` and `marked` are type identities from the store, and a map type's body is a
     // scope of its own.
     unsafe {
-        let map_ty = mint(p.store(), types, key, value).map_err(ParseError::Run)?;
+        let map_ty = mint(p.store(), types, key, marked).map_err(ParseError::Run)?;
+        let value = super::gate::under(marked);
         let params = [("key", key), ("value", value)];
         p.declare_writer(map_ty, "set", &params, |store, types, names| {
             build_set(store, types, names, value)
         })?;
         Ok(map_ty)
+    }
+}
+
+/// The value type at `offset`, built there into the one cell: a map's own `K2 -> V2` and the
+/// attribute words before a type are read here, so a `{ … }` or a `?` after them stays the outer
+/// map's.
+fn value_type(
+    p: &mut Parser,
+    tape: &mut ParsingTape,
+    offset: isize,
+) -> Result<DyadPtr, ParseError> {
+    let types = p.types();
+    let word = p.cell_at(tape, offset)?.filter(|c| !c.constructed).map(|c| c.identity(types));
+    let center = tape.mark();
+    match word {
+        Some(id) if id == types.hashmap.hashmap => {
+            tape.recenter(offset);
+            let inner = map_type(p, tape).inspect(|&inner| tape.place(inner));
+            tape.restore(center);
+            inner
+        }
+        Some(id) if super::gate::is_word(types, id) || id == types.offset => {
+            // `offset 8 T` has its number between the word and the type.
+            let over = if id == types.offset { 2 } else { 1 };
+            tape.recenter(offset);
+            let built = value_type(p, tape, over).and_then(|_| {
+                tape.set_constructed(over, true);
+                p.build_center(tape)
+            });
+            tape.restore(center);
+            built?;
+            param(p, tape, offset, Param::Value)
+        }
+        _ => param(p, tape, offset, Param::Value),
     }
 }
 
@@ -221,21 +246,38 @@ unsafe fn build_set(
     Ok(store.alloc_words(types.hashmap.set, &[map, key, value, v, types.hashmap.set_leaf]))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Param {
+    Key,
+    Value,
+}
+
 /// A key or value type: one whose value fits the table's `i64` exactly, so a node
-/// type by identity, text by its node or an integer type by its bits, and none with an attribute.
-/// A map as the value is [`map_type`]'s.
-fn param(p: &mut Parser, tape: &mut ParsingTape, offset: isize) -> Result<DyadPtr, ParseError> {
+/// type by identity, text by its node or an integer type by its bits. A value type may be a map
+/// too, and has the attributes it is written with, which say what may be done to an entry
+/// (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]); a key type has none.
+fn param(
+    p: &mut Parser,
+    tape: &mut ParsingTape,
+    offset: isize,
+    which: Param,
+) -> Result<DyadPtr, ParseError> {
     let types = p.types();
     let cell = p.cell_at(tape, offset)?.ok_or(ParseError::HashmapShape)?;
     let d = p.operand_dyad(cell)?;
     // SAFETY: `d` is a resolved dyad from the store.
     unsafe {
-        let t = super::type_identity_of(types, d).ok_or(ParseError::HashmapShape)?;
+        let marked = super::type_identity_of(types, d).ok_or(ParseError::HashmapShape)?;
+        let t = super::gate::under(marked);
         let integer =
             super::is_numtype_node(types, t) && !super::numtype::of_type_node(t).is_float();
         let fits = t == types.type_ || t == types.dyad_ || t == types.string_ || integer;
-        if fits && !super::gate::is_node(t) {
-            Ok(t)
+        let allowed = match which {
+            Param::Key => fits && t == marked,
+            Param::Value => fits || is_hashmap(types, t),
+        };
+        if allowed {
+            Ok(marked)
         } else {
             Err(ParseError::HashmapShape)
         }
@@ -271,13 +313,23 @@ unsafe fn mint(
     Ok(map.expect("a map type is made"))
 }
 
-/// The `(K, V)` a mint was built for, or `None` when `t` is no `hashmap` type.
+/// The `(K, V)` a mint was built for, `V` without its attributes, or `None` when `t` is no
+/// `hashmap` type.
 ///
 /// # Safety
 /// `t` must be null or a dyad from the store.
 pub(crate) unsafe fn params_of(types: &Core, t: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
     (meta::is_record_type(t) && meta::mint_of(t) == types.hashmap.hashmap)
-        .then(|| (meta::minted_argument_of(t, 0), meta::minted_argument_of(t, 1)))
+        .then(|| (meta::minted_argument_of(t, 0), super::gate::under(marked_value_of(t))))
+}
+
+/// The value type of the map type `t` with its attributes, what a write into an entry is judged by
+/// (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]).
+///
+/// # Safety
+/// `t` must be a mint of `hashmap`.
+unsafe fn marked_value_of(t: DyadPtr) -> DyadPtr {
+    meta::minted_argument_of(t, 1)
 }
 
 /// # Safety
@@ -302,19 +354,6 @@ pub(crate) unsafe fn key_of(node: DyadPtr) -> DyadPtr {
     *(dyad::value(node) as *const DyadPtr).add(1)
 }
 
-/// The map `node` is an entry of, through every map between them: `m` for `m[i][j]`. `node` itself
-/// where it is no entry.
-///
-/// # Safety
-/// `node` must be a reduced dyad from the store.
-pub(crate) unsafe fn outermost_map(types: &Core, node: DyadPtr) -> DyadPtr {
-    let mut at = node;
-    while dyad::ty(at) == types.hashmap.get {
-        at = types.through(map_of(at));
-    }
-    at
-}
-
 /// `m[k]` when `map` gives a `hashmap`, a name or any other value, else `None`, read from the place
 /// where `map` is a call that ends in a dereference (›`a[k]` is an application, exactly as `a(k)`‹
 /// [[R227]]).
@@ -327,12 +366,16 @@ pub(crate) unsafe fn build_get(
     map: DyadPtr,
     key: DyadPtr,
 ) -> Result<Option<DyadPtr>, ParseError> {
-    let Some((k, v)) = params_of(types, super::read::output_type(types, map)) else {
+    let map_ty = super::read::output_type(types, map);
+    let Some((k, _)) = params_of(types, map_ty) else {
         return Ok(None);
     };
     let key = super::land(store, types, key, k)?;
     let map = super::read::on_path(store, types, map).map_err(ParseError::Run)?;
-    Ok(Some(store.alloc_words(types.hashmap.get, &[map, key, types.hashmap.get_leaf, v])))
+    Ok(Some(store.alloc_words(
+        types.hashmap.get,
+        &[map, key, types.hashmap.get_leaf, marked_value_of(map_ty)],
+    )))
 }
 
 /// `m[k] = v`, the place `get` reads written.
@@ -490,11 +533,12 @@ unsafe extern "C" fn compiled_text_key(ctx: *mut crate::run::Context, text: i64)
 /// back as the address of its eight bytes, `?`'s for a missing key.
 ///
 /// # Safety
-/// As [`table_at`]; `v` must be the map's value type.
+/// As [`table_at`]; `v` must be the map's value type, its attributes on it or not.
 unsafe fn read(types: &Core, addr: *const u8, key: i64, v: DyadPtr) -> Result<i64, RunError> {
     if let Some(value) = entry(types, addr, key)? {
         return Ok(*value);
     }
+    let v = super::gate::under(v);
     if v == types.type_ || v == types.dyad_ {
         Ok(types.unknown as i64)
     } else if is_hashmap(types, v) {
@@ -519,7 +563,7 @@ fn lower_get(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run_get`].
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let v = *ops.add(3);
+        let v = super::gate::under(*ops.add(3));
         let key = lower_key(lw, *ops.add(1))?;
         let addr = super::by_copy::lower_record_addr(lw, *ops)?;
         let ty = lw.node_addr(v);
