@@ -14584,9 +14584,9 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
 #[test]
 fn a_dyad_of_a_type_whose_nodes_hold_nothing_is_a_new_node_of_it() {
     let word = "word := type ( NONE := static dyad NIL, \
-                is_none := static pub fn (p := @dyad) -> bool ( p == &NONE ), \
-                none := static pub fn () -> @dyad ( &NONE ) )";
-    let at = "V := static dyad NIL, at := fn (p := @dyad) -> bool ( p == &V )";
+                is_none := static pub fn (p := @ own @dyad) -> bool ( p == &NONE ), \
+                none := static pub fn () -> @ own @dyad ( &NONE ) )";
+    let at = "V := static dyad NIL, at := fn (p := @ own @dyad) -> bool ( p == &V )";
     let mut cases = vec![
         ("V := static mut dyad void, V = 5, print «{V}»".to_string(), "5\n"),
         ("V := dyad mut void, print «{&V == &V}»".to_string(), "true\n"),
@@ -14622,7 +14622,7 @@ fn a_dyad_of_a_type_whose_nodes_hold_nothing_is_a_new_node_of_it() {
         for c in ["", "at.compile(), f.compile(), g.compile(), "] {
             let src = format!(
                 "{defs}{at}, f := fn () -> dyad ( dyad NIL ), \
-                 g := fn () -> @dyad ( S := static dyad NIL, &S ), {c}a := f(), b := f(), \
+                 g := fn () -> @ own @dyad ( S := static dyad NIL, &S ), {c}a := f(), b := f(), \
                  print «{{at(&V)}} {{at(&a)}} {{&a == &b}} {{a:type == NIL}} {{g() == g()}}»"
             );
             cases.push((src.replace("NIL", nil), "true false false true true\n"));
@@ -22260,6 +22260,57 @@ fn a_placed_call_refuses_a_line_its_parameter_does_not_hold_as_the_written_call_
             assert_refused_on_both_tiers(&defs, NOT_HELD, &[&format!("{before}{call}")]);
         }
     }
+}
+
+/// A line that is no type is refused where a `parse` places it in a call whose parameter is a
+/// `type`, with the words the written call gives: the lines of a type's body are kept only by a
+/// `type` that is all the cell holds (›A tape read checked against a number type reads as that
+/// number‹ [[R229]]).
+#[test]
+fn a_placed_call_refuses_a_line_that_is_no_type_as_the_written_call_does() {
+    let no_type = "the declared or assigned type must be a type value";
+    let nothing = "this gives nothing, and a value is needed here";
+    let no_else = "an `if` used as a value needs an `else` branch";
+    let k = "k := fn (x := type) -> i32 ( if x == i32 ( 1 ) else ( 2 ) )";
+    for placed in ["k(tape[1])", "k(type tape[1])"] {
+        let end = "tape.is_constructed[0] = true, tape.remove(1)";
+        let s = word("s", &format!("tape[0] = {placed}, {end}"));
+        let defs = format!("{k}, {s}, c := mut false");
+        for (line, says) in [
+            ("(if c ( i32 ) else ( 5 ))", no_type),
+            ("(if c ( 5 ) else ( i32 ))", no_type),
+            ("(if c ( i32 ))", no_else),
+            ("(print «x»)", nothing),
+            ("(a := pub i32)", nothing),
+            ("()", nothing),
+            ("5", no_type),
+        ] {
+            let call = format!("s {line}");
+            assert_refused_at(&[
+                (format!("{defs}, print «{{{call}}}»"), &call, says),
+                (format!("{defs}, f := fn () -> i32 ( {call} ), f()"), &call, says),
+            ]);
+            for call in [&call, &format!("k({line})")] {
+                assert_refused_on_both_tiers(&defs, says, &[&format!("print «{{{call}}}»")]);
+            }
+        }
+    }
+    let id = "id := fn (x := type) -> type ( x )";
+    let s = word("s", "tape[0] = id(tape[1]), tape.is_constructed[0] = true, tape.remove(1)");
+    let defs = format!("{id}, {s}, c := mut false");
+    assert_refused_on_both_tiers(&defs, no_type, &["print «{s (if c ( i32 ) else ( 5 ))}»"]);
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            ("print «{s (if c ( i32 ) else ( f64 ))}»", "f64\n"),
+            ("print «{s i32} {s (i32)}»", "i32 i32\n"),
+        ],
+    );
+    let parse = "tape[0].type = w, tape[0].e = type tape[1], tape.is_constructed[0] = true";
+    let w = word("w", &format!("{parse}, tape.remove(1)"));
+    let w = w.replacen("type ( ", "type ( e := pub mut type ?, ", 1);
+    assert_refused_on_both_tiers(&w, nothing, &["print «{(w ( a := pub i32 )).e}»"]);
+    assert_runs_on_both_tiers(&w, &[("print «{(w i32).e}»", "i32\n")]);
 }
 
 /// A line of the parameter's type is taken by the placed call, however it gives its value (›A tape
@@ -33549,6 +33600,228 @@ fn the_address_of_a_dyad_box_is_its_place() {
     );
 }
 
+/// An `@dyad` is the address of a dyad, whose type word its `@` reads, and a `dyad` place's address
+/// is a pointer to the `own @dyad` it holds, so the pointer's type alone says which is read
+/// (›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]).
+#[test]
+fn the_address_of_a_dyad_and_of_a_place_that_holds_one_are_two_types() {
+    let defs = "is_scope := fn (p := @dyad) -> bool ( p@:type == scope ), \
+                in_scope := fn (d := dyad) -> bool ( d:type == scope ), \
+                five := fn (p := @ own @dyad) -> i32 ( i32 p@ )";
+    let rows = [
+        (
+            false,
+            "d := mut dyad, d = i32 5, p := &d, s := here.scope, \
+             print «{p@} {p@:type == i32} {s@:type == scope} {s@:type == type}»",
+            "5 true true false\n",
+        ),
+        (true, "print «{is_scope(here.scope)}»", "true\n"),
+        (true, "s := here.scope, print «{in_scope(s@)}»", "true\n"),
+        (true, "s := here.scope, print «{s@.:type}»", "type\n"),
+        (true, "d := dyad (i32 5), print «{five(&d)}»", "5\n"),
+        (true, "v := mut vec dyad [], v.append(i32 5), print «{five(v.ptr)}»", "5\n"),
+        (false, "a := (alloc 1 of dyad (i32 5)).value, print «{five(a)}», free a", "5\n"),
+        (
+            true,
+            "d := dyad (i32 5), p := &d, print «{p:type == @ own @dyad} {p:type == @dyad}»",
+            "true false\n",
+        ),
+        // What an `@dyad` reaches is copied, so the copy ends and the dyad stays.
+        (false, "s := here.scope, x := dyad s@, print «{x:type == scope} {is_scope(s)}»", "true true\n"),
+        (
+            false,
+            "s := here.scope, d := mut dyad (i32 5), d = s@, print «{d:type == scope} {is_scope(s)}»",
+            "true true\n",
+        ),
+    ];
+    assert_bodies_run_on_any_heap(defs, &rows);
+    assert_runs_on_any_heap(&rows.map(|(_, body, want)| (format!("{defs}, {body}"), want)));
+    let names_it = "write `@ own @dyad` for what takes it";
+    assert_refused_on_both_tiers(
+        defs,
+        names_it,
+        &["d := dyad (i32 5), is_scope(&d)", "d := dyad (i32 5), p := mut @dyad, p = &d"],
+    );
+    let two_types = "a value converts only into a type known to hold every value of it";
+    assert_refused_on_both_tiers(
+        defs,
+        two_types,
+        &["five(here.scope)", "x := i32 5, is_scope(&x)"],
+    );
+    let not_a_place = "an `@dyad` is the address of a dyad itself";
+    assert_refused_on_both_tiers(defs, not_a_place, &["s := here.scope, s@ = i32 5"]);
+    assert_refused(&[("f := fn (p := @ mut dyad) -> void ( p@ = u8 9 )", not_a_place)]);
+}
+
+/// What a plain `@dyad` points at is not ended there, however the pointer is reached
+/// (›`move` is the act, `own` the gate word, `free` the end‹ [[R58]]); a `dyad` that holds a copy of
+/// it is.
+#[test]
+fn what_an_address_of_a_dyad_points_at_is_not_ended_through_it() {
+    let defs = "g := fn () -> @dyad ( here.scope ), t := type ( p := pub @dyad )";
+    let borrowed = "this cell is reached through something that only borrows it";
+    let mut bodies = Vec::new();
+    for reached in ["s@", "(s@)", "(s + 0)@", "l[0]@", "x.p@", "(&s)@@", "here.scope@", "g()@"] {
+        for end in
+            [format!("{reached}.free()"), format!("free {reached}"), format!("y := move {reached}")]
+        {
+            bodies.push(format!("s := here.scope, l := array (@dyad) [s], x := t (s), {end}"));
+        }
+    }
+    bodies.push("s := here.scope, defer s@.free()".into());
+    let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
+    assert_refused_on_both_tiers(defs, borrowed, &bodies);
+    for end in ["p@.free()", "free p@", "y := move p@"] {
+        for c in ["", "f.compile(), "] {
+            let src = format!("f := fn (p := @dyad) -> void ( {end} ), {c}f(here.scope)");
+            assert_refused(&[(&src, borrowed)]);
+        }
+    }
+    assert_runs_on_any_heap(&[(
+        "s := here.scope, d := dyad s@, d.free(), print «{s@:type == scope}»".into(),
+        "true\n",
+    )]);
+}
+
+/// An `@dyad` that holds nothing is not read through, though `== ?` asks nothing of the dyad.
+#[test]
+fn an_empty_address_of_a_dyad_is_not_read_through() {
+    assert_stops(&[(
+        "g := fn (a := @ @dyad) -> bool ( a@@ == ? ), COMPILED \
+         a := (alloc 1 of (@dyad) ?).value, print «{g(a)}»",
+        &["g"],
+        "",
+        "this pointer holds nothing yet",
+    )]);
+}
+
+/// A pointer to a `dyad` place that lands in a `dyad` place is itself the value held
+/// (›`dyad v` makes a new node holding `v` each time its line runs‹ [[R371]]).
+#[test]
+fn a_dyad_place_holds_the_address_of_another_as_a_pointer() {
+    let held = "print «{e:type == @ own @dyad} {e:type == i64}»";
+    for (lines, e) in [
+        ("d := mut dyad, d = i64 5, p := &d, e := dyad p", "e"),
+        ("d := mut dyad, d = i64 5, p := &d, e := mut dyad, e = p", "e"),
+        ("m := mut { d := pub mut dyad (i64 5) }, p := &m.d, e := mut dyad, e = p", "e"),
+    ] {
+        for body in
+            [format!("{lines}, {held}"), format!("f := fn () -> void ( {lines}, {held} ), f()")]
+        {
+            assert_runs(&[(body, "true false\n")]);
+        }
+        assert_refused(&[(&format!("{lines}, print «{{{e}.lhs}}»"), "has no field `lhs`")]);
+    }
+    let call = "d := mut dyad, d = i64 5, g := fn (a := dyad ?) -> void ( LINE ), g(&d)";
+    assert_runs(&[(call.replace("LINE", "print «{a:type == @ own @dyad}»"), "true\n")]);
+    assert_refused(&[(&call.replace("LINE", "print «{a.lhs}»"), "has no field `lhs`")]);
+}
+
+/// Inside a `parse`, a pointer to a `dyad` name reads the node that name holds, whether the `parse`
+/// copied the node off the tape or made it (›A `dyad ?` place is transparent: a placeholder for a
+/// new node of any type‹ [[R293]]).
+#[test]
+fn a_parse_reads_the_node_a_dyad_name_holds_through_a_pointer_to_it() {
+    let mut cases = Vec::new();
+    for made in ["tape[1].dyads[0].rhs", "(m + 1)"] {
+        for (cell, want) in [
+            ("kd(d)", "4\n"),
+            ("kd(p@)", "4\n"),
+            ("i32 p@", "4\n"),
+            ("p@", "4\n"),
+            ("dyad p@", "4\n"),
+            ("p@ + 1", "5\n"),
+        ] {
+            cases.push((
+                format!(
+                    "kd := fn (d := dyad) -> i32 ( i32 d ), n := i32 4, m := i32 3, s := type ( \
+                     parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+                     parse := static pub fn (tape := parsing_tape) -> void! ( \
+                     d := dyad {made}, p := &d, tape[0] = {cell}, \
+                     tape.is_constructed[0] = true, tape.remove(1) ) ), print «{{s ( a := n )}}»"
+                ),
+                want,
+            ));
+        }
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
+/// `own` stands before a pointer that another points at, as in a hole and a result (›`move` is the
+/// act, `own` the gate word, `free` the end‹ [[R58]]): `@ own @T` is what `&` of an owner gives.
+#[test]
+fn a_pointer_type_names_the_owner_it_points_at() {
+    let owner = "a := mut (try alloc 1 of i32 5)";
+    let block = "a := try alloc 1 of dyad (i32 5)";
+    let place = "d := mut dyad (i32 5)";
+    let once = [
+        (format!("{owner}, f := fn (p := @ own @i32) -> i32 ( p@@ ), f(&a)"), "5"),
+        (format!("{owner}, f := fn (p := @ (own @i32)) -> i32 ( p@@ ), f(&a)"), "5"),
+        (
+            "f := fn () -> @ own @dyad ( S := static dyad void, &S ), p := f(), print «{p == f()}», f()@:type == void"
+                .to_string(),
+            "true\ntrue",
+        ),
+    ];
+    let once: Vec<(&str, &str)> = once.iter().map(|(src, want)| (&**src, *want)).collect();
+    assert_both_tiers(&once);
+    let write = "f := fn (p := @ mut own @dyad) -> void ( p@ = u8 9 )";
+    let read = "print «{d} {d:type == u8}»";
+    let five = "f := fn (p := @ own @dyad) -> i32 ( i32 p@ )";
+    assert_runs_on_any_heap(&[
+        (format!("{place}, {five}, print «{{f(&d)}}»"), "5\n"),
+        (format!("{block}, {five}, print «{{f(a)}}»"), "5\n"),
+        (format!("{place}, {write}, f(&d), {read}"), "9 true\n"),
+        (format!("{place}, {write}, f.compile(), f(&d), {read}"), "9 true\n"),
+        (
+            format!("x := type ( p := pub mut @ own @dyad ? ), {place}, v := mut x ?, v.p = &d, print «{{v.p@}}»"),
+            "5\n",
+        ),
+        (format!("{owner}, p := mut @ own @i32 ?, p = &a, print «{{p@@}}»"), "5\n"),
+        (
+            "t := type @i32, f := fn () -> own t ( (alloc 1 of i32 5).value ), a := f(), print «{a@}»".into(),
+            "5\n",
+        ),
+        (
+            "T := type @ own @dyad, U := type @ (own @dyad), print «{T == U} {T == @dyad}»".into(),
+            "true false\n",
+        ),
+    ]);
+    let before_a_pointer = "`own` stands only before a pointer";
+    let outside = "`own` marks a hole";
+    assert_refused(&[
+        ("f := fn (p := @ own i32) -> void ( ), 0", before_a_pointer),
+        ("f := fn (p := @ own own @i32) -> void ( ), 0", before_a_pointer),
+        (&format!("{owner}, b := own a"), outside),
+        (
+            "f := fn (p := @ mut own @i32) -> void ( p@.free() ), 0",
+            "this cell is reached through something that only borrows it",
+        ),
+    ]);
+}
+
+/// A pointer an owner stands behind is not taken for one to a plain pointer that is written
+/// through, which would leave the owner freeing what it never owned (›Assignment type-checks both
+/// sides‹ [[R155]]).
+#[test]
+fn an_owner_s_address_is_no_address_of_a_plain_pointer_to_write() {
+    let two_types = "these types do not match";
+    assert_refused_on_both_tiers(
+        "n := static mut i32 9",
+        two_types,
+        &[
+            "g := fn (p := @ mut @ mut i32) -> void ( p@ = &n ), \
+             a := mut (alloc 1 of mut i32 5).value, g(&a)",
+            "g := fn (p := @ mut @dyad) -> void ( p@ = here.scope ), \
+             a := mut (alloc 1 of dyad (i32 5)).value, g(&a)",
+        ],
+    );
+    assert_both_tiers(&[(
+        "a := mut (try alloc 1 of mut i32 5), f := fn (p := @ @ mut i32) -> i32 ( p@@ ), f(&a)",
+        "5",
+    )]);
+}
+
 /// `@T` is minted through `type_mint` by its pointee, so every spelling of one pointer type is one
 /// type ([[R383]]).
 #[test]
@@ -39763,7 +40036,7 @@ fn a_dyad_place_is_written_and_ended_only_through_what_owns_its_node() {
     let r = "r := type ( v := pub mut dyad ? )";
     let field = "n := dyad (i32 5), x := mut r (?), x.v = n, p := &x.v";
     assert_bodies_run_on_any_heap(r, &[(true, &format!("{field}, print «{{p@}}»"), "5\n")]);
-    let g = "g := fn (p := @dyad) -> void ( print «{p@}» )";
+    let g = "g := fn (p := @ own @dyad) -> void ( print «{p@}» )";
     let by_name =
         format!("{g}, fq := fn (q := mut dyad) -> void ( n := dyad (i32 2), q = n, g(&q) )");
     let call = "x := dyad (i32 1), fq(x), print «{x}»";
@@ -39775,7 +40048,7 @@ fn a_dyad_place_is_written_and_ended_only_through_what_owns_its_node() {
         ("f := fn (q := mut dyad) -> void ( p := &q, n := dyad (i32 5), p@ = n ), 0", not_written),
         ("d := dyad (i32 1), n := dyad (i32 2), p := &d, p@ = n", not_written),
         (
-            "f := fn (p := @ mut dyad) -> void ( p@.free() ), 0",
+            "f := fn (p := @ mut own @dyad) -> void ( p@.free() ), 0",
             "this cell is reached through something that only borrows it",
         ),
     ]);

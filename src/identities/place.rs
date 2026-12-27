@@ -116,6 +116,9 @@ pub(crate) enum At {
     /// whose type fills `free` owns what it holds; one that only borrows is written `@t ?`‹
     /// [[R68]]).
     Field,
+    /// The word of a `type X` that is the whole of it, for a tape cell: the one place that keeps a
+    /// type's body as written, for the `type` over the cell to read.
+    TypeWord,
     /// An argument of a call in it, with who ends what the parameter takes.
     Argument(Holder, Within),
     /// An operand of any other node over it.
@@ -138,7 +141,7 @@ impl At {
 
     pub(crate) fn within(self) -> Within {
         match self {
-            At::Cell | At::Field => Within::default(),
+            At::Cell | At::Field | At::TypeWord => Within::default(),
             At::Argument(_, within) | At::Inside(within) => within,
         }
     }
@@ -147,7 +150,7 @@ impl At {
     pub(crate) fn in_block(self) -> At {
         let within = Within { block: true, ..self.within() };
         match self {
-            At::Cell | At::Field => self,
+            At::Cell | At::Field | At::TypeWord => self,
             At::Argument(holder, _) => At::Argument(holder, within),
             At::Inside(_) => At::Inside(within),
         }
@@ -328,6 +331,7 @@ unsafe fn with_arms(rt: &mut Runtime, node: DyadPtr, at: At, arms: u8) -> Result
         let stands = match callee {
             Some(callee) => At::Argument(super::param_holder(types, callee, i), within),
             None if layout == Layout::Mark => at,
+            None if at == At::Cell && type_value::is_row(types, node) => At::TypeWord,
             None => At::Inside(within),
         };
         match place(rt, word, stands)? {

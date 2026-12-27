@@ -111,8 +111,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     cx.choosers.insert(alloc_, choose_alloc);
     let alloc_leaf = callable::mint_native(cx.store, cs.callable, run_alloc, cs.seed_native);
 
-    // `own` stands only in a type position, `own @T ?` or `-> own @T`: the word makes the hole,
-    // or the function's result, an owning one.
+    // `own` stands only in a type position, `own @T ?`, `-> own @T` or `@ own @T`: the word makes
+    // the hole, the function's result or what the `@` points at an owning one.
     let own_ = super::gate::word(cx, "own");
     // SAFETY: `own_` carries the record `gate::word` built.
     unsafe { super::meta::mark_copy_keeps(own_) };
@@ -124,13 +124,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             return Err(ParseError::MissingOperand);
         };
         if !hole.hole {
-            if !p.reads_result_type() {
+            if !p.in_type_position() {
                 return Err(ParseError::OwnOutsideType);
             }
             tape.remove(1);
             let types = p.types();
-            // SAFETY: the hole's value is what the signature just read after `own`, from the store.
-            let owned = unsafe { own_result(p.store(), types, hole.value(types)) }?;
+            // SAFETY: the cell's value is the type just read after `own`, from the store.
+            let owned = unsafe { own_type(p.store(), types, hole.value(types)) }?;
             tape.place(owned);
             return Ok(crate::parse::Constructed::Placed);
         }
@@ -417,7 +417,7 @@ pub(super) fn build_alloc(
 }
 
 /// What `alloc`'s mint over the field types `key`, the count's and the pointee, gives back and
-/// runs: the owning `@pointee`; stand-in for #462.
+/// runs: the owning pointer to the places of `pointee` it makes; stand-in for #462.
 ///
 /// # Safety
 /// `key` must hold type nodes from the store.
@@ -429,7 +429,8 @@ unsafe fn choose_alloc(
     let &[_, pointee] = key else {
         return Ok(None);
     };
-    let output_type = super::pointer::make_owning_pointer_type(store, types, pointee)?;
+    let cell = super::pointer::place_type(store, types, pointee)?;
+    let output_type = super::pointer::make_owning_pointer_type(store, types, cell)?;
     Ok(Some(super::mint::Made { output_type, op: types.ops.alloc_ }))
 }
 
@@ -539,41 +540,36 @@ fn own_hole(p: &mut crate::parse::Parser, hole: DyadPtr) -> Result<(), ParseErro
     // SAFETY: `hole` is the place `?` just built; its type is a type node.
     unsafe {
         let ty = super::hole::declared_type(types.unknown, hole);
-        let owning = owning_pointer(p.store(), types, ty)?;
+        let owning = own_type(p.store(), types, ty)?;
+        // An `@dyad` hole points at places that each hold a dyad, as the cells of a `vec dyad`
+        // are: stand-in for #1231.
+        let cell = super::pointer::place_type(p.store(), types, numtype::gated_pointee_of(owning))
+            .map_err(ParseError::Run)?;
+        let owning = super::pointer::make_owning_pointer_type(p.store(), types, cell)
+            .map_err(ParseError::Run)?;
         super::hole::set_type(hole, owning);
     }
     Ok(())
 }
 
-/// The owning `@T` that `own` makes of a plain pointer type `ty`; `OwnNeedsPointer` for
-/// anything else: a type that is no pointer, one that fills `free` included, an owning pointer
-/// type, or a value that is no type at all (`-> own 5`).
+/// The owning `@T` that `own` makes of a plain pointer type, in a function's result (›Three
+/// fail-closed ownership rules, and `-> own @T`‹ [[R62]]), after an `@` or before a hole;
+/// `OwnNeedsPointer` for anything else: a type that is no pointer, one that fills `free`
+/// included, an owning pointer type, or a value that is no type at all (`-> own 5`).
 ///
 /// # Safety
-/// `ty` must be a valid dyad from `store`.
-unsafe fn owning_pointer(
+/// `written` must be a reduced dyad from `store`.
+pub(crate) unsafe fn own_type(
     store: &mut Store,
     types: &Core,
-    ty: DyadPtr,
+    written: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
+    let ty = types.through(written);
     if meta::kind_of(ty) != Some(numtype::ADDR_TAG) || !meta::destructor_of(ty).is_null() {
         return Err(ParseError::OwnNeedsPointer);
     }
     super::pointer::make_owning_pointer_type(store, types, numtype::gated_pointee_of(ty))
         .map_err(ParseError::Run)
-}
-
-/// The result type `-> own @T` gives its calls, the owning `@T` (›Three fail-closed ownership
-/// rules, and `-> own @T`‹ [[R62]]).
-///
-/// # Safety
-/// `written` must be a reduced dyad from `store`.
-pub(crate) unsafe fn own_result(
-    store: &mut Store,
-    types: &Core,
-    written: DyadPtr,
-) -> Result<DyadPtr, ParseError> {
-    owning_pointer(store, types, types.through(written))
 }
 
 /// `move` of a place: `[place]` under `move`'s mint for the moved value's type, which it gives,
@@ -1702,7 +1698,7 @@ pub(crate) unsafe fn lower_end_held(
 ///
 /// # Safety
 /// `ty` must be null or a type node from the store.
-unsafe fn owning_pointee(ty: DyadPtr) -> Option<DyadPtr> {
+pub(super) unsafe fn owning_pointee(ty: DyadPtr) -> Option<DyadPtr> {
     (!ty.is_null() && numtype::is_pointer_type(ty) && !meta::destructor_of(ty).is_null())
         .then(|| numtype::pointee_of(ty))
 }
@@ -2252,7 +2248,7 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
         return Teardown::Nothing;
     }
     let t = super::read::type_under(types, t).unwrap_or(t);
-    if t == types.dyad_ {
+    if t == types.dyad_ || super::pointer::is_dyad_place_type(types, t) {
         return Teardown::Dyad;
     }
     if let Some(pointee) = owning_pointee(t) {
