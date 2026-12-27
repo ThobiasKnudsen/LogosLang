@@ -545,7 +545,12 @@ pub const FN_TEARDOWN: usize = 10;
 /// slot, as [`FN_EFFECT`] is.
 pub const FN_FINDS: usize = 11;
 
-pub const FN_SLOTS: usize = FN_FINDS + 1;
+/// An `array` of the memory the body may end, each a pair of words: the outer name or parameter it
+/// is reached from, null through a pointer, and the type of the place that owns it, both null for
+/// any memory; null for none. Read at every call. The seed's own slot, as [`FN_EFFECT`] is.
+pub const FN_MOVES: usize = 12;
+
+pub const FN_SLOTS: usize = FN_MOVES + 1;
 
 /// The fields a program reads, in slot order.
 pub const FN_FIELDS: [&str; FN_EFFECT] =
@@ -821,6 +826,26 @@ pub(crate) unsafe fn fn_effect(f: DyadPtr) -> u64 {
         if leaf.is_null() { 0 } else { std::ptr::read_unaligned(dyad::value(leaf) as *const u64) };
     let writes = fn_receiver(f) & RECEIVER_WRITES != 0;
     bits | if writes { EFFECT_RUNS } else { 0 }
+}
+
+/// The [`FN_MOVES`] pairs; none for anything but a built function node, and any memory for one
+/// the parse has no body of, whose effect is not known.
+///
+/// # Safety
+/// `f` must be null or a resolved dyad from the store.
+pub(super) unsafe fn fn_moves(f: DyadPtr) -> Vec<in_use::Moves> {
+    use in_use::Moves;
+    if f.is_null() || !crate::identities::meta::is_function(f) {
+        return Vec::new();
+    }
+    let slots = dyad::value(f) as *const DyadPtr;
+    let moves = *slots.add(FN_MOVES);
+    if !moves.is_null() {
+        let (pairs, _) = crate::identities::array::items(moves).as_chunks();
+        return pairs.iter().map(|&[root, ty]| Moves { root, ty }).collect();
+    }
+    let unseen = (*slots.add(FN_BODY)).is_null() && fn_effect(f) & EFFECT_UNSEEN != 0;
+    unseen.then_some(Moves::UNKNOWN).into_iter().collect()
 }
 
 /// Deliberately no scope unwrapping: a sequence-valued condition may carry
@@ -3074,6 +3099,7 @@ impl<'a> Parser<'a> {
                 let name = names.get(k).map_or(String::new(), |&b| Binding::spelling(b));
                 self.refuse_needs_value(arg, &name)?;
                 self.check_call_reads(self.types.through(arg))?;
+                self.note_handed_moves(arg);
             }
         }
         Ok(())
@@ -3121,7 +3147,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `callee` is a reduced dyad from the store.
             unsafe {
                 self.check_call_reads(callee)?;
-                self.note_call_effect(callee);
+                self.note_call_effect(callee, Hands::Call(call));
             }
             // The record result is copied out where the call runs: into the name that
             // takes it, else scratch.
@@ -3140,7 +3166,7 @@ impl<'a> Parser<'a> {
         if unsafe { self.returns_type(callee) } {
             self.check_call_reads(callee)?;
             // SAFETY: as above.
-            unsafe { self.note_call_effect(callee) };
+            unsafe { self.note_call_effect(callee, Hands::Call(call)) };
             // A call that waits for the run gives a type value then.
             if !self.runs_in_pass(&args) {
                 return Ok(call);
@@ -3916,7 +3942,10 @@ impl<'a> Parser<'a> {
         // `free` slot holds null or a function node from the store.
         unsafe {
             walk_end(types, teardown_of(types, value), AtParse, &mut |step, _| match step {
-                EndStep::Free(free) => self.check_call_reads(free),
+                EndStep::Free(free) => {
+                    self.note_call_moves(free, Hands::Ended);
+                    self.check_call_reads(free)
+                }
                 EndStep::Block | EndStep::Dyad => Ok(()),
             })
         }

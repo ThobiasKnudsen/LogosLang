@@ -168,6 +168,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         }
         // SAFETY: as above.
         let node = unsafe { build_move(p.store(), types, place) }.map_err(ParseError::Run)?;
+        // SAFETY: as above.
+        unsafe { p.note_memory_taken(place) };
         tape.place(node);
         if let Some(ended) = ended {
             p.mark_dead(ended, node);
@@ -693,7 +695,7 @@ pub(crate) unsafe fn build_place_free(
     holder: bool,
 ) -> Result<DyadPtr, ParseError> {
     let types = p.types();
-    Ok(if is_held_entry(types, place) {
+    let node = if is_held_entry(types, place) {
         build_held_free(p.store(), types, place)
     } else if let Some(pointee) = owning_field_pointee(types, place) {
         build_field_free(p.store(), types, place, pointee)
@@ -711,8 +713,10 @@ pub(crate) unsafe fn build_place_free(
             _ => build_value_free(p.store(), types, place, true),
         }
     } else {
-        build_inert_free(p.store(), types, place)
-    })
+        return Ok(build_inert_free(p.store(), types, place));
+    };
+    p.note_memory_ended(place);
+    Ok(node)
 }
 
 /// Whether `=` over `target` writes a place that holds its value, a name, an owning field, an
@@ -1500,7 +1504,7 @@ pub(crate) unsafe fn holds_dyad(types: &Core, binding: DyadPtr) -> bool {
 ///
 /// # Safety
 /// `binding` must be a binding dyad from the store.
-unsafe fn is_parameter(types: &Core, binding: DyadPtr) -> bool {
+pub(crate) unsafe fn is_parameter(types: &Core, binding: DyadPtr) -> bool {
     let b = crate::binding::Binding::read(binding);
     match b.storage(types) {
         Some(crate::binding::Frame::Call(f)) => {

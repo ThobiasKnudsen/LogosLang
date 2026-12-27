@@ -6,7 +6,7 @@
 //! All diagnostic text lives here; nothing prints a raw node address.
 
 use crate::compile::CompileError;
-use crate::parse::{ParseError, ResolveError, SlotKind};
+use crate::parse::{Ends, ParseError, ResolveError, SlotKind};
 use crate::regex_trie::RegexTrieError;
 use crate::run::RunError;
 
@@ -853,6 +853,39 @@ pub fn parse_message(e: &ParseError) -> String {
                 "`{place}` may hold {function}, written into it at {at}, which reads `{read}`, and \
                  `{read}` is dead here: it was moved or freed above"
             )
+        }
+        ParseError::EndsInUse(e) => {
+            let member = &e.member;
+            let function = match e.function.as_str() {
+                "" => format!("the function handed to `{member}`"),
+                name => format!("`{name}`"),
+            };
+            let value = match &e.value {
+                Some(value) => format!("`{value}`"),
+                None => format!("the value `{member}` works on"),
+            };
+            let (place, value) = match &e.place {
+                Some(place) => (format!("`{place}`"), value),
+                None => (format!("what holds {value}"), "it".into()),
+            };
+            let may = match e.does {
+                Ends::Grows => format!("{function} may grow {place} while {value} is in use"),
+                Ends::Replaces => {
+                    format!("{function} may replace or free {place} while {value} is in use")
+                }
+                Ends::Unknown => format!(
+                    "what {function} does is not known here, and it may grow {place} while {value} \
+                     is in use"
+                ),
+            };
+            let instead = match e.handed {
+                true if e.function.is_empty() => {
+                    "call it first and keep what it gives, then write".into()
+                }
+                true => format!("call {function} first and keep what it gives, then write"),
+                false => format!("do that before `{member}` is called, or after it"),
+            };
+            format!("{may}: {instead}")
         }
         ParseError::FieldsNeedFree(fields) => {
             let named = fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");

@@ -494,6 +494,8 @@ pub enum ParseError {
     ReadEndsFirst { read: Box<String>, place: Box<String>, holder: Option<Box<String>> },
     /// A call through a place may run a function written into it that reads a name dead here.
     DeadThroughPlace(Box<ThroughPlace>),
+    /// A call works on a value in memory that it, or a function it is handed, may end meanwhile.
+    EndsInUse(Box<EndsInUse>),
     /// A type body whose fields, named here, own what they hold, and no `free` to free it.
     FieldsNeedFree(Vec<String>),
     /// A name of a `{ … }` whose value its scope's end runs a teardown for, or that does not
@@ -626,6 +628,31 @@ pub struct ThroughPlace {
     pub function: Option<String>,
     pub at: String,
     pub read: String,
+}
+
+/// How a function ends the memory a value lies in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends {
+    /// It gives the value that owns the memory another block.
+    Grows,
+    /// It frees a place the value lies in, or writes over it.
+    Replaces,
+    /// What it does is known only when it runs.
+    Unknown,
+}
+
+/// The call [`ParseError::EndsInUse`] refuses: the function that may end the memory, spelled, or
+/// empty for one no name holds; whether the call hands it to `member`, the function called; the
+/// place whose memory it ends and the value the call works on, each as written, where they are
+/// written as a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndsInUse {
+    pub does: Ends,
+    pub function: String,
+    pub handed: bool,
+    pub member: String,
+    pub place: Option<String>,
+    pub value: Option<String>,
 }
 
 /// Where the file's fields of `type` and the seed's record part: the `k`th field each lays out,

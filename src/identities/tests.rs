@@ -9336,6 +9336,37 @@ fn a_write_through_a_chain_of_calls_reads_each_body_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// list handed down a chain of functions, whose last makes it grow, is looked up once for each of
+/// them, and a call on an element looks up where the element lies, not what the chain does. Each
+/// run on a thread of its own.
+#[test]
+fn a_list_handed_down_a_chain_of_calls_is_looked_up_once_in_each() {
+    let steps = |functions: usize, calls: usize| {
+        let chain: String = (1..=functions)
+            .map(|i| format!("g{i} := fn (v := mut vec mut p) -> i32 ( g{}(v) ), ", i - 1))
+            .collect();
+        let src = format!(
+            "p := type ( x := pub mut i32, \
+             put := static pub fn (f := fn () -> i32) -> void ( k := f(), x = k ) ), \
+             a := mut vec mut p [mut p (1)], c := mut vec mut p [mut p (1)], \
+             g0 := fn (v := mut vec mut p) -> i32 ( v.append(mut p (3)), 5 ), {chain}\
+             five := fn () -> i32 ( 5 ), w := fn () -> i32 ( g{functions}(c) ), \
+             {}a[0].x",
+            "a[0].put(five), ".repeat(calls)
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 5, "{src}");
+            super::read::UNHELD_STEPS.with(|n| n.get())
+        })
+    };
+    let [few, many] = [10, 40].map(|functions| steps(functions, 1));
+    assert!(many > few, "{few} steps for 10 functions, {many} for 40");
+    assert!(many - few <= 8 * 30, "{few} steps for 10 functions, {many} for 40");
+    let [once, often] = [1, 40].map(|calls| steps(40, calls));
+    assert!(often - once <= 20 * 39, "{once} steps for 1 call, {often} for 40");
+}
+
 /// What a closed block keeps reads the same off a copy of its node made word for word, as
 /// `p@ = tape[1].dyads[0]` copies a bracket at run, a kept "none" included.
 #[test]
