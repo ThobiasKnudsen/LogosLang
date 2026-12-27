@@ -786,6 +786,14 @@ pub(crate) unsafe fn is_finder(f: DyadPtr) -> bool {
         && !(*(dyad::value(f) as *const DyadPtr).add(FN_FINDS)).is_null()
 }
 
+/// The function the finder `f` is made of ([`FN_FINDS`]).
+///
+/// # Safety
+/// `f` must be a finder from the store.
+pub(crate) unsafe fn found_by(f: DyadPtr) -> DyadPtr {
+    *(dyad::value(f) as *const DyadPtr).add(FN_FINDS)
+}
+
 /// The [`FN_RECEIVER`] bits; `0` for anything but a built function node.
 ///
 /// # Safety

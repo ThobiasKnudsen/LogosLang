@@ -43,18 +43,20 @@ pub(crate) enum Hands {
     Nothing,
 }
 
-/// A call of a member on a value that lies in memory another value owns.
+/// A call of a member on a value that lies in memory another value owns, or a write into one.
 pub(super) struct InUse<'a> {
     /// What the call hands on, the value it works on first, and what holds that one.
     args: Rc<[DyadPtr]>,
     holders: Rc<Holders>,
+    /// Whether nothing says what holds that value, so whatever owns memory may.
+    anywhere: bool,
     /// The function that may end the memory, as the call spells it, and whether the call hands it
     /// to the member rather than calls it.
     function: String,
     handed: bool,
     /// Whether that function gives a value.
     gives: bool,
-    /// The member called.
+    /// The member called; empty for a write.
     member: String,
     /// Each place on the path to the value as written, the name first; empty where the path is
     /// written another way.
@@ -361,6 +363,7 @@ impl<'a> Parser<'a> {
             let in_use = Rc::new(InUse {
                 args: args.clone(),
                 holders: holders.clone(),
+                anywhere: false,
                 function,
                 handed,
                 gives: fn_mod::call_parts(types, g).is_none_or(|(_, out)| out != types.void_),
@@ -376,6 +379,71 @@ impl<'a> Parser<'a> {
                 return Err(self.fail_at(at, error));
             }
             self.unfinished.refuse_moves(g, in_use);
+        }
+        Ok(())
+    }
+
+    /// A write at `at` that ends what `place` holds is refused where the path there keeps an address
+    /// and a `free` the write runs may end the memory it points into: the new value would land there.
+    ///
+    /// # Errors
+    /// The first `free` that may, as far as known.
+    ///
+    /// # Safety
+    /// `place` must be a reduced dyad from the store.
+    pub(crate) unsafe fn refuse_ended_address(
+        &mut self,
+        place: DyadPtr,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        use crate::identities::{gate, read};
+        use drop_model::{walk_end, AtParse, EndStep};
+        let types = self.types;
+        let kept = read::addresses_kept(types, place).unwrap_or_default();
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let mut ending = Vec::new();
+        let ty = gate::under(read::output_type(types, place));
+        let ended =
+            walk_end(types, drop_model::teardown_of_type(types, ty), AtParse, &mut |step, _| {
+                match step {
+                    EndStep::Free(free) => ending.push((free, self.moves_of(free))),
+                    EndStep::Dyad => {
+                        ending.push((std::ptr::null_mut(), vec![Moves::of_dyad(types)]))
+                    }
+                    EndStep::Block => {}
+                }
+                Ok::<(), std::convert::Infallible>(())
+            });
+        ended.unwrap_or_else(|never| match never {});
+        let mut held = Vec::new();
+        for pointer in kept {
+            held.extend(read::may_hold(&mut self.rt.store.ends, types, pointer));
+        }
+        for holders in held {
+            let anywhere = holders.is_none();
+            let holders = Rc::new(holders.unwrap_or_default());
+            if !anywhere && (holders.within.is_empty() || holders.roots.is_empty()) {
+                continue;
+            }
+            let in_use = Rc::new(InUse {
+                args: Rc::new([]),
+                holders,
+                anywhere,
+                function: String::new(),
+                handed: false,
+                gives: false,
+                member: String::new(),
+                places: Vec::new(),
+                spot: self.spot(at),
+            });
+            for (free, moves) in &ending {
+                if let Some(error) = self.ends_in_use(*free, &in_use, moves) {
+                    return Err(self.fail_at(at, error));
+                }
+                self.unfinished.refuse_moves(*free, in_use.clone());
+            }
         }
         Ok(())
     }
@@ -415,9 +483,21 @@ impl<'a> Parser<'a> {
             Some(k) => Ok(k),
             None if moves.contains(&Moves::UNKNOWN) => Err(Ends::Unknown),
             None if moves.contains(&of_dyad) => Err(Ends::Dyad),
+            None if in_use.anywhere && moves.iter().any(|&moves| self.ends_owner(f, moves)) => {
+                Err(Ends::Grows)
+            }
             None => return None,
         };
         Some(in_use.refused(ended))
+    }
+
+    /// Whether `f` ends by `moves` what owns memory, other than the value it is called on.
+    ///
+    /// # Safety
+    /// As [`Self::ends_in_use`].
+    unsafe fn ends_owner(&self, f: DyadPtr, moves: Moves) -> bool {
+        parameter_of(f, moves.root) != Some(0)
+            && drop_model::teardown_of_type(self.types, moves.ty) != drop_model::Teardown::Nothing
     }
 
     /// Which of the holders of `in_use` `f` ends by `moves`, as a place in `Holders::within`, one
@@ -439,8 +519,7 @@ impl<'a> Parser<'a> {
             Some(0) => return None,
             Some(i) => self.holders_of(*in_use.args.get(i)?).roots,
         };
-        // A parameter may stand for any value its function is called with.
-        let any = |root: DyadPtr| root.is_null() || drop_model::is_parameter(types, root);
+        let any = |root: DyadPtr| crate::identities::read::stands_for_any(types, root);
         let Holders { within, roots: held_by, .. } = &*in_use.holders;
         let open = held_by.iter().any(|&root| any(root));
         if !open && !roots.iter().any(|&root| any(root) || held_by.contains(&root)) {

@@ -270,6 +270,7 @@ fn write_into(
     // over it.
     unsafe {
         if let Some(free) = super::drop_model::displaced_free(p, target)? {
+            p.refuse_ended_address(target, place.start)?;
             displace(p.store(), types, node, free);
         }
         p.note_memory_ended(target);

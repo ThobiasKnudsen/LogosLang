@@ -1891,10 +1891,19 @@ impl<'a> Runtime<'a> {
         &mut self,
         receiver: DyadPtr,
     ) -> Result<Option<Vec<(DyadPtr, Ran)>>, RunError> {
-        use crate::identities::read::{run_ahead, Ahead};
-        let Some(steps) = run_ahead(self.types, receiver) else {
-            return Ok(None);
-        };
+        match crate::identities::read::run_ahead(self.types, receiver) {
+            Some(steps) => self.run_steps(steps).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// # Safety
+    /// `steps` must be what a path from the store runs before its place is found.
+    unsafe fn run_steps(
+        &mut self,
+        steps: Vec<crate::identities::read::Ahead>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
+        use crate::identities::read::Ahead;
         let mut ran = Vec::new();
         for step in steps {
             ran.push(match step {
@@ -1915,11 +1924,11 @@ impl<'a> Runtime<'a> {
                 }
             });
         }
-        Ok(Some(ran))
+        Ok(ran)
     }
 
-    /// Runs what the path `place` runs before its place is found, a value that no place holds
-    /// included, so [`Self::with_ahead`] finds that place as often as a write asks.
+    /// Runs what the path `place` runs once, a value that no place holds included, so
+    /// [`Self::with_ahead`] finds that place as often as a write asks.
     ///
     /// # Safety
     /// As [`Self::run_ahead`].
@@ -1927,8 +1936,8 @@ impl<'a> Runtime<'a> {
         &mut self,
         place: DyadPtr,
     ) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
-        if let Some(ran) = self.run_ahead(place)? {
-            return Ok(ran);
+        if let Some(steps) = crate::identities::read::run_once(self.types, place) {
+            return self.run_steps(steps);
         }
         let value = crate::identities::scope::value_node(self.types, place);
         Ok(vec![(self.types.through(value), Ran::Value(self.run(value)?))])

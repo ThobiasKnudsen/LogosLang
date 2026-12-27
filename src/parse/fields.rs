@@ -1914,6 +1914,9 @@ impl<'a> Parser<'a> {
             unsafe {
                 let mut selected = Vec::new();
                 crate::identities::union::select_along(self.types, node, &mut selected);
+                for &union in &selected {
+                    self.refuse_ended_address(union, left.start)?;
+                }
                 selected.extend(crate::identities::slots::writes_along(self.types, node));
                 for union in selected {
                     self.note_memory_ended(union);

@@ -2253,10 +2253,21 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         &mut self,
         receiver: DyadPtr,
     ) -> Result<Option<Vec<(DyadPtr, Ran)>>, CompileError> {
-        use crate::identities::read::{run_ahead, Ahead};
-        let Some(steps) = run_ahead(self.types, receiver) else {
-            return Ok(None);
-        };
+        match crate::identities::read::run_ahead(self.types, receiver) {
+            Some(steps) => self.lower_steps(steps).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// [`crate::run::Runtime::run_steps`]' compiled half.
+    ///
+    /// # Safety
+    /// `steps` must be what a path from the store runs before its place is found.
+    unsafe fn lower_steps(
+        &mut self,
+        steps: Vec<crate::identities::read::Ahead>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, CompileError> {
+        use crate::identities::read::Ahead;
         let mut ran = Vec::new();
         for step in steps {
             ran.push(match step {
@@ -2277,7 +2288,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                 }
             });
         }
-        Ok(Some(ran))
+        Ok(ran)
     }
 
     /// [`crate::run::Runtime::run_path`]'s compiled half.
@@ -2288,8 +2299,8 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         &mut self,
         place: DyadPtr,
     ) -> Result<Vec<(DyadPtr, Ran)>, CompileError> {
-        if let Some(ran) = self.lower_ahead(place)? {
-            return Ok(ran);
+        if let Some(steps) = crate::identities::read::run_once(self.types, place) {
+            return self.lower_steps(steps);
         }
         let value = crate::identities::scope::value_node(self.types, place);
         Ok(vec![(self.types.through(value), Ran::Value(self.lower(value)?))])
