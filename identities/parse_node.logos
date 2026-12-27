@@ -10,7 +10,7 @@ node := pub static type (
     # 11 the position at the end of a path: the text and the byte where its next word stands.
     # An end mark, on each side of the line being read, is a hole with no link and 1 in `_next`.
     _dyad_ptr        := offset 0 mut @dyad,
-    _bits            := offset 0 mut u64,
+    _bits            := offset 0 mut u64 1,
     _is_not_dyad_ptr := offset 0 mut bool1,
     _not_parsed      := offset 1 mut bool1,
     _next_valid      := offset 2 mut bool1,
