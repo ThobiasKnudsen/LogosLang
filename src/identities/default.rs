@@ -127,7 +127,7 @@ impl Asked<'_> {
         if ty == types.waiting.line {
             // What its text calls is known only once it is parsed, where it runs.
             let line = &*waiting::line_parts(node).1;
-            return line.uses().iter().try_for_each(|&used| self.ask_callee(types.through(used)));
+            return line.uses().iter().try_for_each(|&used| self.ask_callee(used));
         }
         if ty == types.square_brackets {
             return self.ask_each(scope::exprs_of(node).unwrap_or(&[]));

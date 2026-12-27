@@ -756,7 +756,8 @@ impl<'a> Parser<'a> {
         let dyad_box = kind == Read::Container(self.types.dyad_);
         let named = cell.binding(self.types);
         if dyad_box {
-            self.run_first(tape, cell.start)?;
+            // SAFETY: as above; a name's `dyad` box is a `dyad` place.
+            unsafe { self.run_before_dyad(tape, cell.start, id) }?;
         } else if self.is_box(id) {
             self.read_type_box(tape, id, cell.start)?;
         } else if matches!(kind, Read::Container(t) if !t.is_null()) {

@@ -1150,13 +1150,9 @@ impl<'a> Parser<'a> {
                 return Ok(node);
             }
             if self.in_pass_order() && self.is_dyad_place(operand) {
-                if self.cx.each_value.is_some() {
-                    self.run_lines_first(tape, at)?;
-                    if let Some(node) = self.read_each_value(operand)? {
-                        return Ok(node);
-                    }
+                if let Some(node) = self.run_before_dyad(tape, at, operand)? {
+                    return Ok(node);
                 }
-                self.run_first(tape, at)?;
                 let Some(node) = self.held_value(operand)? else { return Ok(operand) };
                 self.cx.each_pass_read |= self.cx.each_pass;
                 self.note_read_now();
@@ -1191,6 +1187,28 @@ impl<'a> Parser<'a> {
             self.ran_through(tape, handle);
         }
         Ok(node)
+    }
+
+    /// What stands before `place`, a `dyad` place read at `at`, runs first, and `None` is given.
+    /// Where a field's value reads the place each time it runs, no part of that value runs, and the
+    /// read is given ([`Self::read_each_value`]).
+    ///
+    /// # Safety
+    /// As [`Self::read_each_value`].
+    pub(super) unsafe fn run_before_dyad(
+        &mut self,
+        tape: &mut ParsingTape,
+        at: usize,
+        place: DyadPtr,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        if self.cx.each_value.is_some() {
+            self.drain_lines_before()?;
+            // SAFETY: as this function's.
+            if let Some(node) = unsafe { self.read_each_value(place) }? {
+                return Ok(Some(node));
+            }
+        }
+        self.run_first(tape, at).map(|()| None)
     }
 
     /// `place`, a `dyad` place a field's value reads, read each time that value runs at the type

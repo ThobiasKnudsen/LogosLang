@@ -1764,7 +1764,7 @@ impl<'a> Parser<'a> {
         };
         let read = self.read_operand(left)?;
         let (lhs, root) = (self.settled_dyad(read), left.binding(self.types));
-        if self.cx.each_value.is_some() {
+        if self.cx.each_value.is_some() && self.in_pass_order() {
             let place = left.value(self.types);
             // SAFETY: `place` is a reduced dyad off the tape.
             let finds_held = finds && unsafe { self.is_dyad_place(self.types.through(place)) };
