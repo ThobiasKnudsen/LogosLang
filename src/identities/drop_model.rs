@@ -2020,16 +2020,23 @@ unsafe fn moved_out_at(
                 if result == dyad::ty(template) {
                     return Handed::Moved(node);
                 }
-            } else if teardown_of_type(types, result) != Teardown::Nothing
-                || super::copy::owns(types, super::gate::under(result))
-            {
-                // The callee's result type alone says it: a type whose values own memory, or a
-                // `dyad`, a node the callee made or copied for its caller.
+            } else if made_for_taker(types, result) {
                 return Handed::Moved(node);
             }
         }
     }
     not_moved(types, node)
+}
+
+/// Whether a value handed out in `result`, a call's result type or the type a line held for the
+/// run lands in, is made or copied for whoever takes it, whatever made it: that type alone says
+/// it, one whose values own memory, or a `dyad` (›A last value moves out‹ [[R66]]).
+///
+/// # Safety
+/// `result` must be null or a type node from the store.
+pub(crate) unsafe fn made_for_taker(types: &Core, result: DyadPtr) -> bool {
+    teardown_of_type(types, result) != Teardown::Nothing
+        || super::copy::owns(types, super::gate::under(result))
 }
 
 /// What `node`, whose value does not move out, hands on.
