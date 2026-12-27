@@ -33196,15 +33196,51 @@ fn the_address_of_a_dyad_and_of_a_place_that_holds_one_are_two_types() {
     ];
     assert_bodies_run_on_any_heap(defs, &rows);
     assert_runs_on_any_heap(&rows.map(|(_, body, want)| (format!("{defs}, {body}"), want)));
-    let two_types = "these types do not match";
+    let names_it = "write `@ own @dyad` for what takes it";
+    assert_refused_on_both_tiers(
+        defs,
+        names_it,
+        &["d := dyad (i32 5), is_scope(&d)", "d := dyad (i32 5), p := mut @dyad, p = &d"],
+    );
+    let two_types = "a value converts only into a type known to hold every value of it";
     assert_refused_on_both_tiers(
         defs,
         two_types,
-        &["d := dyad (i32 5), is_scope(&d)", "five(here.scope)"],
+        &["five(here.scope)", "x := i32 5, is_scope(&x)"],
     );
     let not_a_place = "an `@dyad` is the address of a dyad itself";
     assert_refused_on_both_tiers(defs, not_a_place, &["s := here.scope, s@ = i32 5"]);
     assert_refused(&[("f := fn (p := @ mut dyad) -> void ( p@ = u8 9 )", not_a_place)]);
+}
+
+/// What a plain `@dyad` points at is not ended there, however the pointer is reached
+/// (›`move` is the act, `own` the gate word, `free` the end‹ [[R58]]); a `dyad` that holds a copy of
+/// it is.
+#[test]
+fn what_an_address_of_a_dyad_points_at_is_not_ended_through_it() {
+    let defs = "g := fn () -> @dyad ( here.scope ), t := type ( p := pub @dyad )";
+    let borrowed = "this cell is reached through something that only borrows it";
+    let mut bodies = Vec::new();
+    for reached in ["s@", "(s@)", "(s + 0)@", "l[0]@", "x.p@", "(&s)@@", "here.scope@", "g()@"] {
+        for end in
+            [format!("{reached}.free()"), format!("free {reached}"), format!("y := move {reached}")]
+        {
+            bodies.push(format!("s := here.scope, l := array (@dyad) [s], x := t (s), {end}"));
+        }
+    }
+    bodies.push("s := here.scope, defer s@.free()".into());
+    let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
+    assert_refused_on_both_tiers(defs, borrowed, &bodies);
+    for end in ["p@.free()", "free p@", "y := move p@"] {
+        for c in ["", "f.compile(), "] {
+            let src = format!("f := fn (p := @dyad) -> void ( {end} ), {c}f(here.scope)");
+            assert_refused(&[(&src, borrowed)]);
+        }
+    }
+    assert_runs_on_any_heap(&[(
+        "s := here.scope, d := dyad s@, d.free(), print «{s@:type == scope}»".into(),
+        "true\n",
+    )]);
 }
 
 /// A pointer to a `dyad` place that lands in a `dyad` place is itself the value held

@@ -214,6 +214,9 @@ pub enum ParseError {
     TypeMismatch,
     /// A [`ParseError::TypeMismatch`] of a number into a number type, which `lossy` converts.
     NumberMayLose,
+    /// A [`ParseError::TypeMismatch`] of the address of a place that holds a `dyad` into `@dyad`,
+    /// which takes a dyad's own address.
+    PlaceOfDyad,
     /// A number literal had no exact value in the type it was committed to.
     UncomputableLiteral,
     /// Arithmetic on plain numbers with no value: a division by zero, or past an `i64` fraction.

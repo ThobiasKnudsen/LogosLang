@@ -208,6 +208,12 @@ pub fn parse_message(e: &ParseError) -> String {
              as `i32 lossy (x)`"
                 .into()
         }
+        ParseError::PlaceOfDyad => {
+            "these types do not match: this is the address of a place that holds a dyad, an \
+             `@ own @dyad`, and an `@dyad` is the address of a dyad itself: write `@ own @dyad` for \
+             what takes it, or `@ mut own @dyad` to write through it"
+                .into()
+        }
         ParseError::UncomputableLiteral => {
             "this literal has no exact value in the type it lands in; into a number type, `lossy` \
              converts it anyway, as `f64 lossy 0.1`"
