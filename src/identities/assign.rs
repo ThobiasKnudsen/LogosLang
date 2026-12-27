@@ -197,23 +197,17 @@ fn write_into(
     } else {
         p.parse_expression_cell()?
     };
-    let held_name = value.is_held_name(types);
+    let held_name = value.held_name(types);
     let at = value.start;
     let value = value.value(types);
     let handed = value;
-    // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name's
-    // value, a node, as a read of it in a body is (›A `dyad ?` place is transparent: a
-    // placeholder for a new node of any type‹ [[R293]]).
-    // SAFETY: `target` is the reduced dyad of the cell to the left; `value` a reduced dyad.
-    let value = if held_name
-        && !into_cell
-        && unsafe { super::read::output_type(types, target) } == types.dyad_
-        && unsafe { super::read::output_type(types, value) } != types.dyad_
-    {
-        p.store().alloc_head(types.dyad_, value.cast())
-    } else {
-        value
-    };
+    // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name, as a
+    // read of it in a body is (›A `dyad ?` place is transparent: a placeholder for a new node of
+    // any type‹ [[R293]]).
+    // SAFETY: `target` is the reduced dyad of the cell to the left.
+    let takes_node =
+        !into_cell && unsafe { super::read::output_type(types, target) } == types.dyad_;
+    let value = held_name.filter(|_| takes_node).unwrap_or(value);
     // A right side that ends in a line held for the run gives a `dyad`, as a landing does.
     // SAFETY: `value` is a reduced dyad just parsed.
     unsafe { super::waiting::lands_in(types, value, types.dyad_) };
@@ -278,7 +272,7 @@ fn write_into(
         if let Some(free) = super::drop_model::displaced_free(p, target)? {
             displace(p.store(), types, node, free);
         }
-        p.note_receiver_write(target);
+        p.note_receiver_write(target)?;
     }
     p.note_write(node, place);
     p.note_place_write(place);
@@ -412,13 +406,17 @@ pub(super) fn build_store(
     }
     // SAFETY: `rhs` is a reduced dyad from the store.
     let rhs = unsafe {
-        if !through_pointer
-            && dyad::ty(lhs_d) == types.binding_
-            && super::drop_model::holds_dyad(types, lhs_d)
-        {
-            super::land_held(store, types, rhs, place_type, super::dyad_place::Holder::Owner)?
+        use super::dyad_place::{build_in_field, holds_its_node, Holder};
+        if holds_its_node(types, lhs_d) {
+            super::land_held(store, types, rhs, place_type, Holder::Owner)?
         } else {
-            super::land(store, types, rhs, place_type)?
+            let landed = super::land(store, types, rhs, place_type)?;
+            let is_field = place_type == types.dyad_ && dyad::ty(lhs_d) != types.binding_;
+            if is_field {
+                build_in_field(store, types, landed)
+            } else {
+                landed
+            }
         }
     };
     // A value that owns nothing here, in an owning place, is freed by an owner that never had it.
@@ -577,10 +575,10 @@ pub(crate) fn handed_type(carry: Carry) -> cranelift_codegen::ir::Type {
     }
 }
 
-/// Whether a `t` box, `type` or `dyad`, takes `value`: a type, a name whose place holds one,
-/// or into a `dyad` box any node, named or not. A number would be followed as a node's address
-/// by every later reader. DESIGN ›A `dyad ?` place is transparent: a placeholder for a new node
-/// of any type‹.
+/// Whether a `t` box, `type` or `dyad`, takes `value`: a type, whoever gives it, a name whose
+/// place holds one, or into a `dyad` box any node, named or not. A number would be followed as a
+/// node's address by every later reader. DESIGN ›A `dyad ?` place is transparent: a placeholder
+/// for a new node of any type‹.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -600,7 +598,7 @@ pub(crate) unsafe fn box_takes(types: &Core, t: DyadPtr, value: DyadPtr) -> bool
             }
         }
         Read::Address => any_node,
-        Read::Executable(_) if super::read::output_type(types, value) == t => true,
+        Read::Executable(_) if super::read::output_type(types, value) == types.type_ => true,
         _ => any_node && super::node_value_output(types, value).is_some(),
     }
 }

@@ -342,6 +342,25 @@ unsafe fn with_arms(rt: &mut Runtime, node: DyadPtr, at: At, arms: u8) -> Result
     })))
 }
 
+/// The placing of a `move`: of a place of the running call that owns its value it runs as the write
+/// does, since that call ends what the place still holds (›A filled `free` is the value's teardown;
+/// one name owns each value‹ [[R65]]).
+///
+/// # Safety
+/// As [`place`], `node` a `move` node.
+pub(super) unsafe fn place_move(
+    rt: &mut Runtime,
+    node: DyadPtr,
+    at: At,
+) -> Result<Placed, RunError> {
+    use super::drop_model::{moved_place, teardown_of, Teardown};
+    let owner = teardown_of(rt.types(), node) != Teardown::Nothing;
+    match moved_place(rt.types(), node) {
+        Some(moved) if owner && reads_running(rt, moved) => run_whole(rt, node, at),
+        _ => by_operands(rt, node, at),
+    }
+}
+
 /// Whether running `node` reads a place of the running call, which is gone when a placed node
 /// runs. What a block's own lines read is asked where the block runs, as [`whole`] keeps it.
 ///
@@ -498,6 +517,9 @@ pub(super) unsafe fn in_running_call(rt: &Runtime, node: DyadPtr) -> bool {
     matches!(rt.types().frame_of(node), Some((Frame::Call(_), _))) && rt.place_addr(node).is_some()
 }
 
+/// `node`, placed where a `ty` is checked, landed as `=` lands a value (›A tape read checked against
+/// a number type reads as that number‹ [[R229]]).
+///
 /// # Safety
 /// `node` must be a dyad from the store; `ty` a type node.
 pub(crate) unsafe fn land(
@@ -506,6 +528,7 @@ pub(crate) unsafe fn land(
     ty: DyadPtr,
 ) -> Result<DyadPtr, RunError> {
     let types: *const Core = rt.types();
+    let node = rt.read_to_land(node)?;
     super::land(rt.store(), &*types, node, ty).map_err(|e| RunError::Parse(Box::new(e)))
 }
 
@@ -568,8 +591,7 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
                 store.alloc_blob(ty, std::slice::from_raw_parts(bits as usize as *const u8, width))
             }
             Read::Container(t) if t == types.type_ => bits as usize as DyadPtr,
-            _ if at.is_whole() => bits as usize as DyadPtr,
-            _ => super::tape::node_operand(rt, bits as usize as DyadPtr)?,
+            _ => super::dyad_place::placed_node(rt, node, bits as usize as DyadPtr, at)?,
         };
         if is_copied {
             return super::copy::build(rt.store(), types, marked, held);
@@ -579,9 +601,9 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
 }
 
 /// Whether the value `node` gives, held by its address, is still there when the placed node runs:
-/// nothing ends it, a `dyad` is a node of the store, or the whole right side made it for the cell
-/// or field that takes the node. A field also takes one moved out of a name (›A filled `free` is
-/// the value's teardown; one name owns each value‹ [[R65]]).
+/// nothing ends it, a `dyad`'s node is the store's to keep ([`super::dyad_place::keep`]), or the
+/// whole right side made it for the cell or field that takes the node. A field also takes one moved
+/// out of a name (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]).
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -610,13 +632,12 @@ unsafe fn gives_a_moved(types: &Core, node: DyadPtr) -> bool {
 pub(super) enum Layout {
     /// A call's arguments, null-terminated.
     Call,
-    /// An operand record's roles, one word each.
+    /// An operand record's roles, one word each, or the type a [`type_value`] row holds.
     Tuple,
     /// An operand record's roles, then a null-terminated tail.
     List,
     /// The value under marks, which stand over what comes of it (›A gate word reads the nearest
-    /// value to its right and gives it with its type gated‹ [[R102]]), or the type a
-    /// [`type_value`] row holds, which the row holds again.
+    /// value to its right and gives it with its type gated‹ [[R102]]).
     Mark,
 }
 
@@ -629,7 +650,7 @@ pub(super) unsafe fn words_of(types: &Core, node: DyadPtr) -> Option<(Layout, Ve
         return Some((Layout::Mark, vec![gate::value_under(node)]));
     }
     if let Some(held) = type_value::held(types, node) {
-        return Some((Layout::Mark, vec![held]));
+        return Some((Layout::Tuple, vec![held]));
     }
     Some(match describe(types, node) {
         Shape::Call { args, .. } => (Layout::Call, args),
@@ -656,9 +677,7 @@ unsafe fn rebuild(
         return gate::joined_onto(store, types, marks, words[0]);
     }
     if type_value::is_row(types, node) {
-        // `type ?` is the empty place of `type`, and no row holds it.
-        let held = words[0];
-        return Ok(if types.is_hole(held) { held } else { type_value::build(store, types, held) });
+        return Ok(type_value::build(store, types, words[0]));
     }
     let ty = dyad::ty(node);
     let mut words = words.to_vec();

@@ -123,6 +123,9 @@ pub enum ParseError {
     /// the type's spelling at the use and the failure rendered against the
     /// body's text.
     RunBodyFailed { name: String, rendered: String },
+    /// The body of a type's function, built as the function is used from another text, failed;
+    /// carries its name and the failure rendered against the text it is written in.
+    FnBodyFailed { name: String, rendered: String },
     /// `tape[0].f` naming no field declared above; carries `f`.
     NoSuchField(Box<String>),
     /// `tape[0].w` in a parse, where `w` is a word `:` finds with on the cell; carries `w`.
@@ -269,7 +272,7 @@ pub enum ParseError {
     AssignToLiteral(Box<String>),
     /// A gate word (`pub`) where a line's name stands, left of `:=` or of a slot fill.
     GateNeedsValue,
-    /// A value given a byte that has one already (`offset 1 offset 2 i32`).
+    /// A value given an `offset` that has one already (`offset 8 offset 16 i32`).
     DoubleGate,
     /// A gate word before a word built after it, which it does not take (`mut try …`, `mut not a`).
     GateBeforeLaterWord,
@@ -278,6 +281,9 @@ pub enum ParseError {
     /// `p@ = …` through a pointer whose target type is not `mut`, an `@i32`, or `a[0] = …` into
     /// the element of an `array i32`, which such a pointer reaches.
     PointeeNotMutable,
+    /// `p@ = …` through a pointer to a `dyad` place that is not `mut`, or that holds no node of
+    /// its own to end.
+    DyadPointeeNotMutable,
     /// A `static` function that writes its value, called on one just made whose type is not `mut`.
     MadeNotMutable,
     /// `x.:lex_rank = …` written outside the scope that declares `x`; carries the name.
@@ -517,12 +523,14 @@ pub enum ParseError {
     UnionMemberUnkept(Box<String>),
     /// A union type applied to values, as a type with fields is.
     UnionApplied,
-    /// `offset` with no byte and value after it.
+    /// `offset` with no number and value after it.
     OffsetForm,
-    /// `offset`'s byte is no `u64`.
-    OffsetByte,
-    /// `offset` over a value, its byte known only when the line runs.
-    OffsetByteAtRun,
+    /// `offset`'s number is no `u64`.
+    OffsetBits,
+    /// `offset` over a value, its number known only when the line runs.
+    OffsetBitsAtRun,
+    /// `offset`'s number, held here, starts a field inside a byte.
+    OffsetInsideByte(u64),
     /// A type whose values would end past the store's whole room, which no value outgrows.
     LayoutTooFar,
     /// `holds` after a value that is no union.
@@ -594,6 +602,8 @@ pub enum ParseError {
     /// A parse that stamps its node with `type` over a bracket ends and has left these unwritten
     /// since its last stamp: `body`, a field's `offset N`, `size_bytes`, `align_bytes`.
     TypeFieldsUnwritten(Vec<String>),
+    /// A field of a type body, by its name, holds a value of the type the body makes.
+    FieldOfOwnType(String),
     /// A parse writes 0 into the `align_bytes` of the type it makes.
     TypeAlignedAtZero,
     /// A parse writes a `size_bytes` its type's fields reach past.

@@ -954,7 +954,7 @@ mod tests {
     /// it (`free`), or is another value at each place (`here`).
     #[rustfmt::skip]
     const NOT_COMPARED: &[&str] = &[
-        r"[0-9]+(?:\.[0-9]+)?", "«", "#", "=", "-", "-", "not", "else", "in", "..", "->", "(", ")", "return", ":=", ".:", ":", ",", "[A-Za-z_][A-Za-z0-9_]*", r"[^A-Za-z0-9_\s()\[\],«»#]+", ".", "[", "]", "{", "}", "@", "&", "of", "alloc", "move", "free", "hashmap", "holds", "!", "try", "here", "caller", "error.out_of_memory", "error.no_whole_number", "+", "*", "/", "%",
+        r"[0-9]+(?:\.[0-9]+)?", "«", "#", "=", "-", "-", "not", "else", "in", "..", "->", "(", ")", "return", ":=", ".:", ":", ",", "[A-Za-z_][A-Za-z0-9_]*", r"[^A-Za-z0-9_\s()\[\],«»#]+", ".", "[", "]", "{", "}", "@", "&", "of", "alloc", "move", "free", "hashmap", "holds", "!", "try", "here", "caller", "error.out_of_memory", "error.no_whole_number", "error.unreadable_word", "+", "*", "/", "%",
     ];
 
     /// Every name of the version is one identity, bare and through it, on both tiers, and its line
@@ -1212,6 +1212,25 @@ mod tests {
             ("M = dyad (type i64), M", "i64"),
             ("W := mut dyad V, W = dyad 9, W + V", "14"),
             ("V + 1", "6"),
+        ];
+        assert_carried(source, &programs);
+    }
+
+    /// A node written into a `vec`'s cell or a record's field while the start is read is carried
+    /// with the place that holds it, after the name it was written from has ended.
+    #[test]
+    fn a_node_written_into_a_cell_or_a_field_is_carried_with_it() {
+        let source = "cells := pub mut vec dyad [dyad 5], cells.append(dyad 6), \
+                      r := pub type ( d := pub mut dyad ? ), \
+                      mk := fn () -> r ( x := dyad 5, r (x) ), R := pub mut mk(), \
+                      Y := pub static dyad 9";
+        let programs = [
+            ("cells.at(0) + 1", "6"),
+            ("cells.at(1) + 1", "7"),
+            ("R.d + 1", "6"),
+            ("f := fn () -> dyad ( cells.at(1) ), f.compile(), f() + 1", "7"),
+            ("cells.append(dyad 7), cells.at(1) + cells.at(2)", "13"),
+            ("Y + 1", "10"),
         ];
         assert_carried(source, &programs);
     }

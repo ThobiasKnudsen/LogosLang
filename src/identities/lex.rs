@@ -102,7 +102,8 @@ pub(super) unsafe fn text_number(rt: &mut Runtime, args: &[i64]) -> Result<i64, 
 
 /// `(text := u32, byte := @mut u32, end := @dyad) -> @dyad`: the node of the next word at or after
 /// the byte `byte` holds of the text `text` numbers, `byte` moved past the word; where no word is
-/// left, `end`, and `byte` stays.
+/// left, `end`, and `byte` stays. A word that cannot be read gives the dyad that holds its error,
+/// and `byte` moves past it too.
 ///
 /// # Safety
 /// The word before the last must be null or the address of a live `u32`.

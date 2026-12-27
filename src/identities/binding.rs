@@ -57,8 +57,8 @@ pub struct Binding {
     /// DESIGN ›A scope lays out its declarations; a use reaches the offset through its binding‹.
     pub frame: DyadPtr,
     pub offset: usize,
-    /// The fields of a `T ?` name not yet written, an `array` node of the record's field
-    /// dyads; null while none wait.
+    /// Which fields of a `T ?` name are not yet written, as [`super::fills::Waits`] says; null
+    /// while none wait.
     pub unwritten: DyadPtr,
     /// The field paths under the name that a `move` or `free` reached, an `array` of bindings,
     /// each with the field as its `dyad`, its own `end` and the paths under it; null until a
@@ -438,7 +438,7 @@ impl Binding {
     }
 
     /// # Safety
-    /// As `Binding::read`; `fields` null or an `array` node from the store.
+    /// As `Binding::read`; `fields` null or an `array` node of [`super::fills::Waits`]'s form.
     pub unsafe fn set_unwritten(dyad: DyadPtr, fields: DyadPtr) {
         (*Self::shared(dyad)).unwritten = fields;
     }
@@ -569,10 +569,7 @@ unsafe fn hop(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
 #[inline]
 pub(crate) unsafe fn bare(types: &Core, p: DyadPtr) -> DyadPtr {
     let value = super::gate::value_under(p);
-    match super::type_value::held(types, value) {
-        Some(held) => bare(types, held),
-        None => value,
-    }
+    super::type_value::held(types, value).unwrap_or(value)
 }
 
 /// [`hop`], the marks a path reached and the row of a type written as a value taken off too: the
@@ -643,7 +640,8 @@ pub(crate) unsafe fn denoted_unmarked(types: &Core, p: DyadPtr) -> Denoted {
 ///
 /// # Safety
 /// As [`through`].
-#[inline]
+// Left to the compiler it is a call, and building the start costs 3% more instructions.
+#[inline(always)]
 unsafe fn to_end(
     types: &Core,
     mut asked: DyadPtr,

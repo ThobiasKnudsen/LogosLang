@@ -176,6 +176,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     });
     cx.lower.insert(move_, lower_move);
     cx.choosers.insert(move_, choose_move);
+    cx.placings.insert(move_, super::place::place_move);
     let move_leaf = callable::mint_native(cx.store, cs.callable, run_move, cs.seed_native);
     // SAFETY: both carry the records `keyword` built, which name each.
     unsafe {
@@ -399,10 +400,12 @@ pub(super) fn build_alloc(
     // The first cell takes a copy of a named owner, as a name's place does.
     // SAFETY: `init` is null or a reduced dyad of `pointee`'s type; `pointee` a type node.
     let init = unsafe {
-        if !init.is_null() && super::copy::owns(types, pointee) {
-            super::copy::taken(store, types, init).map_err(ParseError::Run)?
-        } else {
+        if init.is_null() {
             init
+        } else if super::read::type_under(types, pointee) == Some(types.dyad_) {
+            super::dyad_place::land(store, types, init, super::dyad_place::Holder::Owner)?
+        } else {
+            super::copy::taken(store, types, init).map_err(ParseError::Run)?
         }
     };
     // SAFETY: `count` is a reduced dyad and `pointee` a type node, both from the store.
@@ -707,7 +710,9 @@ pub(crate) unsafe fn build_place_free(
         build_instance_free(p.store(), types, place)
     } else if let Some(teardown) = cell_teardown(types, place) {
         match teardown {
-            Teardown::Node(_) | Teardown::Behind(_) => build_instance_free(p.store(), types, place),
+            Teardown::Node(_) | Teardown::Behind(_) | Teardown::Dyad => {
+                build_instance_free(p.store(), types, place)
+            }
             _ => build_value_free(p.store(), types, place, true),
         }
     } else {
@@ -1075,17 +1080,18 @@ fn build_held_free(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr {
     free_node(store, types, [place, std::ptr::null_mut(), types.ops.held_free_])
 }
 
-/// `free` of a field, or of a cell holding a node or a record: `[place, null, op]`, the slot
+/// `free` of a field, or of a cell holding a node, a `dyad` or a record: `[place, null, op]`, the slot
 /// emptied, then what it held ended by its type, or the inert `free` where [`place_teardown`]
 /// finds nothing to end.
 fn build_instance_free(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr {
     free_node(store, types, [place, std::ptr::null_mut(), types.ops.instance_free_])
 }
 
-/// What ends the record a dereference `p@` reads, a union's member included, as
-/// [`teardown_of_type`] reads its type: a node's or a record's `free`, whose address the cell
-/// holds, or the parts a record kept in the cell's bytes ends (›A value owns what its elements
-/// hold and frees it‹ [[R226]]).
+/// What ends what a dereference `p@` reads, a union's member included, as [`teardown_of_type`]
+/// reads its type: a node's or a record's `free`, whose address the cell holds, the parts a record
+/// kept in the cell's bytes ends, or the node a `dyad` cell holds (›A value owns what its elements
+/// hold and frees it‹ [[R226]]). A record's `dyad` field read through a pointer ends nothing:
+/// stand-in for #256.
 ///
 /// # Safety
 /// `place` must be a reduced dyad from the store.
@@ -1093,7 +1099,12 @@ pub(crate) unsafe fn cell_teardown(types: &Core, place: DyadPtr) -> Option<Teard
     if dyad::ty(place) != types.deref_ {
         return None;
     }
-    Some(teardown_of_type(types, super::read::output_type(types, place))).filter(|t| t.of_record())
+    let teardown = teardown_of_type(types, super::read::output_type(types, place));
+    let ends = match teardown {
+        Teardown::Dyad => super::pointer::is_cell(types, place),
+        _ => teardown.of_record(),
+    };
+    ends.then_some(teardown)
 }
 
 /// What ends the value of type `ty` that `place` holds, a field or a cell, once `ty` is built:
@@ -1103,7 +1114,12 @@ pub(crate) unsafe fn cell_teardown(types: &Core, place: DyadPtr) -> Option<Teard
 /// `place` must be a reduced dyad from the store and `ty` its output type.
 unsafe fn place_teardown(types: &Core, place: DyadPtr, ty: DyadPtr) -> Teardown {
     match teardown_of_type(types, ty) {
-        Teardown::Dyad if !super::copy::is_owning_read(types, place) => Teardown::Nothing,
+        Teardown::Dyad
+            if !super::pointer::is_cell(types, place)
+                && !super::copy::is_owning_read(types, place) =>
+        {
+            Teardown::Nothing
+        }
         teardown => teardown,
     }
 }
@@ -1199,8 +1215,8 @@ fn build_inert_free(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr 
 }
 
 /// A value no name holds ends through the same [`end_value`] a line's end calls, a name that holds
-/// its value as [`lower_end_held`] compiles its end, and a record behind its pointer in a cell or
-/// an owning field in the seed. Any other free that empties a slot no frame holds keeps the
+/// its value as [`lower_end_held`] compiles its end, and a record behind its pointer or a `dyad` in
+/// a cell or an owning field in the seed. Any other free that empties a slot no frame holds keeps the
 /// function interpreted: stand-in for #164.
 fn lower_free(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: `node` is a `free` node `[place, pointee, op]`, `[place, null, op]` or
@@ -1230,7 +1246,7 @@ fn lower_free(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as above.
     let teardown = unsafe { place_teardown(core, place, ty) };
     if op == core.ops.instance_free_ && teardown != Teardown::Nothing {
-        if !matches!(teardown, Teardown::Behind(_)) {
+        if !matches!(teardown, Teardown::Behind(_) | Teardown::Dyad) {
             return Err(CompileError::NotLowerable(node));
         }
         let t = lw.node_addr(ty);
@@ -1238,7 +1254,8 @@ fn lower_free(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             lw.call_seed(compiled_end_at as *const () as usize, &[slot, t])?;
             Ok(lw.const_i32(0))
         };
-        // SAFETY: `place` is a cell or an owning field's slot holding a record's address or 0.
+        // SAFETY: `place` is a cell or an owning field's slot holding a record's or a node's
+        // address or 0.
         return unsafe {
             if dyad::ty(place) == lw.types().deref_ {
                 super::pointer::lower_at_place(lw, place, types::I32, end)
@@ -2466,13 +2483,16 @@ fn run_alloc(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         }
         rt.note_alloc();
         if let Some(taken) = taken {
+            if count == 0 {
+                end_of_type(rt, pointee, taken)?;
+            }
             // The first cell takes the value; every other cell owns a copy of its own.
-            let owns = super::copy::owns(rt.types(), pointee);
+            let owns = super::copy::cell_owns(rt.types(), pointee);
             for k in 0..count {
                 let cell = mem.add(k * width);
                 super::assign::put(carry, cell, taken);
                 if owns && k > 0 {
-                    super::copy::deepen(rt, pointee, cell)?;
+                    super::copy::deepen_cell(rt, pointee, cell)?;
                 }
             }
         }
@@ -3938,18 +3958,26 @@ mod tests {
         assert_eq!(run(&typed), (1, 0));
     }
 
-    /// A `dyad` cell holds a node and owns nothing, so what moves out of it is that node, which
-    /// another cell takes: `append` over `dyad` elements is read.
+    /// A `dyad` cell owns the node it holds, so what moves out of it is that node, which another
+    /// cell takes: growing moves each node, and every one ends once.
     #[test]
     fn a_dyad_cell_takes_the_node_moved_out_of_another() {
         let nodes = ROW
             .replace("element_type := pub static type i32", "element_type := pub static type dyad");
-        assert_eq!(run(&format!("{nodes}0")), (0, 0));
-        // A value made where it is moved still has an end, which a cell does not take.
-        assert_eq!(
-            parse_err("p := (alloc 2 of mut dyad ?).value, d := dyad (i32 5), p@ = move d, 0"),
-            ParseError::DyadTakesNode
-        );
+        for (tail, want) in [
+            (
+                format!(
+                    "{nodes}f := fn () -> u64 ( \
+                     v := mut row, p := (alloc 0 of mut dyad ?).value, v.ptr = move p, \
+                     v.size = 0, v.capacity = 0, \
+                     for i in 0..9 ( v.append(i32 i) ), v.capacity * 100 + v.size ), f()"
+                ),
+                1609,
+            ),
+            ("p := (alloc 2 of mut dyad ?).value, d := dyad (i32 5), p@ = move d, p@.free(), free p, 1".into(), 1),
+        ] {
+            assert_eq!(run(&tail), (want, 0), "{tail}");
+        }
     }
 
     #[test]

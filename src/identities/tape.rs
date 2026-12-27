@@ -401,7 +401,8 @@ pub(crate) enum TypeRead {
     Gives,
 }
 
-/// `t[k]:type` or `t[k].dyads[i]:type`, or `:gives` of either.
+/// `t[k]:type` or `t[k].dyads[i]:type`, or `:gives` of either, or one of the type a read
+/// [`gives_type`] knows gives.
 ///
 /// # Safety
 /// As `read_parts`.
@@ -411,7 +412,11 @@ pub(crate) unsafe fn build_cell_type(
     read: DyadPtr,
     which: TypeRead,
 ) -> DyadPtr {
-    let (recv, k, i) = read_parts(types, read);
+    let (recv, k, i) = if gives_type(types, read) {
+        (read, std::ptr::null_mut(), std::ptr::null_mut())
+    } else {
+        read_parts(types, read)
+    };
     let ids = &types.tape;
     let (op, leaf) = match which {
         TypeRead::Own => (ids.cell_type, ids.cell_type_leaf),
@@ -490,8 +495,23 @@ pub(crate) enum NodeRead {
     /// A cell or a line of one, `tape[k]` or `tape[k].dyads[i]`; `own` where it is the cell the
     /// parse was woken on, which holds the node the parse builds.
     Node { own: bool },
-    /// `:type` or `:gives` of one.
+    /// `:type` or `:gives` of one, or the type one holds ([`gives_type`]).
     Type,
+}
+
+/// Whether `node` is the read in `type tape[k]`, seen through its row and marks, or the `:type`
+/// or `:gives` of one: its run checks that the cell holds a type and gives a type, so whoever
+/// reads the row runs it (›A tape read checked against a number type reads as that number‹
+/// [[R229]]).
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn gives_type(types: &Core, node: DyadPtr) -> bool {
+    let read = types.through(node);
+    if type_read_of(types, read).is_some() {
+        return gives_type(types, slot_parts(read).0);
+    }
+    !is_cell_read(types, read) && checked_type(types, read) == Some(types.type_)
 }
 
 /// Which read of a tape node `node` is, a cell or line plain or checked to hold a type, or the
@@ -511,7 +531,9 @@ pub(crate) unsafe fn node_read(
     if ty == types.tape.cell_dyad_at {
         return Some(NodeRead::Node { own: false });
     }
-    (ty == types.tape.cell_type || ty == types.tape.cell_gives).then_some(NodeRead::Type)
+    let reads_type =
+        ty == types.tape.cell_type || ty == types.tape.cell_gives || gives_type(types, node);
+    reads_type.then_some(NodeRead::Type)
 }
 
 /// Whether `node` reads a whole line the tape holds, a cell or a line of one, the index written or
@@ -555,6 +577,9 @@ pub(crate) fn node_member(read: NodeRead, name: &str) -> NodeMember {
 /// # Safety
 /// `read` must be a node [`node_read`] knows; the constructor it was written in must be running.
 pub(crate) unsafe fn held_now(rt: &mut Runtime, read: DyadPtr) -> Result<DyadPtr, RunError> {
+    if gives_type(rt.types(), read) {
+        return rt.run(read).map(|t| t as DyadPtr);
+    }
     if type_read_of(rt.types(), read).is_some() {
         return run_line_type(rt, read).map(|t| t as DyadPtr);
     }
@@ -1564,7 +1589,8 @@ pub(crate) unsafe fn slot_cell_of(
 }
 
 /// Placed, a read of a cell or line is that line itself, kept as graph for the placed node to run;
-/// inside the right side, a line a check narrowed lands in the type it was checked against.
+/// inside the right side, a line lands in the type its read takes it as ([`checked_type`]), or in
+/// `type` stays the body it is ([`is_type_body`]).
 ///
 /// # Safety
 /// `read` must be a reduced dyad from the store, of a read [`named_line`] names a line of.
@@ -1572,30 +1598,41 @@ unsafe fn place_line(_: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, R
     Ok(Placed::new(move |rt| {
         let line = named_line(rt, read).expect("a read placed as a line names one")?;
         match checked_type(rt.types(), read) {
+            Some(ty) if ty == rt.types().type_ && is_type_body(rt.types(), line) => Ok(line),
             Some(ty) if !at.is_whole() => super::place::land(rt, line, ty),
             _ => Ok(line),
         }
     }))
 }
 
-/// The type a read of a cell or line takes its line as; `None` for any other node, and for a type
-/// a Logos `parse` builds, whose bracket the call builds.
+/// Whether `line` is a bracket that gives no value, the body `type` makes a type of: whatever else
+/// reads it refuses it there.
+///
+/// # Safety
+/// `line` must be a reduced dyad from the store.
+unsafe fn is_type_body(types: &Core, line: DyadPtr) -> bool {
+    dyad::ty(line) == types.scope && super::read::output_type(types, line) == types.void_
+}
+
+/// The type a read of a cell or line takes its line as; `None` for any other node.
 ///
 /// # Safety
 /// `read` must be a reduced dyad from the store.
 pub(crate) unsafe fn checked_type(types: &Core, read: DyadPtr) -> Option<DyadPtr> {
     let ty = dyad::ty(read);
-    if ty != types.tape.cell_number && ty != types.tape.cell_into {
-        return None;
+    let ids = &types.tape;
+    if ty == ids.cell_value {
+        return Some(types.type_);
     }
-    let checked = *(dyad::value(read) as *const DyadPtr).add(3);
-    (!meta::is_node_valued(checked)).then_some(checked)
+    (ty == ids.cell_number || ty == ids.cell_node || ty == ids.cell_into)
+        .then(|| *(dyad::value(read) as *const DyadPtr).add(3))
 }
 
 /// A bracket a type's `parse` hands to the call it places is the list the new value is built
-/// from, so the value owns what its lines hold: a line naming a value whose type fills a `free`
-/// puts a copy of it in (›A value owns what its elements hold and frees it‹ [[R226]]), in a new
-/// bracket of the same kind; `bracket` itself where no line takes a copy.
+/// from, so the value owns what its lines hold: a line naming a value whose type fills a `free`,
+/// or the node another `dyad` place holds, puts a copy of it in (›A value owns what its elements
+/// hold and frees it‹ [[R226]]), in a new bracket of the same kind; `bracket` itself where no line
+/// takes a copy.
 ///
 /// # Safety
 /// `bracket` must be a scope or `square_brackets` node from the store.
@@ -1607,7 +1644,15 @@ unsafe fn owned_lines(
     let lines = super::scope::exprs_of(bracket).unwrap_or(&[]);
     let taken: Vec<DyadPtr> = lines
         .iter()
-        .map(|&line| super::copy::taken(store, types, line))
+        .map(|&line| {
+            if super::read::output_type(types, line) == types.dyad_
+                && !types.is_hole(types.through(line))
+            {
+                Ok(super::dyad_place::owned(store, types, line))
+            } else {
+                super::copy::taken(store, types, line)
+            }
+        })
         .collect::<Result<_, _>>()?;
     if taken == lines {
         return Ok(bracket);

@@ -2,4 +2,13 @@
 hf := pub fn (t := type ?) -> i32 (
     x := t ( a := pub i32 ),
     1
+),
+
+# The same as a function of a type.
+o := pub type (
+    y := pub i32,
+    hf := static pub fn (t := type ?) -> i32 (
+        x := t ( a := pub i32 ),
+        1
+    )
 )

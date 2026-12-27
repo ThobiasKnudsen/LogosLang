@@ -309,6 +309,9 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::PointeeNotMutable => {
             "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
         }
+        ParseError::DyadPointeeNotMutable => {
+            "`p@ = …` writes a `dyad` only through an `@ mut dyad`, which `&` gives of a `mut dyad` name and of a list's or an `alloc`'s cell: a field and a `mut` parameter hold a node nothing ends yet, so write them by name, as `q = …` or `y.v = …`".into()
+        }
         ParseError::MadeNotMutable => {
             "this value is not `mut`, and the function called on it writes it: give it a `mut` name of its own first, as `v := mut …`, or make it `mut` where it is made, as `mut T (…)` or a result `-> mut T`".into()
         }
@@ -457,8 +460,8 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::DyadTakesNode => {
             "a `dyad ?` place does not take this value yet: it takes a node, or a value of a type \
-             whose value moves whole, which it holds in a new node; a field, a cell and a `mut` \
-             parameter take only a node yet"
+             whose value moves whole, which it holds in a new node; a field and a `mut` parameter \
+             take only a node yet"
                 .into()
         }
         ParseError::ContentsKeyTakesBody => {
@@ -695,6 +698,9 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::RunTypeApplied => {
             "the call form of a type with a `run` is not in the seed: only its `parse` fills a node's fields and output, so write the node through the type's own spelling".into()
+        }
+        ParseError::FnBodyFailed { name, rendered } => {
+            format!("the body of `{name}`, a function used here, could not be built:\n{rendered}")
         }
         ParseError::RunBodyFailed { name, rendered } => {
             format!("the run body of `{name}` could not be constructed for these field types:\n{rendered}")
@@ -986,21 +992,25 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::OffsetForm => {
-            "`offset` takes the byte, then the value it marks: `a := offset 4 mut i32`; a byte \
-             worked out by a sum stands in brackets: `a := offset (1 + 1) mut i32`"
+            "`offset` takes a number of bits, then the value it marks: `a := offset 32 mut i32`; a \
+             number worked out by a sum stands in brackets: `a := offset (8 + 8) mut i32`"
                 .into()
         }
-        ParseError::OffsetByte => {
-            "the byte `offset` gives is a `u64`, such as `4`, or a name holding one, such as `n` \
-             after `n := u64 4`"
+        ParseError::OffsetBits => {
+            "the number of bits `offset` takes is a `u64`, such as `32`, or a name holding one, \
+             such as `n` after `n := u64 32`"
                 .into()
         }
-        ParseError::OffsetByteAtRun => {
-            "this byte is known only when the program runs, and `offset` over a value needs it \
-             now: such a byte marks a type, `a := offset n pub i32`, and a value takes a byte \
-             known where the line is read, such as `4`"
+        ParseError::OffsetBitsAtRun => {
+            "this number is known only when the program runs, and `offset` over a value needs it \
+             now: such a number marks a type, `a := offset n pub i32`, and a value takes one \
+             known where the line is read, such as `32`"
                 .into()
         }
+        ParseError::OffsetInsideByte(bits) => format!(
+            "`offset` counts bits, and {bits} bits are no whole number of bytes, where alone a \
+             field starts today: write a multiple of 8, as `offset 8` for the second byte"
+        ),
         ParseError::LayoutTooFar => format!(
             "a value of this type ends past byte {}, the store's whole room, which no value outgrows",
             crate::store::ARENA_CAP
@@ -1083,6 +1093,11 @@ pub fn parse_message(e: &ParseError) -> String {
              of 0"
                 .into()
         }
+        ParseError::FieldOfOwnType(field) => format!(
+            "the field `{field}` holds a value of the type this body makes, so each value would hold \
+             another inside it, without end: put `@` before the type, and `{field}` holds a pointer \
+             to one"
+        ),
         ParseError::TypeTooSmall(d) => format!(
             "this type is refused: its parse writes {} into `size_bytes`, where a place of it needs \
              at least {}",
@@ -1122,7 +1137,7 @@ pub(crate) fn resolve_message(e: &ResolveError) -> String {
              does not yet let a name be read above its declaration: declare `{n}` above that \
              read, or give this one another name"
         ),
-        ResolveError::Tied => {
+        ResolveError::Tied(_) => {
             "two spellings match here with the same lex_rank; give one of them a higher lex_rank"
                 .into()
         }
@@ -1194,6 +1209,10 @@ pub fn run_message(e: &RunError) -> String {
              first, `m = hashmap K -> V`"
                 .into()
         }
+        RunError::KeyOwnsMemory => "this `dyad` key owns memory: the map keeps a copy of each key, \
+                                    and the copy owns memory of its own, so no read would find it; \
+                                    use a number, a text, a type or a record of these as the key"
+            .into(),
         RunError::NoName => "this cell holds no name".into(),
         RunError::CellNotAType => {
             "this cell was checked to hold a type, but the tape changed since and it holds something else"

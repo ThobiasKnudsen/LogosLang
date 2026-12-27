@@ -958,7 +958,7 @@ fn two_spellings_of_equal_rank_matching_the_same_length_are_a_tie() {
     let sc = open(&mut scopes, &mut store);
     trie.insert("a[0-9]", sc, rec_in(dyad(1), sc)).unwrap();
     trie.insert("[a-z]1", sc, rec_in(dyad(2), sc)).unwrap();
-    assert_eq!(scopes.resolve(&trie, "a1"), Err(ResolveError::Tied));
+    assert_eq!(scopes.resolve(&trie, "a1"), Err(ResolveError::Tied("a1".into())));
     assert_eq!(scopes.resolve(&trie, "a2").unwrap().identity, dyad(1));
     assert_eq!(scopes.resolve(&trie, "b1").unwrap().identity, dyad(2));
     // A longer match at equal rank wins, as `:=` wins over `:`.
