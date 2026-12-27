@@ -3478,7 +3478,7 @@ impl<'a> Parser<'a> {
             self.cx.pos = at;
             return Err(e);
         }
-        self.note_call_effect(spec);
+        self.note_call_effect(spec, Hands::Unknown);
         if let Some(folded) = self.fold_comptime_node(ty, node, spec, word)? {
             return Ok(Some(folded));
         }
