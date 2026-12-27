@@ -1561,9 +1561,9 @@ impl<'a> Parser<'a> {
             // stand-in for #853: the run member is typed by no member yet.
             self.types.dyad_
         } else {
-            let was = std::mem::replace(&mut self.cx.result_type, true);
+            let was = std::mem::replace(&mut self.cx.type_position, true);
             let items = self.drive_until_open(RightSide::ReturnType);
-            self.cx.result_type = was;
+            self.cx.type_position = was;
             let out =
                 self.one_of(items.map_err(ParseError::refused_now)?).map_err(|e| match e {
                     ParseError::Empty => ParseError::ExpectedReturnType,
@@ -1948,7 +1948,7 @@ impl<'a> Parser<'a> {
         let result_type = if result.is_none() && made == Some(true) && plain_pointer {
             // SAFETY: as above.
             let owned = unsafe {
-                crate::identities::drop_model::own_result(self.rt.store, self.types, output)
+                crate::identities::drop_model::own_type(self.rt.store, self.types, output)
             }?;
             // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above, and `owned` a
             // type node.

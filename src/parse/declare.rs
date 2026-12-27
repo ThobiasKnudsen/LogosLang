@@ -148,7 +148,7 @@ impl<'a> Parser<'a> {
     /// `node` must be null or a reduced dyad from the store.
     unsafe fn check_through_pointer(&self, node: DyadPtr) -> Result<(), ParseError> {
         use crate::identities::read::{place_of, Place};
-        use crate::identities::{pointer, this};
+        use crate::identities::{dyad_place, pointer, this};
         let types = self.types;
         let mut at = node;
         while !at.is_null() {
@@ -173,6 +173,10 @@ impl<'a> Parser<'a> {
                 } else {
                     ParseError::PointeeNotMutable
                 });
+            }
+            // What an `@dyad` points at is the dyad itself, no place that holds one.
+            if dyad_place::pointed_through(types, at).is_some() {
+                return Err(ParseError::DyadPointeeNotMutable);
             }
             let Some((into, _)) = this::field_step(types, at) else { break };
             at = into;

@@ -1190,7 +1190,7 @@ mod tests {
                       none := pub type ( ), bare := pub static dyad (none ()), \
                       owner := pub static dyad (try alloc 1 of (dyad 9)), \
                       cells := pub mut vec dyad [dyad 5, dyad (i32 6)], \
-                      at := pub fn () -> @dyad ( &V ), \
+                      at := pub fn () -> @ own @dyad ( &V ), \
                       count := pub fn () -> i64 ( n := static mut dyad 1, was := i64 n, \
                       n = dyad (was + 1), was ), \
                       M := pub mut dyad 5";
@@ -1203,7 +1203,7 @@ mod tests {
             ("owner@ + 1", "10"),
             ("cells.at(0) + cells.at(1)", "11"),
             ("at()@ + 1", "6"),
-            ("f := fn () -> @dyad ( at() ), f.compile(), f()@ + 1", "6"),
+            ("f := fn () -> @ own @dyad ( at() ), f.compile(), f()@ + 1", "6"),
             ("f := fn () -> dyad ( V ), f.compile(), f() + 1", "6"),
             ("count()", "1"),
             ("count()", "2"),
@@ -1242,9 +1242,9 @@ mod tests {
     fn a_node_that_holds_nothing_is_carried_as_one_node() {
         let source = "mark := pub static dyad void, kept := pub static &mark, \
                       t := pub type ( V := static dyad void, W := static pub mut dyad 5, \
-                      at := static pub fn () -> @dyad ( &V ), \
-                      is_v := static pub fn (p := @dyad) -> bool ( p == &V ) ), \
-                      once := pub fn () -> @dyad ( S := static dyad void, &S ), \
+                      at := static pub fn () -> @ own @dyad ( &V ), \
+                      is_v := static pub fn (p := @ own @dyad) -> bool ( p == &V ) ), \
+                      once := pub fn () -> @ own @dyad ( S := static dyad void, &S ), \
                       cells := pub mut vec dyad [dyad void, dyad 5], \
                       M := pub static mut dyad void";
         let programs = [

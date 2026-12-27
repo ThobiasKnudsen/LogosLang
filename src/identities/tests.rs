@@ -9626,6 +9626,23 @@ fn a_program_reads_a_text_a_word_at_a_time_on_both_tiers() {
     assert_eq!(over_start_file(LEXER, two), vec![Ok(431); 3]);
 }
 
+/// A word is the address of its node, whose type `@` reads, on both tiers (›A `dyad ?` place is
+/// transparent: a placeholder for a new node of any type‹ [[R293]]).
+#[test]
+fn a_word_s_type_is_read_through_its_address_on_both_tiers() {
+    let defs = format!(
+        "{LEXER},\n\
+         is_type := pub fn (w := @dyad) -> i64 ( if (w@:type == type) ( i64 1 ) else ( i64 0 ) ),\n\
+         is_scope := pub fn (w := @dyad) -> i64 ( if (w@:type == scope) ( i64 1 ) else ( i64 0 ) )"
+    );
+    let body = "text := text_number(«i32 25»), byte := mut u32 0, end := here.scope,\n\
+                a := lex_next(text, &byte, end), b := lex_next(text, &byte, end),\n\
+                c := lex_next(text, &byte, end),\n\
+                is_type(a) * 100000 + is_type(b) * 10000 + is_type(c) * 1000\n\
+                + is_scope(a) * 100 + is_scope(b) * 10 + is_scope(c)";
+    assert_eq!(over_start_file(&defs, body), vec![Ok(100001); 3]);
+}
+
 /// What a word of the first text listed is refused with, which depends on the one ending at `byte`.
 fn read_two_ways(byte: u32) -> String {
     format!(
