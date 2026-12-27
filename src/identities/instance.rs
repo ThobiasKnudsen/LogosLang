@@ -291,6 +291,7 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             taken.push(super::assign::take(rt, carry, *ops.add(ARGS + i))?);
         }
         let blob = super::by_copy::dest_of(rt, node)?;
+        super::start::of_type(&rt.store.starts, rt.types(), ty).clear(blob);
         for (&(offset, carry), &value) in places.iter().zip(&taken) {
             super::assign::put(carry, blob.add(offset), value);
         }
@@ -309,6 +310,7 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             taken.push(super::assign::lower_take(lw, carry, *ops.add(ARGS + i))?);
         }
         let base = super::by_copy::lower_dest_of(lw, node)?;
+        super::start::of_type(lw.starts(), lw.types(), ty).lower_clear(lw, base)?;
         for (&(offset, carry), &value) in places.iter().zip(&taken) {
             super::assign::lower_put(lw, carry, base, offset as i64, value);
         }
