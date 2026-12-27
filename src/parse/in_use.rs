@@ -284,6 +284,16 @@ unsafe fn reaches(
     false
 }
 
+/// Whether what a value of the type `ty` holds lies in memory it may move, a block or a map's
+/// entries.
+///
+/// # Safety
+/// `ty` must be a type node from the store.
+unsafe fn may_grow(types: &Core, ty: DyadPtr) -> bool {
+    use crate::identities::{hashmap, numtype};
+    numtype::is_pointer_type(ty) || hashmap::is_hashmap(types, ty)
+}
+
 /// Whether a value of the type `ty` may own another of it.
 ///
 /// # Safety
@@ -794,16 +804,19 @@ impl<'a> Parser<'a> {
         }
         let hides = |hidden: Moves| moves.contains(&hidden);
         // The caller answers for the place of a parameter, and what is not known here is asked of
-        // what the value lies in, not of the value itself.
-        let own = usize::from(!in_use.parameter.is_null()) + usize::from(in_use.itself);
-        let further_out = in_use.holders.within.len() > own;
+        // what may move the value as it grows, not of the value itself.
+        let within = &in_use.holders.within;
+        let further_out =
+            usize::from(in_use.itself)..within.len() - usize::from(!in_use.parameter.is_null());
+        let mut further_out = within.get(further_out).unwrap_or_default().iter();
+        let in_block = further_out.any(|held| may_grow(types, held.ty));
         let ended = match ended {
             Some(k) => Ok(k),
             None if moves.iter().filter(known).any(|&m| self.ends_inside(f, in_use, m)) => {
                 Err(Ends::Inside)
             }
             None if hides(Moves::UNKNOWN) && self.is_asked_where_handed(f, in_use) => return None,
-            None if !further_out => return None,
+            None if !in_block => return None,
             None if hides(Moves::UNKNOWN) => Err(Ends::Unknown),
             None if hides(Moves::of_foreign(types)) => Err(Ends::Unknown),
             None if hides(Moves::of_dyad(types)) => Err(Ends::Dyad),

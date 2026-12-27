@@ -25480,10 +25480,11 @@ fn a_dyad_place_given_to_a_place_that_takes_its_node_runs_with_its_line() {
 
 /// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a read of a value
 /// that ends where it lives (a record whose body fills `free`, an array, or a `dyad` place
-/// holding one) hands on its place, so before a point it runs with its line, as an argument or
-/// as an item of a `[…]`, and a later call that replaces it is never read through, at the top
-/// level, through a member call, in a body under a compiled caller and into a compiled function.
-/// The `free` here writes `99`, which a read of the freed record would print.
+/// holding one) hands on its place, so before a point it runs with its line, as an item of a
+/// `[…]` too, and a later call that replaces it is never read through, at the top level and in a
+/// body under a compiled caller. As an argument it is refused instead (›An element of a `vec` or
+/// an `array` is written where it lies‹ [[R239]]), also through a member call. The `free` here
+/// writes `99`, which a read of the freed record would print.
 #[test]
 fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
     let tt = "tt := mut type, tt = i32";
@@ -25496,43 +25497,36 @@ fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
     let items = format!("{bag}, v := mut bag(4), g := fn () -> bag ( v = bag(7), bag(8) )");
     let arr = "import file «./identities/array.logos»";
     let k = "k := fn (r := bag, n := i32, t := i32) -> i32 ( r.n )";
-    let (seven, seven_seven) = ("freed 4\n7\nafter\nfreed 7\n", "freed 4\n7 7\nafter\nfreed 7\n");
-    for (tail, printed) in [
-        (format!("{entry}, {k}, y := k(m.d, g(), tt 1), print «{{y}}», print «after»"), seven),
+    let of_m = "`g()` may replace or free `m` while `m.d` is in use";
+    for (tail, says) in [
+        (format!("{entry}, {k}, y := k(m.d, g(), tt 1)"), of_m),
+        (format!("{entry}, {k}, k.compile(), y := k(m.d, g(), 2 ^ 2)"), of_m),
+        (format!("{entry}, {k}, f := fn () -> i32 ( k(m.d, g(), tt 1) ), f()"), of_m),
         (
-            format!("{entry}, {k}, k.compile(), y := k(m.d, g(), 2 ^ 2), print «{{y}}», print «after»"),
-            seven,
+            format!("{entry}, k := fn (r := dyad, n := i32, t := i32) -> i32 ( r.n ), y := k(m.d, g(), tt 1)"),
+            of_m,
         ),
-        (
-            format!(
-                "{entry}, {k}, f := fn () -> i32 ( k(m.d, g(), tt 1) ), c := fn () -> i32 ( f() ), \
-                 c.compile(), print «{{c()}}», print «after»"
-            ),
-            seven,
-        ),
-        (
-            format!(
-                "{entry}, k := fn (r := dyad, n := i32, t := i32) -> i32 ( r.n ), \
-                 y := k(m.d, g(), tt 1), print «{{y}}», print «after»"
-            ),
-            seven,
-        ),
-        (format!("{name}, {k}, y := k(v, g(), tt 1), print «{{y}} {{v.n}}», print «after»"), seven_seven),
+        (format!("{name}, {k}, y := k(v, g(), tt 1)"), "`g()` may replace or free `v` while `k` uses it"),
         (
             format!(
                 "{name}, o := type ( k := pub static fn (r := bag, n := i32, t := i32) -> i32 ( r.n ) ), \
-                 y := o.k(v, g(), 2 ^ 2), print «{{y}} {{v.n}}», print «after»"
+                 y := o.k(v, g(), 2 ^ 2)"
             ),
-            seven_seven,
+            "`g()` may replace or free `v` while `k` uses it",
         ),
         (
-            "import file «./identities/array.logos», a := mut array i32 [1, 2], \
-             g := fn () -> i32 ( a = array i32 [7, 8], 0 ), \
-             k := fn (r := array i32, n := i32, t := i32) -> i32 ( r[0] ), y := k(a, g(), tt 1), \
-             print «{y} {a[0]}»"
-                .to_string(),
-            "7 7\n",
+            format!(
+                "{arr}, a := mut array i32 [1, 2], g := fn () -> i32 ( a = array i32 [7, 8], 0 ), \
+                 k := fn (r := array i32, n := i32, t := i32) -> i32 ( r[0] ), y := k(a, g(), tt 1)"
+            ),
+            "`g()` may replace or free `a` while `k` uses it",
         ),
+    ] {
+        let (code, _, stderr) = run_line(&format!("{POWER}, {tt}, {tail}"));
+        assert_eq!(code, Some(1), "{tail}");
+        assert!(stderr.contains(says), "{tail}: {stderr}");
+    }
+    for (tail, printed) in [
         (
             format!(
                 "{arr}, {items}, a := array array bag [[v, g()], [bag(tt 9)]], \
@@ -25545,7 +25539,7 @@ fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
                 "{arr}, {items}, f := fn () -> i32 ( a := array array bag [[v, g()], [bag(tt 9)]], \
                  a[0][0].n ), c := fn () -> i32 ( f() ), c.compile(), print «{{c()}}», print «after»"
             ),
-            seven,
+            "freed 4\n7\nafter\nfreed 7\n",
         ),
         (
             format!(
@@ -36788,6 +36782,8 @@ fn a_call_on_a_value_runs_where_nothing_it_runs_ends_the_value() {
             // A copy, another name, another field and another element.
             ("u := v, print «{k(u, g())}»", "5\n"),
             ("print «{k(v, gw())} {kf(v, gw)}»", "5 4\n"),
+            // A field of a record, beside a function the parse cannot look into.
+            ("o := mut { n := pub mut bag (4) }, h := mut gw, print «{kf(o.n, h)}»", "4\n"),
             ("h := fn () -> i32 ( r.ys = z1, 1 ), print «{kx(r.xs, h())}»", "2\n"),
             ("h := fn () -> i32 ( a[1] = mk (7), 1 ), print «{kn(a[0], h())}»", "2\n"),
             // A pointer is no value that owns the place.
