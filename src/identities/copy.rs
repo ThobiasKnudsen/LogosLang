@@ -9,14 +9,14 @@
 use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
-use super::drop_model::{moves_out, teardown_of_type, Teardown};
+use super::drop_model::{handed_slots, hands_on_held, moves_out, teardown_of_type, Teardown};
 use super::read::{carry_of, Carry};
 use super::{array, meta, Cx};
 use crate::binding::Binding;
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
-use crate::parse::Assoc;
+use crate::parse::{Assoc, ParseError};
 use crate::run::{RunError, Runtime};
 use crate::store::Store;
 use crate::Core;
@@ -190,7 +190,8 @@ pub(crate) unsafe fn fields<'a>(ty: DyadPtr) -> impl Iterator<Item = (DyadPtr, D
 /// What a place that holds its value takes of `value`: `value` itself when it is made or moved
 /// there, or owns no memory; otherwise its copy, which the place owns (›A filled `static free`
 /// is the value's teardown; one name owns each value‹ [[R65]]), noted in the store's open list
-/// of copies for the parse to check where it is made.
+/// of copies for the parse to check where it is made. Where a path ends in a line held for the
+/// run, which makes what it gives, only the paths that lend are copied, each where it lends.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -201,6 +202,23 @@ pub(crate) unsafe fn taken(
 ) -> Result<DyadPtr, RunError> {
     let ty = super::read::output_type(types, value);
     if owned(types, ty).is_none() || moves_out(types, value) {
+        return Ok(value);
+    }
+    if types.through(value) == value && hands_on_held(types, value) {
+        let mut value = value;
+        if super::flow::passes_value(types, value) {
+            super::flow::rewrite_given(types, &mut value, &mut |leaf| {
+                taken(store, types, leaf).map_err(ParseError::Run)
+            })
+            .map_err(|e| match e {
+                ParseError::Run(e) => e,
+                e => RunError::Parse(Box::new(e)),
+            })?;
+        } else {
+            for slot in handed_slots(value) {
+                *slot = taken(store, types, *slot)?;
+            }
+        }
         return Ok(value);
     }
     let copy = build(store, types, ty, value)?;

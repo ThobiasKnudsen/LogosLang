@@ -2064,6 +2064,20 @@ unsafe fn marked_own(node: DyadPtr) -> bool {
     }
 }
 
+/// Where `node` holds each operand it hands on as its value, but for those it holds in a slot of
+/// lines; a missing one has none.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn handed_slots(node: DyadPtr) -> impl Iterator<Item = *mut DyadPtr> {
+    let (nodes, _) = meta::hands_on_of(dyad::ty(node));
+    let slots = dyad::value(node) as *mut DyadPtr;
+    (0..u8::BITS as usize)
+        .filter(move |&k| nodes & 1 << k != 0)
+        .map(move |k| slots.add(k))
+        .filter(|&slot| !(*slot).is_null())
+}
+
 /// The operands `node` hands on as its value, every one alike, as its type's record names them,
 /// of a slot of lines those that give it; `None` where it gives its own value. A missing one,
 /// as an `else` an `if` does not have, hands on nothing.
@@ -2075,11 +2089,7 @@ pub(crate) unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<
     if nodes | lines == 0 {
         return None;
     }
-    let mut operands: Vec<DyadPtr> = (0..u8::BITS as usize)
-        .filter(|&k| nodes & 1 << k != 0)
-        .map(|k| *(dyad::value(node) as *const DyadPtr).add(k))
-        .filter(|operand| !operand.is_null())
-        .collect();
+    let mut operands: Vec<DyadPtr> = handed_slots(node).map(|slot| *slot).collect();
     if lines != 0 {
         operands.extend(super::flow::giving_lines(types, node).into_iter().map(|(_, line)| line));
     }
@@ -2299,7 +2309,8 @@ pub(crate) unsafe fn walk_end<A: EndAt, E>(
 /// Whether the value `node` hands on is made there (`Some(true)`) or borrowed (`Some(false)`),
 /// the same on every path that hands one on: an `if` whose arms make a value in one and borrow
 /// one in another is refused, since who owns it would show only when it runs. `None` where no
-/// path hands on a value with an end, as a copied number; a `return` hands on its operand.
+/// path hands on a value with an end, as a copied number; a `return` hands on its operand. A line
+/// held for the run is neither: its parse there makes or copies what its taker gets.
 /// ›`move` and `free` are static: the parse marks the name dead‹ [[R70]].
 ///
 /// # Safety
@@ -2309,6 +2320,9 @@ pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<b
     // A `return` hands its operand to the caller, not to its line, so no record says it.
     if dyad::ty(d) == types.return_ {
         return handed_ends(types, *(dyad::value(d) as *const DyadPtr));
+    }
+    if dyad::ty(d) == types.waiting.line {
+        return Ok(None);
     }
     if let Some(operands) = handed_operands(types, d) {
         let mut ends = None;
@@ -2743,6 +2757,21 @@ mod tests {
             Err(e) => panic!("{src}: {e:?}"),
         }
         (ran.is_ok(), p.into_runtime().live_allocs())
+    }
+
+    /// A map, which nothing ends, is no less made for its taker where a line held for the run
+    /// gives it, so it is not copied on its way out (›A last value moves out‹ [[R66]]).
+    #[test]
+    fn a_map_a_held_line_makes_is_not_copied_on_its_way_out() {
+        let live = |call: &str| {
+            run_hosted(&format!(
+                "t := mut type i32, \
+                 mm := fn (n := i32) -> hashmap i32 -> dyad ( \
+                 m := mut hashmap i32 -> dyad, m.set(1, dyad (i32 n)), m ), \
+                 h := fn (i := i32) -> hashmap i32 -> dyad ( mm(t i) ), z := {call}, 1"
+            ))
+        };
+        assert_eq!(live("h(2)"), live("mm(2)"));
     }
 
     #[test]
