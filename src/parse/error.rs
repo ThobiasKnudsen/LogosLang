@@ -501,6 +501,8 @@ pub enum ParseError {
     ReadEndsFirst { read: Box<String>, place: Box<String>, holder: Option<Box<String>> },
     /// A call through a place may run a function written into it that reads a name dead here.
     DeadThroughPlace(Box<ThroughPlace>),
+    /// A call works on a value in memory that it, or a function it is handed, may end meanwhile.
+    EndsInUse(Box<EndsInUse>),
     /// A type body whose fields, named here, own what they hold, and no `free` to free it.
     FieldsNeedFree(Vec<String>),
     /// A field that each new value writes over one whose default owns something: that one's name,
@@ -651,6 +653,36 @@ pub struct ThroughPlace {
     pub function: Option<String>,
     pub at: String,
     pub read: String,
+}
+
+/// How a function ends the memory a value lies in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends {
+    /// It gives the value that owns the memory another block.
+    Grows,
+    /// It frees a place the value lies in, or writes over it.
+    Replaces,
+    /// What it does is known only when it runs.
+    Unknown,
+    /// It ends a `dyad`, and with it what only the run knows.
+    Dyad,
+}
+
+/// The call [`ParseError::EndsInUse`] refuses: the function that may end the memory, spelled, or
+/// empty for one no name holds; whether the call hands it to `member`, the function called, and
+/// whether it gives a value; whether a pointer kept on the path points into the memory; the place
+/// whose memory it ends and the value the call works on, each as written, where they are written as
+/// a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndsInUse {
+    pub does: Ends,
+    pub function: String,
+    pub handed: bool,
+    pub gives: bool,
+    pub kept_pointer: bool,
+    pub member: String,
+    pub place: Option<String>,
+    pub value: Option<String>,
 }
 
 /// Where the file's fields of `type` and the seed's record part: the `k`th field each lays out,
