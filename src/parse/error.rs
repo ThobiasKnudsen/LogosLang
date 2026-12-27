@@ -632,8 +632,6 @@ pub enum Unfit {
     OfDyad,
     /// It leaves the function that makes the value: a `try`, or a `return`.
     Leaves,
-    /// It runs code the parser cannot see into.
-    Unseen,
     /// The pass ran a part of it, or read a place in it, as it was parsed.
     ReadNow,
 }

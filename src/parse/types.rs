@@ -1529,11 +1529,8 @@ impl<'a> Parser<'a> {
             // A field's value runs for each new value of the type (›Two muts, and the storage
             // partition‹ [[R129]]), a `static` one once, here.
             let each = self.cx.each_value;
-            if relaxed {
-                self.cx.open.last_mut().expect("the type body's scope is open").read_now = None;
-                if !self.static_ahead() {
-                    self.cx.each_value.get_or_insert(self.cx.open.len());
-                }
+            if relaxed && !self.static_ahead() {
+                self.cx.each_value.get_or_insert(self.cx.open.len());
             }
             let settled =
                 if relaxed { self.read_body_line(binding) } else { self.read_field_value(binding) };
@@ -1582,7 +1579,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 unsafe { crate::identities::hole::type_in(value) }
             } else if relaxed {
-                if self.cx.open.last().is_some_and(|open| open.read_now.is_some()) {
+                if self.cx.open.last().is_some_and(|open| open.read_now == Some(open.lines)) {
                     let now = Box::new(crate::parse::Unfit::ReadNow);
                     return Err(self.fail_at(cell.start, ParseError::DefaultUnfit(now)));
                 }
@@ -1851,7 +1848,7 @@ impl<'a> Parser<'a> {
         if carry_of(types, ty).is_none() {
             return Err(ParseError::DefaultUnheld);
         }
-        default::outside(types, held).map_err(unfit)?;
+        default::outside(&self.rt.store.starts, types, held).map_err(unfit)?;
         // stand-in for #794
         if gate::under(ty) == types.dyad_ {
             return Err(unfit(crate::parse::Unfit::OfDyad));
@@ -1890,9 +1887,10 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// `line` is a line of the type body being read.
+    /// `line`, just read, is a line of the type body being read.
     fn keep_line(&mut self, line: DyadPtr) {
         self.cx.definitions.last_mut().expect("a type body is open").lines.push(line);
+        self.cx.open.last_mut().expect("the type body's scope is open").lines += 1;
     }
 
     /// The comments the type body's line just read lifted out are lines of the body.

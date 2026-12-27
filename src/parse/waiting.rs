@@ -43,10 +43,11 @@ pub(super) struct Kept {
 /// the pass reads one ([`Parser::declared_place`]). With them, each identity whose record
 /// was written after the line was held, first by the first write, beside a node of that record as
 /// it stood where the line was held, or null where it had none, and the types the named bodies
-/// open there were building, whose records were written after it: what its parse dispatches by. Last,
-/// why a value the line gives there is refused, where a scope a value passing out of it
-/// reaches gives none. And two that only a run sets: the bracket pairs the last one walked, taken
-/// out while a run walks, and what [`HeldLine::beside`] gives.
+/// open there were building, whose records were written after it: what its parse dispatches by. Then
+/// what it uses of the code around it ([`HeldLine::uses`]), and last why a value the line gives
+/// there is refused, where a scope a value passing out of it reaches gives none. And two that only
+/// a run sets: the bracket pairs the last one walked, taken out while a run walks, and what
+/// [`HeldLine::beside`] gives.
 #[derive(Default)]
 pub(crate) struct HeldLine {
     cells: ParsingTape,
@@ -58,6 +59,7 @@ pub(crate) struct HeldLine {
     right_side: bool,
     as_held: Vec<(DyadPtr, DyadPtr)>,
     building: Vec<DyadPtr>,
+    uses: Vec<DyadPtr>,
     refused: Option<String>,
     pairs: std::cell::Cell<Option<KeptPairs>>,
     beside: std::cell::Cell<Option<DyadPtr>>,
@@ -66,6 +68,11 @@ pub(crate) struct HeldLine {
 impl HeldLine {
     pub(crate) fn cells(&self) -> &ParsingTape {
         &self.cells
+    }
+
+    /// Each name its text reads, and each node of its part built before its parse cuts it.
+    pub(crate) fn uses(&self) -> &[DyadPtr] {
+        &self.uses
     }
 
     /// The value of the parse's own a node this line stands in reads, while that node runs once
@@ -159,6 +166,7 @@ impl Carry for HeldLine {
             right_side,
             as_held,
             building,
+            uses,
             refused,
             pairs: _,
             beside: _,
@@ -172,6 +180,7 @@ impl Carry for HeldLine {
         right_side.carry(out);
         as_held.carry(out);
         building.carry(out);
+        uses.carry(out);
         refused.carry(out);
     }
 
@@ -185,6 +194,7 @@ impl Carry for HeldLine {
         let right_side = Carry::uncarry(inp);
         let as_held = Carry::uncarry(inp);
         let building = Carry::uncarry(inp);
+        let uses = Carry::uncarry(inp);
         HeldLine {
             cells,
             cut,
@@ -195,6 +205,7 @@ impl Carry for HeldLine {
             right_side,
             as_held,
             building,
+            uses,
             refused: Carry::uncarry(inp),
             pairs: std::cell::Cell::default(),
             beside: std::cell::Cell::default(),
@@ -1032,6 +1043,7 @@ impl<'a> Parser<'a> {
         fragment.origin = Some(self.origin_at(start));
         let held_cells = fragment.held_cells();
         let read = self.read_where_built(&held_cells);
+        let mut uses: Vec<DyadPtr> = built.iter().map(|c| c.value(types)).collect();
         for (k, cell) in held_cells.iter().enumerate() {
             self.cx.pos = start + cell.start;
             let binding = cell.binding(types);
@@ -1050,6 +1062,7 @@ impl<'a> Parser<'a> {
             self.cx.pos = start + cell.end();
             self.check_held_read(binding, start + cell.start)?;
             self.note_outer_read(binding);
+            uses.push(binding);
         }
         // What the line calls and does is known only once it is parsed where it runs.
         self.note_unseen();
@@ -1065,6 +1078,7 @@ impl<'a> Parser<'a> {
             right_side: false,
             as_held: self.held_view().to_vec(),
             building: self.building_here(),
+            uses,
             refused: self.value_refused_here(),
             pairs: std::cell::Cell::default(),
             beside: std::cell::Cell::default(),

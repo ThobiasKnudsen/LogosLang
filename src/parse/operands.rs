@@ -687,6 +687,10 @@ impl<'a> Parser<'a> {
     pub(crate) fn held_type_or(&self, value: DyadPtr) -> DyadPtr {
         // SAFETY: `value` is a reduced dyad from the store.
         let place = unsafe { self.types.through(value) };
+        // A field's value reads the box each time it runs.
+        if self.box_changes_between_values(place) {
+            return value;
+        }
         let held = self.settled_type(place);
         // SAFETY: `held` is `place` or the node the place holds now.
         match unsafe { crate::identities::type_identity_of(self.types, held) } {
@@ -2459,9 +2463,9 @@ impl<'a> Parser<'a> {
     /// The code being read takes `facts` from `callee`, whose body reads the outer names `names`,
     /// so far or in all. The function that declares one is told here: a `run` body that reads it is
     /// read with no function around it open.
-    fn take_facts(&mut self, callee: DyadPtr, names: &[DyadPtr], facts: u8) {
+    fn take_facts(&mut self, callee: DyadPtr, names: impl Iterator<Item = DyadPtr>, facts: u8) {
         let mut given = Vec::new();
-        for &name in names {
+        for name in names {
             let (outer, owner) = self.read_of(name);
             self.note_own_name(owner, name);
             if outer {
@@ -2577,9 +2581,24 @@ impl<'a> Parser<'a> {
     /// `callee` must be null or a dyad from the store.
     pub(crate) unsafe fn check_call_reads(&mut self, callee: DyadPtr) -> Result<(), ParseError> {
         // SAFETY: as this function's.
-        let (reads, unknown) = unsafe { self.checked_reads(callee) }?;
+        unsafe { self.check_call_reads_but(callee, &HashSet::new()) }
+    }
+
+    /// [`Self::check_call_reads`] of a call that code read elsewhere makes here, `own` being the
+    /// names that code makes when it runs: a function written in it may read them.
+    ///
+    /// # Safety
+    /// `callee` must be null or a dyad from the store.
+    unsafe fn check_call_reads_but(
+        &mut self,
+        callee: DyadPtr,
+        own: &HashSet<DyadPtr>,
+    ) -> Result<(), ParseError> {
+        // SAFETY: as this function's.
+        let (reads, unknown) = unsafe { self.checked_reads(callee, own) }?;
         // A line that runs now has not reached a `?` read later, and does not run again.
-        self.take_facts(callee, reads, if self.runs_now() { facts::NAMES } else { facts::READS });
+        let facts = if self.runs_now() { facts::NAMES } else { facts::READS };
+        self.take_facts(callee, reads.iter().copied().filter(|name| !own.contains(name)), facts);
         if !unknown.is_null() {
             // SAFETY: a function's `FN_UNKNOWN`, and what a place keeps of one, is an
             // `unwritten` node.
@@ -2715,11 +2734,11 @@ impl<'a> Parser<'a> {
                 (dyad::ty(written) == types.binding_).then(|| Binding::spelling(written).into())
             };
             // SAFETY: a leaf is a dyad from the store.
-            let (own, first) = unsafe { self.checked_reads(leaf) }?;
+            let (own, first) = unsafe { self.checked_reads(leaf, &HashSet::new()) }?;
             if unknown.is_null() {
                 unknown = first;
             }
-            self.take_facts(leaf, own, facts::NAMES);
+            self.take_facts(leaf, own.iter().copied(), facts::NAMES);
             if whole {
                 sources.push((leaf, true));
             }
@@ -2798,28 +2817,31 @@ impl<'a> Parser<'a> {
     /// `f` must be null or a dyad from the store.
     pub(crate) unsafe fn check_reads_now(&mut self, f: DyadPtr) -> Result<(), ParseError> {
         // SAFETY: as this function's.
-        unsafe { self.checked_reads(f) }?;
+        unsafe { self.checked_reads(f, &HashSet::new()) }?;
         // SAFETY: as this function's.
         unsafe { self.refuse_unwritten(f, &[]) }
     }
 
     /// The outer names `callee`'s body reads, each checked as a bare use here would be, with the
     /// first `?` written in place of code a call of it may reach; through each place it is or
-    /// its body reads, every name that may reach a call through that place is checked too.
+    /// its body reads, every name that may reach a call through that place is checked too. A name
+    /// of `made` is made by the code that calls it, so nothing here is asked of it.
     ///
     /// # Safety
     /// `callee` must be null or a dyad from the store.
     unsafe fn checked_reads<'l>(
         &self,
         callee: DyadPtr,
+        made: &HashSet<DyadPtr>,
     ) -> Result<(&'l [DyadPtr], DyadPtr), ParseError> {
         // SAFETY: as this function's.
         let (own, mut unknown) = unsafe { Self::own_reads(callee) };
-        for &binding in own {
+        let outer = || own.iter().filter(|&name| !made.contains(name));
+        for &binding in outer() {
             // SAFETY: a function's outer list holds binding dyads from the store.
             unsafe { self.check_live(binding) }?;
         }
-        for &place in own.iter().chain([&callee]) {
+        for &place in outer().chain([&callee]) {
             let Some(held) = self.places.held.get(&place) else { continue };
             if unknown.is_null() {
                 unknown = held.unknown;
@@ -2890,7 +2912,7 @@ impl<'a> Parser<'a> {
             // SAFETY: as this function's.
             if is_function || unsafe { fn_mod::place_signature(self.types, reached) }.is_some() {
                 // SAFETY: as this function's.
-                unsafe { self.check_call_reads(reached) }?;
+                unsafe { self.check_call_reads_but(reached, &outside.own) }?;
                 // SAFETY: as this function's.
                 unsafe { self.note_call_effect(reached) };
             }

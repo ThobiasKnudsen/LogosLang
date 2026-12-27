@@ -4039,7 +4039,7 @@ impl<'a> Parser<'a> {
     unsafe fn declares_same(&self, line: DyadPtr) -> bool {
         use crate::identities::{declare, default};
         dyad::ty(line) == self.types.declare_
-            && default::outside(self.types, declare::rhs_of(line))
+            && default::outside(&self.rt.store.starts, self.types, declare::rhs_of(line))
                 .is_ok_and(|outside| outside.reached.is_empty() && !outside.does)
     }
 

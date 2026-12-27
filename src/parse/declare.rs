@@ -262,7 +262,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `node` must be a reduced dyad from the store.
-    unsafe fn path_to(&self, node: DyadPtr) -> Vec<DyadPtr> {
+    pub(super) unsafe fn path_to(&self, node: DyadPtr) -> Vec<DyadPtr> {
         let (root, mut path) = self.fields_to(node);
         let about = self.cx.definitions.iter().any(|d| d.this_param == root);
         if !root.is_null() && dyad::ty(root) == self.types.binding_ && !about {
@@ -301,7 +301,7 @@ impl<'a> Parser<'a> {
             || crate::identities::gate::name_has(self.types, root, self.types.mut_)
     }
 
-    fn check_gates(&self, path: &[DyadPtr]) -> Result<(), ParseError> {
+    pub(super) fn check_gates(&self, path: &[DyadPtr]) -> Result<(), ParseError> {
         // The body writes its own result, and a member of a `T!` one, which no caller may, but
         // not its tag (›A scope's value is what it evaluates to, and `return` is an optional early
         // exit from the enclosing function‹ [[R207]]); what lies inside grants as it does anywhere.
@@ -1895,7 +1895,8 @@ impl<'a> Parser<'a> {
                 if !start.runs() {
                     return Ok(place);
                 }
-                self.use_outside(&start.outside(self.types)).map_err(|e| self.fail_at(at, e))?;
+                let outside = start.outside(&self.rt.store.starts, self.types);
+                self.use_outside(&outside).map_err(|e| self.fail_at(at, e))?;
                 crate::identities::start::build(self.rt.store, self.types, place, t)
             } else if dyad::ty(read) == self.types.construct_
                 || dyad::ty(read) == self.types.by_copy.result

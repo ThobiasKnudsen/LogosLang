@@ -1761,6 +1761,14 @@ impl<'a> Parser<'a> {
         };
         let read = self.read_operand(left)?;
         let (lhs, root) = (self.settled_dyad(read), left.binding(self.types));
+        if self.cx.each_value.is_some() {
+            let place = left.value(self.types);
+            // SAFETY: `place` is a reduced dyad off the tape.
+            let finds_held = finds && unsafe { self.is_dyad_place(self.types.through(place)) };
+            if finds_held || self.box_changes_between_values(place) {
+                self.note_read_now();
+            }
+        }
         // The member is read by its spelling at the offset it was lexed at, so a
         // keyword there (`:type`, `.error`) reads as a name and never wakes.
         self.cx.member_asleep = true;

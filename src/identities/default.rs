@@ -11,7 +11,8 @@ use super::binding::Binding;
 use super::drop_model::{AtParse, EndStep};
 use super::place::{words_of, Layout};
 use super::read::{read_kind, Dispatch, Read};
-use super::{array, declare, drop_model, for_mod, meta, pointer, scope, this};
+use super::start::{self, Starts};
+use super::{array, declare, drop_model, for_mod, meta, pointer, scope, this, waiting};
 use crate::binding::Frame;
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -23,6 +24,8 @@ use crate::Core;
 pub(crate) struct Outside {
     /// The binding of each name it reads or points at, and each function it calls.
     pub reached: Vec<DyadPtr>,
+    /// Each name a line or a loop in it declares, which a function written in it may read.
+    pub own: HashSet<DyadPtr>,
     /// Whether it runs a line for what the line does, not for its value.
     pub does: bool,
 }
@@ -33,6 +36,7 @@ impl Outside {
         let (mut all, mut seen) = (Outside::default(), HashSet::new());
         for part in parts {
             all.reached.extend(part.reached.into_iter().filter(|&used| seen.insert(used)));
+            all.own.extend(part.own);
             all.does |= part.does;
         }
         all
@@ -40,14 +44,16 @@ impl Outside {
 }
 
 struct Asked<'a> {
+    starts: &'a Starts,
     types: &'a Core,
     /// Each node asked (›Reading a program takes time in step with its size; no walk runs once per
     /// path‹ [[R170]]).
     seen: HashSet<DyadPtr>,
-    /// Each name a line or a loop in it declares.
-    own: HashSet<DyadPtr>,
     /// Each name a `move` or a `free` in it ends.
     ended: Vec<DyadPtr>,
+    /// Each function it names as a value, which a call through a place may call.
+    held: Vec<DyadPtr>,
+    calls_a_place: bool,
     outside: Outside,
 }
 
@@ -56,16 +62,32 @@ struct Asked<'a> {
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
-pub(crate) unsafe fn outside(types: &Core, value: DyadPtr) -> Result<Outside, Unfit> {
-    let (seen, own) = (HashSet::new(), HashSet::new());
-    let mut asked = Asked { types, seen, own, ended: Vec::new(), outside: Outside::default() };
+pub(crate) unsafe fn outside(
+    starts: &Starts,
+    types: &Core,
+    value: DyadPtr,
+) -> Result<Outside, Unfit> {
+    let mut asked = Asked {
+        starts,
+        types,
+        seen: HashSet::new(),
+        ended: Vec::new(),
+        held: Vec::new(),
+        calls_a_place: false,
+        outside: Outside::default(),
+    };
     asked.ask(value)?;
-    let Asked { own, ended, mut outside, .. } = asked;
+    if asked.calls_a_place {
+        let held = std::mem::take(&mut asked.held);
+        held.into_iter().try_for_each(|function| asked.ask_callee(function))?;
+    }
+    let Asked { ended, mut outside, .. } = asked;
     // The next value would find an outer name dead.
-    if let Some(&name) = ended.iter().find(|&name| !own.contains(name)) {
+    if let Some(&name) = ended.iter().find(|&name| !outside.own.contains(name)) {
         return Err(Unfit::Ends(Binding::spelling(name)));
     }
-    outside.reached.retain(|used| !own.contains(used));
+    let Outside { reached, own, .. } = &mut outside;
+    reached.retain(|used| !own.contains(used));
     Ok(outside)
 }
 
@@ -78,6 +100,10 @@ impl Asked<'_> {
             return Ok(());
         }
         let node = scope::whole_line(types, node);
+        if meta::is_function(node) {
+            self.held.push(node);
+            return Ok(());
+        }
         if !self.seen.insert(node) {
             return Ok(());
         }
@@ -89,14 +115,19 @@ impl Asked<'_> {
             return Err(Unfit::Leaves);
         }
         if ty == types.declare_ {
-            self.own.insert(declare::binding_of(node));
+            self.outside.own.insert(declare::binding_of(node));
         } else if ty == types.for_ {
-            self.own.insert(for_mod::counter_of(node));
+            self.outside.own.insert(for_mod::counter_of(node));
         }
         if ty == types.scope {
             let lines: Vec<DyadPtr> = scope::lines_run(node).collect();
             self.outside.does |= lines.len() > 1;
             return self.ask_each(&lines);
+        }
+        if ty == types.waiting.line {
+            // What its text calls is known only once it is parsed, where it runs.
+            let line = &*waiting::line_parts(node).1;
+            return line.uses().iter().try_for_each(|&used| self.ask_callee(types.through(used)));
         }
         if ty == types.square_brackets {
             return self.ask_each(scope::exprs_of(node).unwrap_or(&[]));
@@ -104,8 +135,11 @@ impl Asked<'_> {
         if ty == types.array_ {
             return self.ask_each(array::items(node));
         }
-        if meta::is_function(node) || super::is_type_value(types, node) {
+        if super::is_type_value(types, node) {
             return Ok(());
+        }
+        if let Some(t) = start::started(types, node) {
+            self.take(start::of_type(self.starts, types, t).outside(self.starts, types));
         }
         if let Some((into, _)) = this::field_step(types, node) {
             return self.ask(into);
@@ -122,11 +156,7 @@ impl Asked<'_> {
             EndStep::Free(free) => self.ask_callee(free),
             EndStep::Block | EndStep::Dyad => Ok(()),
         })?;
-        let run = read_kind(types, node);
-        let Some((layout, words)) = words_of(types, node) else {
-            let hidden = ty == types.waiting.line || matches!(run, Read::Executable(_));
-            return if hidden { Err(Unfit::Unseen) } else { Ok(()) };
-        };
+        let Some((layout, words)) = words_of(types, node) else { return Ok(()) };
         if layout == Layout::Call {
             self.ask_callee(ty)?;
             // A function handed on is called where it is handed (›A call is a use of every outer
@@ -135,10 +165,19 @@ impl Asked<'_> {
             for function in handed.filter(|&word| meta::is_function(word)) {
                 self.ask_callee(function)?;
             }
-        } else if let Read::Executable(Dispatch::Call(f)) = run {
+        } else if let Read::Executable(Dispatch::Call(f)) = read_kind(types, node) {
             self.ask_callee(f)?;
         }
         self.ask_each(&words)
+    }
+
+    /// `made` is what the defaults that a value made in it starts with use of the code around them.
+    fn take(&mut self, made: Outside) {
+        self.outside.does |= made.does;
+        self.outside.own.extend(made.own);
+        self.outside
+            .reached
+            .extend(made.reached.into_iter().filter(|&used| self.seen.insert(used)));
     }
 
     /// # Safety
@@ -152,6 +191,7 @@ impl Asked<'_> {
     /// `callee` must be what a call in the default calls: a function, or a name that holds one.
     unsafe fn ask_callee(&mut self, callee: DyadPtr) -> Result<(), Unfit> {
         if !meta::is_function(callee) {
+            self.calls_a_place = true;
             return self.ask(callee);
         }
         if self.seen.insert(callee) {
@@ -178,9 +218,6 @@ impl Asked<'_> {
     /// `name` must be a binding dyad from the store.
     unsafe fn ask_name(&mut self, name: DyadPtr) -> Result<(), Unfit> {
         let types = self.types;
-        if Binding::read(name).is_field() {
-            return Err(Unfit::Unseen);
-        }
         if !types.is_storage(name) && !crate::parse::can_change(types, name) {
             return self.ask(types.through(name));
         }

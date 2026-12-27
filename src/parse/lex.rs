@@ -938,6 +938,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether `id` names a box whose type a field's value being read stands on, and a line may
+    /// write another there before the next new value (›A `type ?` place is a box, written any
+    /// number of times‹ [[R291]]).
+    pub(super) fn box_changes_between_values(&self, id: DyadPtr) -> bool {
+        if self.cx.each_value.is_none() || !self.is_box(id) {
+            return false;
+        }
+        // SAFETY: `id` is a resolved dyad from the store, and what its box holds a live node.
+        unsafe {
+            self.check_gates(&self.path_to(self.types.through(id))).is_ok()
+                && crate::identities::type_identity_of(self.types, self.settled_type(id)).is_some()
+        }
+    }
+
     /// `Cell::identity` through `settled_type`, as [`Self::stands_for`] reads it: what the driver
     /// dispatches on.
     pub(crate) fn cell_identity(&self, cell: &Cell) -> DyadPtr {
