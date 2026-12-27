@@ -530,8 +530,8 @@ impl<'a> Parser<'a> {
             match self.under_try(operand, cell.start)? {
                 read if read == operand => {
                     reduced.set_node(operand);
-                    if held_name {
-                        reduced.held_name = operand;
+                    if let Some(name) = held_name {
+                        reduced.read_name = (operand, name);
                     }
                 }
                 read => reduced.over(read),
@@ -2066,9 +2066,10 @@ impl<'a> Parser<'a> {
     unsafe fn parse_waiting_host(
         parser: *mut (),
         node: DyadPtr,
+        placed: bool,
     ) -> Result<i64, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.parse_waiting(node).map(|d| d as i64)
+        p.parse_waiting(node, placed).map(|d| d as i64)
     }
 
     /// The runtime's way back into the parser running it: construct `ty` applied to `value`
