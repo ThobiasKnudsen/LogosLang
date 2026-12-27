@@ -192,7 +192,36 @@ pub(crate) unsafe fn build_address(
     pointee: DyadPtr,
 ) -> Result<DyadPtr, RunError> {
     let pointee = pointed_at(store, types, pointee)?;
+    let pointee = place_type(store, types, pointee)?;
     mint::node_of_any(store, types, ty, &[pointee], &[place, held])
+}
+
+/// What a pointer to a place of type `t` points at: `own @dyad` where the place is a `dyad`'s,
+/// which holds the address of a dyad of its own, so an `@dyad` is always a dyad's own address
+/// (›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]); `t`
+/// itself for any other place.
+///
+/// # Safety
+/// `t` must be a type node from the store.
+pub(crate) unsafe fn place_type(
+    store: &mut Store,
+    types: &Core,
+    t: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let (under, gates) = super::gate::parts(t);
+    if under != types.dyad_ {
+        return Ok(t);
+    }
+    let owning = make_owning_pointer_type(store, types, under)?;
+    super::gate::gated(store, types, gates, owning)
+}
+
+/// Whether `t` is the `own @dyad` a `dyad`'s place is of ([`place_type`]).
+///
+/// # Safety
+/// `t` must be null or a type node from the store.
+pub(crate) unsafe fn is_dyad_place_type(types: &Core, t: DyadPtr) -> bool {
+    super::drop_model::owning_pointee(t) == Some(types.dyad_)
 }
 
 /// What a pointer to a value of type `t` points at: `t` without its `offset N`, which says where
@@ -402,7 +431,10 @@ pub(crate) unsafe fn make_owning_pointer_type(
 }
 
 /// The offset is a committed u64 literal node, so the graph stays self-describing.
-pub(crate) fn build_deref(
+///
+/// # Safety
+/// `pointee` must be a type node from the store.
+pub(crate) unsafe fn build_deref(
     store: &mut Store,
     types: &Core,
     ptr_expr: DyadPtr,
@@ -413,8 +445,11 @@ pub(crate) fn build_deref(
 }
 
 /// [`build_deref`] of a field `p@.f` folded into the dereference, `field` its binding, which
-/// the node keeps as the field it reads.
-pub(crate) fn build_field_deref(
+/// the node keeps as the field it reads. A `dyad`'s place gives what the `dyad` is.
+///
+/// # Safety
+/// As [`build_deref`].
+pub(crate) unsafe fn build_field_deref(
     store: &mut Store,
     types: &Core,
     ptr_expr: DyadPtr,
@@ -424,7 +459,8 @@ pub(crate) fn build_field_deref(
 ) -> DyadPtr {
     let off_node =
         store.alloc_blob(types.numtypes[NumType::U64 as usize], &(offset as u64).to_ne_bytes());
-    let words = [ptr_expr, pointee, off_node, field, types.ops.deref_, pointee];
+    let gives = if is_dyad_place_type(types, pointee) { types.dyad_ } else { pointee };
+    let words = [ptr_expr, pointee, off_node, field, types.ops.deref_, gives];
     store.alloc_words(types.deref_, &words)
 }
 
@@ -476,16 +512,18 @@ pub(crate) unsafe fn gated_place_type(types: &Core, name: DyadPtr, place: DyadPt
 /// so a pointer drops an attribute under it, written or not, and never gains one (›A pointer
 /// points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a pointer gates
 /// the pointer itself‹ [[R382]], ›A type's `parse` decides what converts into it; unwritten, a
-/// value converts only into a type that holds it exactly‹ [[R155]]).
+/// value converts only into a type that holds it exactly‹ [[R155]]). A place `to` writes keeps its
+/// `own` as well: an address only borrowed, written into it, would be freed.
 ///
 /// # Safety
 /// `from` and `to` must be pointer type nodes from the store.
-pub(crate) unsafe fn lands_in(from: DyadPtr, to: DyadPtr) -> bool {
+pub(crate) unsafe fn lands_in(types: &Core, from: DyadPtr, to: DyadPtr) -> bool {
     use super::{gate, numtype::gated_pointee_of};
     let (from, to) = (gated_pointee_of(from), gated_pointee_of(to));
     // A gate further down stays: through a `@ mut @ i32` made of a `@ mut @ mut i32`, a `@i32`
     // could be stored where a `@ mut i32` is read.
-    super::same_type(gate::under(from), gate::under(to))
+    let (held, lands) = (gate::under(from), gate::under(to));
+    (held == lands || !gate::has(to, types.mut_) && super::same_type(held, lands))
         && gate::attributes(to).iter().all(|a| gate::attributes(from).contains(a))
 }
 

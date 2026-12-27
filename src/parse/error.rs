@@ -214,6 +214,9 @@ pub enum ParseError {
     TypeMismatch,
     /// A [`ParseError::TypeMismatch`] of a number into a number type, which `lossy` converts.
     NumberMayLose,
+    /// A [`ParseError::TypeMismatch`] of the address of a place that holds a `dyad` into `@dyad`,
+    /// which takes a dyad's own address.
+    PlaceOfDyad,
     /// A number literal had no exact value in the type it was committed to.
     UncomputableLiteral,
     /// Arithmetic on plain numbers with no value: a division by zero, or past an `i64` fraction.
@@ -282,7 +285,7 @@ pub enum ParseError {
     /// the element of an `array i32`, which such a pointer reaches.
     PointeeNotMutable,
     /// `p@ = …` through a pointer to a `dyad` place that is not `mut`, or that holds no node of
-    /// its own to end.
+    /// its own to end, or through an `@dyad`, which points at no place.
     DyadPointeeNotMutable,
     /// A `static` function that writes its value, called on one just made whose type is not `mut`.
     MadeNotMutable,
@@ -473,7 +476,7 @@ pub enum ParseError {
     EndUnderFree(Box<(String, String)>),
     /// `own` before a type that is no plain pointer.
     OwnNeedsPointer,
-    /// `own` before anything but a hole or a function's result: the word names a state, the
+    /// `own` before a value, or before a type outside a type position: the word names a state, the
     /// act is `move`.
     OwnOutsideType,
     /// A function hands on a value made in it, as its last value or through a `return`, and its

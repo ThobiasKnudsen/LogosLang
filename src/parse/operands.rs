@@ -1937,6 +1937,15 @@ impl<'a> Parser<'a> {
                         unsafe { crate::identities::slots::places_along(self.types, place) };
                         Taken::Place(place, ended)
                     }
+                    // What an `@dyad` points at is no place, and something else owns it.
+                    // SAFETY: as above.
+                    None if unsafe {
+                        crate::identities::dyad_place::pointed_through(self.types, value)
+                    }
+                    .is_some() =>
+                    {
+                        return Err(self.fail_at(cell.start, ParseError::EndThroughBorrow));
+                    }
                     None => Taken::Value(value, cell.start),
                 }
             }
