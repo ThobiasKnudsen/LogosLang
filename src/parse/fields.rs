@@ -251,6 +251,7 @@ impl<'a> Parser<'a> {
         self.run_first(tape, at)?;
         let held = crate::identities::tape::held_now(&mut self.rt, lhs).map_err(ParseError::Run)?;
         self.cx.each_pass_read |= self.cx.each_pass;
+        self.note_read_now();
         self.path_starts_at(self.types.tape.parsing_tape);
         Ok(Some(self.path_operand(held)))
     }
@@ -481,7 +482,7 @@ impl<'a> Parser<'a> {
         }
         with.extend(args);
         if self.in_pass_order() && self.returns_type(f) {
-            self.run_first(tape, left.start)?;
+            self.run_type_call_first(tape, left.start, f, &with)?;
         }
         // The call's result is no member: the path was the member's own.
         self.cx.member_path.clear();
@@ -902,7 +903,8 @@ impl<'a> Parser<'a> {
                 return Ok(Some((found, 0)));
             };
             if self.in_pass_order() && self.returns_type(callee) {
-                self.run_first(tape, left.start)?;
+                let args = self.args_of(bracket.node());
+                self.run_type_call_first(tape, left.start, callee, &args)?;
             }
             let applied = self.construct_applied(callee, found, member, bracket)?;
             let Some(applied) = applied else { return Ok(Some((found, 0))) };
@@ -2266,16 +2268,25 @@ impl<'a> Parser<'a> {
         *(dyad::value(callee) as *const DyadPtr).add(FN_OUTPUT) == self.types.type_
     }
 
-    /// The call runs on the pass and the result bits are the produced type
+    /// The call of `f` over `args` runs on the pass and the result bits are the produced type
     /// node's address (DESIGN ›Build and run are one self-directing pass‹); an error the call
     /// raised, an `abort` it ran, a mint it failed to build, or a parse it ran refused, is its
     /// own; any other run failure or a non-type result is `NonComptimeTypeCall`.
     ///
     /// # Safety
-    /// `call` must be a reduced call node from the store.
-    pub(super) unsafe fn eval_type_call(&mut self, call: DyadPtr) -> Result<DyadPtr, ParseError> {
+    /// `call` must be a reduced call node from the store, of the `fn` node `f` over `args`.
+    pub(super) unsafe fn eval_type_call(
+        &mut self,
+        call: DyadPtr,
+        f: DyadPtr,
+        args: &[DyadPtr],
+    ) -> Result<DyadPtr, ParseError> {
         // What stands before the call runs first, so the call reads committed state.
-        self.drain()?;
+        if self.type_call_runs_alone(f, args) {
+            self.drain_lines_before()?;
+        } else {
+            self.drain()?;
+        }
         let bits = self.run_on_pass(call).map_err(|e| match e {
             crate::run::RunError::Parse(refused) | crate::run::RunError::OnTape(refused) => {
                 *refused

@@ -94,6 +94,9 @@ pub struct Parser<'a> {
     /// into one of its sides is refused, since what the line frees on its way out was decided for
     /// the sides it was read with: stand-in for #885.
     ended_held: HashSet<DyadPtr>,
+    /// Each line of a `( … )` a reader may take as data that the pass ran, or ran or read a part
+    /// of, as it was parsed.
+    read_now: HashSet<DyadPtr>,
     /// Each line of a closed one-line body found to make no value with an end, which no parse
     /// writes any more: a body around it does not walk it again (›Reading a program takes time in
     /// step with its size; no walk runs once per path‹ [[R170]]).
@@ -163,6 +166,9 @@ struct Context<'a> {
     each_pass: bool,
     /// That condition read a `dyad` name through to the node it holds now.
     each_pass_read: bool,
+    /// The value on a field's line is being parsed, which runs again for each new value: how many
+    /// scopes stood open around it.
+    each_value: Option<usize>,
     /// The type definitions open around the position, innermost last; slot
     /// fills and fields write into the top.
     definitions: Vec<OpenType>,
@@ -321,6 +327,7 @@ impl<'a> Context<'a> {
             runtime_depth: 0,
             each_pass: false,
             each_pass_read: false,
+            each_value: None,
             definitions: Vec::new(),
             open: vec![OpenScope::top_level()],
             dir: PathBuf::from("."),
@@ -501,6 +508,7 @@ impl<'a> Parser<'a> {
             start: None,
             group_standing: std::cell::RefCell::default(),
             ended_held: HashSet::new(),
+            read_now: HashSet::new(),
             makes_nothing: Default::default(),
             handed_bodies: HashMap::new(),
             waiting_fns: HashMap::new(),

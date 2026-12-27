@@ -476,6 +476,12 @@ pub fn parse_message(e: &ParseError) -> String {
                      this one runs"
                         .into()
                 }
+                Unfit::ReadNow => {
+                    "a field's default runs for each new value, but a part of this one had to run \
+                     now, to give a type or for a `static`: write that part on a line before the \
+                     type, or its type before it, as in `i32 d`"
+                        .into()
+                }
             }
         }
         ParseError::NameNeedsType => {

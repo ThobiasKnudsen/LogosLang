@@ -11,7 +11,7 @@ use super::binding::Binding;
 use super::drop_model::{AtParse, EndStep};
 use super::place::{words_of, Layout};
 use super::read::{read_kind, Dispatch, Read};
-use super::{array, drop_model, meta, scope, this};
+use super::{array, declare, drop_model, for_mod, meta, pointer, scope, this};
 use crate::binding::Frame;
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -44,8 +44,10 @@ struct Asked<'a> {
     /// Each node asked (›Reading a program takes time in step with its size; no walk runs once per
     /// path‹ [[R170]]).
     seen: HashSet<DyadPtr>,
-    /// The blocks in it, whose names lie inside it.
-    blocks: HashSet<DyadPtr>,
+    /// Each name a line or a loop in it declares.
+    own: HashSet<DyadPtr>,
+    /// Each name a `move` or a `free` in it ends.
+    ended: Vec<DyadPtr>,
     outside: Outside,
 }
 
@@ -55,10 +57,16 @@ struct Asked<'a> {
 /// # Safety
 /// `value` must be a reduced dyad from the store.
 pub(crate) unsafe fn outside(types: &Core, value: DyadPtr) -> Result<Outside, Unfit> {
-    let (seen, blocks) = (HashSet::new(), HashSet::new());
-    let mut asked = Asked { types, seen, blocks, outside: Outside::default() };
+    let (seen, own) = (HashSet::new(), HashSet::new());
+    let mut asked = Asked { types, seen, own, ended: Vec::new(), outside: Outside::default() };
     asked.ask(value)?;
-    Ok(asked.outside)
+    let Asked { own, ended, mut outside, .. } = asked;
+    // The next value would find an outer name dead.
+    if let Some(&name) = ended.iter().find(|&name| !own.contains(name)) {
+        return Err(Unfit::Ends(Binding::spelling(name)));
+    }
+    outside.reached.retain(|used| !own.contains(used));
+    Ok(outside)
 }
 
 impl Asked<'_> {
@@ -80,8 +88,12 @@ impl Asked<'_> {
         if ty == types.try_.try_ || ty == types.return_ {
             return Err(Unfit::Leaves);
         }
+        if ty == types.declare_ {
+            self.own.insert(declare::binding_of(node));
+        } else if ty == types.for_ {
+            self.own.insert(for_mod::counter_of(node));
+        }
         if ty == types.scope {
-            self.blocks.insert(node);
             let lines: Vec<DyadPtr> = scope::lines_run(node).collect();
             self.outside.does |= lines.len() > 1;
             return self.ask_each(&lines);
@@ -98,8 +110,11 @@ impl Asked<'_> {
         if let Some((into, _)) = this::field_step(types, node) {
             return self.ask(into);
         }
+        if ty == types.deref_ {
+            return self.ask(pointer::deref_parts(node).0);
+        }
         if let Some(place) = drop_model::ended_place(types, node) {
-            self.ask_end(place)?;
+            self.ask_end(place);
         }
         // What it makes ends by its type's `free`, which may use a name too.
         let teardown = drop_model::teardown_of(types, node);
@@ -114,6 +129,12 @@ impl Asked<'_> {
         };
         if layout == Layout::Call {
             self.ask_callee(ty)?;
+            // A function handed on is called where it is handed (›A call is a use of every outer
+            // name the callee's body reads‹ [[R71]]).
+            let handed = words.iter().map(|&word| types.through(word));
+            for function in handed.filter(|&word| meta::is_function(word)) {
+                self.ask_callee(function)?;
+            }
         } else if let Read::Executable(Dispatch::Call(f)) = run {
             self.ask_callee(f)?;
         }
@@ -139,21 +160,15 @@ impl Asked<'_> {
         Ok(())
     }
 
-    /// The next value would find the name `place` is reached from dead, unless it lies inside the
-    /// default.
-    ///
     /// # Safety
     /// `place` must be what a `move` or a `free` in the default ends.
-    unsafe fn ask_end(&mut self, mut place: DyadPtr) -> Result<(), Unfit> {
+    unsafe fn ask_end(&mut self, mut place: DyadPtr) {
         while let Some((into, _)) = this::field_step(self.types, place) {
             place = into;
         }
-        let outer = dyad::ty(place) == self.types.binding_
-            && !self.blocks.contains(&Binding::read(place).scope);
-        if outer {
-            return Err(Unfit::Ends(Binding::spelling(place)));
+        if dyad::ty(place) == self.types.binding_ {
+            self.ended.push(place);
         }
-        Ok(())
     }
 
     /// A name with a place, or whose value may change, is read where the default runs; any other
@@ -172,9 +187,7 @@ impl Asked<'_> {
         if let Some((Frame::Call(_), _)) = types.frame_of(name) {
             return Err(Unfit::OfCall(Binding::spelling(name)));
         }
-        if !self.blocks.contains(&Binding::read(name).scope) {
-            self.outside.reached.push(name);
-        }
+        self.outside.reached.push(name);
         Ok(())
     }
 }

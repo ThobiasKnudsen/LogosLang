@@ -628,6 +628,8 @@ pub enum Unfit {
     Leaves,
     /// It runs code the parser cannot see into.
     Unseen,
+    /// The pass ran a part of it, or read a place in it, as it was parsed.
+    ReadNow,
 }
 
 /// The `size_bytes` a parse writes, and the bytes a place of the type needs.

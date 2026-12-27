@@ -572,38 +572,6 @@ impl LineField {
     }
 }
 
-/// The type of a field whose line writes the value `held` for the field to start as,
-/// `size := u64 0`, and its default: `held` gives the type, and each new value runs the default
-/// for its own field, which takes what it gives as `x := held` would (›Two muts, and the storage
-/// partition‹ [[R129]], ›A filled `free` is the value's teardown; one name owns each value‹
-/// [[R65]]).
-///
-/// # Errors
-/// `StatementAsValue` for a line that gives no value, `DefaultUnheld` for a value no field can
-/// hold, and `DefaultUnfit` for what [`crate::identities::default::outside`] refuses.
-///
-/// # Safety
-/// `held` must be a reduced dyad from the store, read through its gates and its name.
-unsafe fn field_default(
-    store: &mut Store,
-    types: &Core,
-    held: DyadPtr,
-) -> Result<(DyadPtr, DyadPtr), ParseError> {
-    use crate::identities::read::{carry_of, value_type};
-    use crate::identities::{copy, default, gate};
-    let unfit = |why| ParseError::DefaultUnfit(Box::new(why));
-    let ty = value_type(types, held)?;
-    if carry_of(types, ty).is_none() {
-        return Err(ParseError::DefaultUnheld);
-    }
-    default::outside(types, held).map_err(unfit)?;
-    // stand-in for #794
-    if gate::under(ty) == types.dyad_ {
-        return Err(unfit(crate::parse::Unfit::SharesNode));
-    }
-    Ok((ty, copy::taken(store, types, held).map_err(ParseError::Run)?))
-}
-
 /// Each field's byte inside a value of a record, and the value's extent: in a type body, where
 /// `reads_offset` holds, a field whose type holds an `offset` starts where that says; every other
 /// field starts at the next byte its type's alignment allows after the field written before it,
@@ -1558,8 +1526,18 @@ impl<'a> Parser<'a> {
                 self.slot_line(kind, binding, start)?;
             }
             let outer = self.cx.field_hole.replace(list);
+            // A field's value runs for each new value of the type (›Two muts, and the storage
+            // partition‹ [[R129]]), a `static` one once, here.
+            let each = self.cx.each_value;
+            if relaxed {
+                self.cx.open.last_mut().expect("the type body's scope is open").read_now = None;
+                if !self.static_ahead() {
+                    self.cx.each_value.get_or_insert(self.cx.open.len());
+                }
+            }
             let settled =
                 if relaxed { self.read_body_line(binding) } else { self.read_field_value(binding) };
+            self.cx.each_value = each;
             self.cx.field_hole = outer;
             let mut settled = settled?;
             if let Some(kind @ (SlotKind::ParseRank | SlotKind::Associativity)) = slot {
@@ -1604,10 +1582,12 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 unsafe { crate::identities::hole::type_in(value) }
             } else if relaxed {
+                if self.cx.open.last().is_some_and(|open| open.read_now.is_some()) {
+                    let now = Box::new(crate::parse::Unfit::ReadNow);
+                    return Err(self.fail_at(cell.start, ParseError::DefaultUnfit(now)));
+                }
                 // SAFETY: `value` is a reduced dyad just parsed.
-                let held = unsafe { self.types.through(value) };
-                // SAFETY: as above.
-                let given = unsafe { field_default(self.rt.store, self.types, held) };
+                let given = unsafe { self.field_default(self.types.through(value)) };
                 let (logos, taken) = given.map_err(|e| self.fail_at(cell.start, e))?;
                 default = taken;
                 logos
@@ -1844,6 +1824,38 @@ impl<'a> Parser<'a> {
         let settled = self.read_declared(binding).and_then(|read| self.settle_declared(read));
         self.cx.member_fn_depth = outer_member;
         settled
+    }
+
+    /// The type of a field whose line writes the value `held` for the field to start as,
+    /// `size := u64 0`, and its default: `held` gives the type, and each new value runs the
+    /// default for its own field, which takes what it gives as `x := held` would (›Two muts, and
+    /// the storage partition‹ [[R129]], ›A filled `free` is the value's teardown; one name owns each
+    /// value‹ [[R65]]).
+    ///
+    /// # Errors
+    /// `StatementAsValue` for a line that gives no value, `DefaultUnheld` for a value no field can
+    /// hold, and `DefaultUnfit` for what [`crate::identities::default::outside`] refuses.
+    ///
+    /// # Safety
+    /// `held` must be a reduced dyad from the store, read through its gates and its name.
+    unsafe fn field_default(&mut self, held: DyadPtr) -> Result<(DyadPtr, DyadPtr), ParseError> {
+        use crate::identities::read::{carry_of, value_type};
+        use crate::identities::{by_copy, copy, default, gate};
+        let types = self.types;
+        let unfit = |why| ParseError::DefaultUnfit(Box::new(why));
+        let read = if self.is_dyad_place(held) { self.read_each_value(held)? } else { None };
+        let held = by_copy::unnamed(self.rt.store, types, read.unwrap_or(held))
+            .map_err(ParseError::Run)?;
+        let ty = value_type(types, held)?;
+        if carry_of(types, ty).is_none() {
+            return Err(ParseError::DefaultUnheld);
+        }
+        default::outside(types, held).map_err(unfit)?;
+        // stand-in for #794
+        if gate::under(ty) == types.dyad_ {
+            return Err(unfit(crate::parse::Unfit::SharesNode));
+        }
+        Ok((ty, copy::taken(self.rt.store, types, held).map_err(ParseError::Run)?))
     }
 
     /// The type body's line declaring `binding` as `name`, written at `at`, is a `static`
@@ -2277,12 +2289,12 @@ impl<'a> Parser<'a> {
         // The body's declarations are pending until its close: a type is
         // comptime and its members are stored at the definition. Everything
         // before the body runs first, and a failure among its lines is the body's.
-        let outer = self.drain();
+        let outer = self.drain_lines_before();
         let functions = self.fn_order.len();
         self.cx.open.push(OpenScope::default());
         let saved_depth = std::mem::replace(&mut self.cx.runtime_depth, 0);
         let (mut fields, mut bindings) = (Vec::new(), Vec::new());
-        let read = outer.and_then(|_| {
+        let read = outer.and_then(|()| {
             self.field_lines(FieldList::TypeBody, field_scope, &mut fields, &mut bindings)
         });
         let read = read.and_then(|()| self.drain_body());
@@ -3062,10 +3074,10 @@ impl<'a> Parser<'a> {
 
     /// What `lines`, the lines of a body a Logos parse is handed, declare, past its comments, each
     /// field read from its line alone: `name := T ?`, `name := T` or `size := u64 0`, the
-    /// [`field_default`] written there its default, under the marks the line wrote and those the
+    /// [`Self::field_default`] written there its default, under the marks the line wrote and those the
     /// parse gave it since, its `offset N` among them (›Inside a type body, where a field starts is
     /// its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]). A line whose
-    /// value [`field_default`] refuses declares no field.
+    /// value [`Self::field_default`] refuses, or of which the pass has run a part, declares no field.
     ///
     /// # Errors
     /// The run error of a mint.
@@ -3105,7 +3117,11 @@ impl<'a> Parser<'a> {
             {
                 (ty, std::ptr::null_mut())
             } else {
-                match field_default(self.rt.store, types, value) {
+                if self.read_now.contains(&line) {
+                    read.declares = false;
+                    continue;
+                }
+                match self.field_default(value) {
                     Ok((ty, default)) => {
                         let marks = marks.unwrap_or(gate::Gates::NONE);
                         (gate::gated(self.rt.store, types, marks, ty)?, default)

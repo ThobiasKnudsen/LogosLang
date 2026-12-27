@@ -27435,6 +27435,25 @@ fn a_name_a_default_reads_is_alive_where_a_value_is_made() {
             )]);
         }
     }
+    // A value written for the field runs no default.
+    assert_prints(&[(
+        &format!("{m}, t := type ( x := pub i32 a[0] ), a.free(), v := t (4), print «{{v.x}}»"),
+        "4",
+    )]);
+    // A function handed on is called where the default runs, so what its body reads counts too.
+    let hands = "h := fn (f := fn () -> i32) -> i32 ( f() )";
+    for default in ["i32 h(g)", "i32 h(fn () -> i32 ( a[0] ))"] {
+        let defs = format!("{m}, {hands}, t := type ( x := pub {default} )");
+        assert_runs_in_every_scope(&defs, &[("v := t, print «{v.x}»", "1")]);
+        assert_refused(&[(&format!("{defs}, a.free(), v := t, 0"), dead)]);
+    }
+    // The node of an operator a type adds reads what its `run` does.
+    let reads = "a := mut i32 77, op := type ( lhs := pub i32, output_type := static pub type i32, \
+                 run := static pub fn () -> output_type ( lhs + a ), parse_rank := static pub 50, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = op, tape[0].lhs = tape[-1], \
+                 tape.is_constructed[0] = true, tape.remove(-1) ) ), t := type ( x := pub i32 (4 op) )";
+    assert_prints(&[(&format!("{reads}, a = 1, v := t, print «{{v.x}}»"), "5")]);
+    assert_refused(&[(&format!("{reads}, a.free(), v := t, 0"), dead)]);
     // A type whose own words build its value starts its fields as a name does.
     let op = "a := mut vec mut i32 [1], q := type ( lhs := pub i32, p := pub i32 a[0], output_type := static pub type i32, \
               run := static pub fn () -> output_type ( lhs + p ), parse_rank := static pub 50, \
@@ -27519,6 +27538,142 @@ fn a_value_made_in_a_call_reads_its_defaults_as_they_are_then() {
             "10 13",
         ),
     ]);
+}
+
+/// ›Two muts, and the storage partition‹ [[R129]]: no part of a default runs at the type's line, so
+/// each value takes what the default's names hold when the value is made.
+#[test]
+fn no_part_of_a_default_runs_at_the_types_line() {
+    let defs = "a := mut vec mut i32 [1, 2], s := mut i32 0, d := mut dyad i32 5, \
+                g := fn () -> i32 ( print «g», 3 ), p := type ( n := pub mut i32 ), \
+                q := type ( m := pub p ), pv := mut p (5), ptr := &pv, qv := q (p (6)), deep := &qv, \
+                e := mut vec mut p [p (5)], \
+                bag := type ( n := pub i32, free := static pub fn () -> void ( print «end {n}» ) ), \
+                mb := fn () -> bag ( bag (4) ), k := fn (b := bag, i := i32) -> i32 ( b.n + i ), \
+                sum := type ( x := pub i32 (a[0] + a[1]) ), \
+                block := type ( x := pub ( b := s + 0, b + 1 ) ), \
+                inner := type ( x := pub ( b := g(), h := fn (n := i32) -> i32 ( n + b ), h(s) ) ), \
+                owned := type ( x := pub i32 k(mb(), a[1]) ), \
+                element := type ( x := pub i32 e[0].n ), \
+                behind := type ( x := pub i32 ptr@.n, y := pub i32 deep@.m.n ), \
+                member := type ( m := static fn () -> i32 ( j := g(), j + 1 ), x := pub ( b := g(), b + m() ) ), \
+                a[0] = 10, s = 10, e[0].n = 7, pv.n = 8, print «made»";
+    assert_runs_in_every_scope(
+        defs,
+        &[
+            ("v := sum, print «{v.x}»", "made|12"),
+            ("v := block, w := block, print «{v.x} {w.x}»", "made|11 11"),
+            ("v := inner, print «{v.x}»", "made|g|13"),
+            ("v := owned, print «{v.x}»", "made|end 4|6"),
+            ("v := element, print «{v.x}»", "made|7"),
+            ("v := behind, print «{v.x} {v.y}»", "made|8 6"),
+            ("v := member, print «{v.x}»", "made|g|g|7"),
+        ],
+    );
+    // A `dyad` name is read for the value it holds then, the type being the one it holds here.
+    assert_prints(&[
+        ("d := mut dyad i32 5, t := type ( x := pub i32 d ), d = i32 7, v := t, print «{v.x}»", "7"),
+        ("d := mut dyad i32 5, t := type ( x := pub i32 (d + 1) ), d = i32 7, v := t, print «{v.x}»", "8"),
+        (
+            "d := mut dyad i32 5, t := type ( x := pub mut d ), d = i32 7, v := mut t, v.x = v.x + 1, print «{v.x} {t.size_bytes}»",
+            "8 4",
+        ),
+        (
+            "p := fn () -> dyad ( print «p», i32 5 ), t := type ( x := pub i32 p() ), print «made», v := t, w := t, print «{v.x}»",
+            "made\np\np\n5",
+        ),
+    ]);
+    let (code, _, stderr) =
+        run_line("d := mut dyad u64 5, t := type ( x := pub d ), d = i32 7, v := t, 0");
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("run error: these types do not match"), "stderr: {stderr}");
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: the type on a
+/// field's line is made there, after what is written before it, and a default whose other parts
+/// would have to run with it is refused.
+#[test]
+fn the_type_of_a_default_is_made_at_the_types_line_and_in_order() {
+    let defs = "s := mut i32 3, f := fn () -> i32 ( print «f», s = 8, 3 ), \
+                mkt := fn (n := i32) -> type ( print «mkt {n}», if s == 8 ( i32 ) else ( u8 ) )";
+    let program = |line: &str, value: &str| {
+        format!(
+            "{defs}, t := type ( x := pub {line} ), print «made», v := {value}, print «{{v.x}} {{t.size_bytes}}»"
+        )
+    };
+    for (line, value, want) in [
+        ("mkt(3)", "t (4)", "mkt 3\nmade\n4 1"),
+        ("mkt(3) 5", "t", "mkt 3\nmade\n5 1"),
+        ("mkt(f())", "t (4)", "f\nmkt 3\nmade\n4 4"),
+        ("( k := f(), mkt(k) )", "t (4)", "f\nmkt 3\nmade\n4 4"),
+        ("( k := f(), mkt(k) ) 5", "t", "f\nmkt 3\nmade\n5 4"),
+        ("( k := f(), i32 5 )", "t", "made\nf\n5 4"),
+    ] {
+        assert_prints(&[(&program(line, value), want)]);
+    }
+    let now = "a field's default runs for each new value, but a part of this one had to run now";
+    for line in ["( k := f(), mkt(k) 5 )", "( k := f(), mkt(3) 5 )", "(f() + mkt(3) 5)"] {
+        assert_refused(&[(&program(line, "t"), now)]);
+    }
+    assert_refused(&[
+        ("p := fn () -> dyad ( i32 5 ), t := type ( x := pub i32 (p() + 1) ), 0", now),
+        (
+            "s := mut i32 3, f := fn () -> i32 ( s = 8, 1 ), w := type ( n := pub i32, output_type := static pub type i32, \
+             run := static pub fn () -> output_type ( n + 0 ), parse_rank := static pub 50, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = w, tape[0].n = s, \
+             tape.is_constructed[0] = true ) ), t := type ( x := pub i32 (f() + w) ), 0",
+            now,
+        ),
+    ]);
+    // A `static` value is made once, at the type's line.
+    assert_prints(&[(
+        "s := mut i32 0, f := fn () -> i32 ( print «f», 3 ), \
+         t := type ( n := static pub ( b := f() + s, b + 1 ), x := pub i32 ), s = 9, print «made {t.n}»",
+        "f\nmade 4",
+    )]);
+}
+
+/// ›Two muts, and the storage partition‹ [[R129]] holds for a type a word's own parse makes, and
+/// for a default with loops and names of its own: each value's run makes its own.
+#[test]
+fn a_default_holds_a_record_or_a_loop_whatever_word_made_the_type() {
+    let mk = word(
+        "mk",
+        "tape[0].type = type, at := mut u64 0, for k in 0..tape[1].dyads.size ( f := dyad tape[1].dyads[k], \
+         tape[1].dyads[k].rhs = offset at f.rhs, at = at + f.rhs:gives.size_bytes * 8 ), tape[0].body = tape[1], \
+         tape[0].size_bytes = at / 8, tape[0].align_bytes = 4, tape.is_constructed[0] = true, tape.remove(1)",
+    );
+    for made in ["mk", "type"] {
+        let defs = format!(
+            "{mk}, n := mut i32 1, q := type ( a := pub mut i32 ), g := fn () -> q ( print «g», q (3) ), \
+             rec := {made} ( x := pub mut q (1), y := pub i32 2 ), \
+             call := {made} ( x := pub g(), y := pub i32 2 ), \
+             loop := {made} ( x := pub ( for i in 0..2 ( print «{{i}}» ), i32 1 ), y := pub i32 2 ), \
+             nested := {made} ( x := pub ( s := mut i32 0, for i in 0..3 ( for j in 0..i ( s = s + i * j ) ), s ), y := pub i32 2 ), \
+             branch := {made} ( x := pub ( if n == 1 ( k := mut i32 4 ), i32 1 ), y := pub i32 2 ), \
+             repeat := {made} ( x := pub ( k := mut i32 0, while k < 3 ( k = k + 1 ), k ), y := pub i32 2 )"
+        );
+        assert_runs_in_every_scope(
+            &defs,
+            &[
+                ("v := mut rec, v.x.a = 5, w := rec, print «{v.x.a} {w.x.a} {w.y}»", "5 1 2"),
+                ("v := call, w := call, print «{v.x.a} {w.y}»", "g|g|3 2"),
+                ("v := loop, w := loop, print «{v.x} {w.y}»", "0|1|0|1|1 2"),
+                ("v := nested, print «{v.x} {v.y}»", "2 2"),
+                ("v := branch, print «{v.x} {v.y}»", "1 2"),
+                ("v := repeat, print «{v.x} {v.y}»", "3 2"),
+            ],
+        );
+    }
+    assert_runs_in_every_scope(
+        "t := type ( x := pub ( b := vec i32 [4, 5], s := mut i32 0, for i in 0..2 ( s = s + b[i] ), s ) )",
+        &[("v := t, print «{v.x}»", "9")],
+    );
+    let bag = "bag := type ( n := pub i32, free := static pub fn () -> void ( print «end {n}» ) )";
+    assert_prints(&[(
+        &format!("{bag}, t := type ( x := pub ( k := bag (2), m := k.n, k.free(), m ) ), v := t, w := t, print «{{v.x}}»"),
+        "end 2\nend 2\n2",
+    )]);
 }
 
 /// ›A declared hashmap is the empty map: `m := hashmap K -> V`‹ [[R17]]: the line makes the map empty

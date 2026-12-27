@@ -760,7 +760,7 @@ impl<'a> Parser<'a> {
         } else if self.is_box(id) {
             self.read_type_box(tape, id, cell.start)?;
         } else if matches!(kind, Read::Container(t) if !t.is_null()) {
-            self.drain()?;
+            self.drain_lines_before()?;
         }
         // SAFETY: as above.
         if !dyad_box && self.is_live_call_slot(unsafe { self.types.denoted(id) }) {

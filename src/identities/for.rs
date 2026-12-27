@@ -60,6 +60,14 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
 
 pub(crate) const BODY: usize = 4;
 
+/// The name the loop `node` counts in; null for a loop that names none.
+///
+/// # Safety
+/// `node` must be a `for` node from the store.
+pub(super) unsafe fn counter_of(node: DyadPtr) -> DyadPtr {
+    parts(node).0
+}
+
 /// The step is null when unwritten, meaning 1.
 ///
 /// # Safety

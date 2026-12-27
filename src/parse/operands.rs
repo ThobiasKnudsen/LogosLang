@@ -575,7 +575,9 @@ impl<'a> Parser<'a> {
     /// ([`Cell::held_name`]).
     pub(crate) fn as_operand_named(&mut self, cell: Cell) -> Result<(DyadPtr, bool), ParseError> {
         let operand = self.as_use(cell)?;
-        Ok(match self.held_read(cell)? {
+        // A field's value reads the place each time it runs.
+        let held = if self.cx.each_value.is_some() { None } else { self.held_read(cell)? };
+        Ok(match held {
             Some(held) => (held, true),
             None => (operand, false),
         })
@@ -597,6 +599,7 @@ impl<'a> Parser<'a> {
         }
         let Some(held) = self.held_value(place)? else { return Ok(None) };
         self.cx.each_pass_read |= self.cx.each_pass;
+        self.note_read_now();
         // A binding read gives its name's value, so the binding the place holds stands as the node
         // it is: stand-in for #882.
         // SAFETY: `held` is a live node from the store.
@@ -702,6 +705,7 @@ impl<'a> Parser<'a> {
             return Ok(value);
         }
         self.cx.each_pass_read |= self.cx.each_pass;
+        self.note_read_now();
         let held = self.held_value(value)?.unwrap_or(value);
         Ok(self.held_type_or(held))
     }
@@ -1138,9 +1142,16 @@ impl<'a> Parser<'a> {
                 return Ok(node);
             }
             if self.in_pass_order() && self.is_dyad_place(operand) {
+                if self.cx.each_value.is_some() {
+                    self.run_lines_first(tape, at)?;
+                    if let Some(node) = self.read_each_value(operand)? {
+                        return Ok(node);
+                    }
+                }
                 self.run_first(tape, at)?;
                 let Some(node) = self.held_value(operand)? else { return Ok(operand) };
                 self.cx.each_pass_read |= self.cx.each_pass;
+                self.note_read_now();
                 return Ok(node);
             }
             let runs = matches!(read::read_kind(types, operand), read::Read::Executable(_));
@@ -1166,11 +1177,29 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: as above.
         let node = unsafe { self.run_here(tape, at, operand)? };
+        self.note_read_now();
         if let Some(handle) = tape.handle_at(k) {
             tape.stand_as_ran(self.types, handle, node);
             self.ran_through(tape, handle);
         }
         Ok(node)
+    }
+
+    /// `place`, a `dyad` place a field's value reads, read each time that value runs at the type
+    /// of the node it holds now, which types what reads it (›A `dyad ?` place is transparent: a
+    /// placeholder for a new node of any type‹ [[R293]]); `None` where it holds nothing yet, a type
+    /// or a node with no type to read it at.
+    ///
+    /// # Safety
+    /// `place` must be a `dyad` place from the store ([`Self::is_dyad_place`]).
+    pub(super) unsafe fn read_each_value(
+        &mut self,
+        place: DyadPtr,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::{dyad_place, read};
+        let Some(held) = self.held_value(place)? else { return Ok(None) };
+        let ty = read::output_type(self.types, held);
+        Ok(dyad_place::read_through(self.rt.store, self.types, place, ty, false))
     }
 
     /// The node just built at the center of `tape`, where it gives a type and the pass runs its
@@ -1281,6 +1310,48 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// [`Self::run_first`] for a point that reads nothing its line can change, a constructor
+    /// written in Logos whose names stay or an import: no part of a field's line runs before it,
+    /// since that line's value runs for each new value.
+    pub(super) fn run_lines_first(
+        &mut self,
+        tape: &mut ParsingTape,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        if self.cx.each_value.is_some() {
+            return self.drain_lines_before();
+        }
+        self.run_first(tape, at)
+    }
+
+    /// What runs before the call of `f` over `args`, written at `at`, which gives a type.
+    ///
+    /// # Safety
+    /// `f` must be a `fn` node from the store, and each of `args` a reduced dyad.
+    pub(super) unsafe fn run_type_call_first(
+        &mut self,
+        tape: &mut ParsingTape,
+        at: usize,
+        f: DyadPtr,
+        args: &[DyadPtr],
+    ) -> Result<(), ParseError> {
+        if self.type_call_runs_alone(f, args) {
+            return self.drain_lines_before();
+        }
+        self.run_first(tape, at)
+    }
+
+    /// Whether a call of `f` over `args` in a field's line, whose value runs for each new value,
+    /// gives the type it gives whatever of that line has run.
+    ///
+    /// # Safety
+    /// As [`Self::run_type_call_first`].
+    pub(super) unsafe fn type_call_runs_alone(&mut self, f: DyadPtr, args: &[DyadPtr]) -> bool {
+        self.cx.each_value.is_some()
+            && self.reads_known(args)
+            && super::mint_key::same_whenever_run(self.rt.store, self.types, f)
+    }
+
     /// `node`, written at `at` on the line being parsed, runs there, after what stands before it
     /// ([`Self::run_first`]), giving what stands for it ([`Self::run_early`]).
     ///
@@ -1365,6 +1436,9 @@ impl<'a> Parser<'a> {
         }
         self.drain()?;
         let depth = self.cx.open.len() - 1;
+        if !standing.is_empty() {
+            self.note_read_now();
+        }
         for (handle, from, _, what) in standing {
             let cell = *tape.cell_of(handle);
             let node = self.as_use(cell)?;

@@ -1287,7 +1287,8 @@ impl<'a> Parser<'a> {
             // A call for a type runs where it is built, so what stands before it runs first.
             // SAFETY: `id` is the resolved callee.
             if self.in_pass_order() && unsafe { self.returns_type(id) } {
-                self.run_first(tape, cell.start)?;
+                // SAFETY: a callee that gives a type is a `fn` node, and `args` are reduced dyads.
+                unsafe { self.run_type_call_first(tape, cell.start, id, &args) }?;
             }
             // SAFETY: `id` is the resolved callee and `args` reduced dyads.
             let node = unsafe { build(self, id, &args) }?;
@@ -1625,7 +1626,7 @@ impl<'a> Parser<'a> {
         // The window is cut off from its line, so what stands before it runs first here, where
         // a parse written in Logos over the window would need it to: stand-in for #670.
         let mut ran_before = None;
-        if self.is_logos_ctor(self.gated_type_parts(id).0) {
+        if self.cx.each_value.is_none() && self.is_logos_ctor(self.gated_type_parts(id).0) {
             let from = tape.at(*window.start()).map_or(self.cx.pos, |c| c.start);
             if let super::operands::Before::Ran = self.ran_first(tape, from)? {
                 ran_before = Some(from);
@@ -1685,7 +1686,12 @@ impl<'a> Parser<'a> {
         // A constructor runs now, by nature, so what stands before it runs first, but its left
         // operand, which it reads as written (›How a Logos constructor builds its node‹ [[R362]]).
         let from = tape.at(-1).or(tape.at(0)).map_or(self.cx.pos, |c| c.start);
-        self.run_first(tape, from)?;
+        // SAFETY: `f` is a `fn` node, the caller's contract.
+        if unsafe { super::mint_key::reads_what_stays(self.types, f) } {
+            self.run_lines_first(tape, from)?;
+        } else {
+            self.run_first(tape, from)?;
+        }
         let word = tape.at(0).and_then(|c| self.word_at(c));
         // Its run is a call here: a use of every outer name its body reads.
         if let Err(e) = self.check_reads_now(f) {

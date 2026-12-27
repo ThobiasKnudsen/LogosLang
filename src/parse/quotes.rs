@@ -213,7 +213,7 @@ impl<'a> Parser<'a> {
         let consumed = self.consume_token(file);
         debug_assert!(consumed, "`file` is the next word");
         let reached = self.reach_file()?;
-        self.run_first(tape, at)?;
+        self.run_lines_first(tape, at)?;
         let section = self.load_logos(&reached)?;
         Ok((reached, section))
     }
@@ -710,7 +710,7 @@ impl<'a> Parser<'a> {
             self.end_after_fault(&mut closed);
             return Err(e);
         }
-        self.hand_on_notes(&mut closed);
+        self.hand_on_notes(&mut closed, false);
         let mut parts = closed.quote.take().expect("a quote's scope holds its parts");
         if parts.is_empty() {
             parts.push(crate::identities::string::build_text(
