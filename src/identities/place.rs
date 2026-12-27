@@ -120,17 +120,18 @@ pub(crate) enum At {
     /// type's body as written, for the `type` over the cell to read.
     TypeWord,
     /// An argument of a call in it, with who ends what the parameter takes.
-    Argument(Holder, Runs),
+    Argument(Holder, Within),
     /// An operand of any other node over it.
-    Inside(Runs),
+    Inside(Within),
 }
 
-/// Whether a node runs each time the whole right side does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Runs {
-    Always,
-    /// It stands in an arm, which runs only where it is taken.
-    Perhaps,
+/// What of the right side a node stands in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Within {
+    /// An arm, which runs only where it is taken.
+    pub(crate) arm: bool,
+    /// A block, whose end frees what its lines make each time it runs.
+    pub(crate) block: bool,
 }
 
 impl At {
@@ -138,10 +139,20 @@ impl At {
         matches!(self, At::Cell | At::Field)
     }
 
-    fn runs(self) -> Runs {
+    pub(crate) fn within(self) -> Within {
         match self {
-            At::Cell | At::Field | At::TypeWord => Runs::Always,
-            At::Argument(_, runs) | At::Inside(runs) => runs,
+            At::Cell | At::Field | At::TypeWord => Within::default(),
+            At::Argument(_, within) | At::Inside(within) => within,
+        }
+    }
+
+    /// Where the line of a block that stands here stands: the whole stays the whole.
+    pub(crate) fn in_block(self) -> At {
+        let within = Within { block: true, ..self.within() };
+        match self {
+            At::Cell | At::Field | At::TypeWord => self,
+            At::Argument(holder, _) => At::Argument(holder, within),
+            At::Inside(_) => At::Inside(within),
         }
     }
 }
@@ -203,7 +214,13 @@ pub(crate) unsafe fn make_placed(
     node: DyadPtr,
     at: At,
 ) -> Result<Made, RunError> {
-    match place(rt, node, at)? {
+    let placed = place(rt, node, at)?;
+    make(rt, node, placed)
+}
+
+/// What `placed`, decided of `node`, makes.
+pub(crate) fn make(rt: &mut Runtime, node: DyadPtr, placed: Placed) -> Result<Made, RunError> {
+    match placed {
         Placed::Kept => Ok(Made::Node(node)),
         Placed::New(make) => make(rt),
         Placed::Frame => Ok(Made::Frame(node)),
@@ -310,12 +327,12 @@ unsafe fn with_arms(rt: &mut Runtime, node: DyadPtr, at: At, arms: u8) -> Result
     let mut made = Vec::new();
     for (i, &word) in words.iter().enumerate() {
         let is_arm = i < 8 && arms & 1 << i != 0;
-        let runs = if is_arm { Runs::Perhaps } else { at.runs() };
+        let within = Within { arm: is_arm || at.within().arm, ..at.within() };
         let stands = match callee {
-            Some(callee) => At::Argument(super::param_holder(types, callee, i), runs),
+            Some(callee) => At::Argument(super::param_holder(types, callee, i), within),
             None if layout == Layout::Mark => at,
             None if at == At::Cell && type_value::is_row(types, node) => At::TypeWord,
-            None => At::Inside(runs),
+            None => At::Inside(within),
         };
         match place(rt, word, stands)? {
             Placed::Kept => {}
@@ -547,7 +564,7 @@ pub(crate) unsafe fn run_whole(
     node: DyadPtr,
     at: At,
 ) -> Result<Placed, RunError> {
-    if at.runs() == Runs::Perhaps {
+    if at.within().arm {
         return Ok(Placed::Frame);
     }
     let Placed::New(make) = run_now(rt, node, at)? else { return Ok(Placed::Frame) };
