@@ -342,6 +342,25 @@ unsafe fn with_arms(rt: &mut Runtime, node: DyadPtr, at: At, arms: u8) -> Result
     })))
 }
 
+/// The placing of a `move`: of a place of the running call that owns its value it runs as the write
+/// does, since that call ends what the place still holds (›A filled `free` is the value's teardown;
+/// one name owns each value‹ [[R65]]).
+///
+/// # Safety
+/// As [`place`], `node` a `move` node.
+pub(super) unsafe fn place_move(
+    rt: &mut Runtime,
+    node: DyadPtr,
+    at: At,
+) -> Result<Placed, RunError> {
+    use super::drop_model::{moved_place, teardown_of, Teardown};
+    let owner = teardown_of(rt.types(), node) != Teardown::Nothing;
+    match moved_place(rt.types(), node) {
+        Some(moved) if owner && reads_running(rt, moved) => run_whole(rt, node, at),
+        _ => by_operands(rt, node, at),
+    }
+}
+
 /// Whether running `node` reads a place of the running call, which is gone when a placed node
 /// runs. What a block's own lines read is asked where the block runs, as [`whole`] keeps it.
 ///
@@ -572,8 +591,7 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
                 store.alloc_blob(ty, std::slice::from_raw_parts(bits as usize as *const u8, width))
             }
             Read::Container(t) if t == types.type_ => bits as usize as DyadPtr,
-            _ if at.is_whole() => bits as usize as DyadPtr,
-            _ => super::tape::node_operand(rt, bits as usize as DyadPtr)?,
+            _ => super::dyad_place::placed_node(rt, node, bits as usize as DyadPtr, at)?,
         };
         if is_copied {
             return super::copy::build(rt.store(), types, marked, held);
@@ -583,9 +601,9 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
 }
 
 /// Whether the value `node` gives, held by its address, is still there when the placed node runs:
-/// nothing ends it, a `dyad` is a node of the store, or the whole right side made it for the cell
-/// or field that takes the node. A field also takes one moved out of a name (›A filled `free` is
-/// the value's teardown; one name owns each value‹ [[R65]]).
+/// nothing ends it, a `dyad`'s node is the store's to keep ([`super::dyad_place::keep`]), or the
+/// whole right side made it for the cell or field that takes the node. A field also takes one moved
+/// out of a name (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]).
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.

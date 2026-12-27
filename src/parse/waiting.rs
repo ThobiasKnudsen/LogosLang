@@ -1429,7 +1429,7 @@ impl<'a> Parser<'a> {
 
     /// Parse `node`, which waits for the run, inside the run that reached it: a held line over
     /// the scopes open where it was written, from its cut, its `dyad` names standing for the nodes
-    /// they hold now. What it gives lands in its `into`.
+    /// they hold now. What it gives lands in its `into`; `placed`: a write keeps it.
     ///
     /// # Safety
     /// `node` must be a node `identities::waiting` built; the call it was written in must be the
@@ -1437,6 +1437,7 @@ impl<'a> Parser<'a> {
     pub(super) unsafe fn parse_waiting(
         &mut self,
         node: DyadPtr,
+        placed: bool,
     ) -> Result<DyadPtr, crate::run::RunError> {
         let types = self.types;
         let (text, line, scope, open_fns, into) = crate::identities::waiting::line_parts(node);
@@ -1474,6 +1475,7 @@ impl<'a> Parser<'a> {
             ..Context::nested(&self.cx, text, nested)
         };
         cx.held_open = into.is_null().then_some(cx.open.len());
+        cx.placed_side = placed.then_some(cx.open.len());
         let (lays_out, right_side) = (line.lays_out, line.right_side);
         let began = crate::regex_trie::cut_changes();
         let g = self.enter(cx);
