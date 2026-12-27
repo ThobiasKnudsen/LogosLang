@@ -2209,7 +2209,6 @@ impl<'a> Parser<'a> {
         self.cx.open.push(OpenScope::default());
         order.sort_by_key(|f| (!slots.contains(f), *f == parse));
         let built = order.into_iter().try_for_each(|f| self.build_waiting(f));
-        let built = built.and_then(|()| self.drain_body());
         let mut body = self.cx.open.pop().expect("pushed above");
         let around = self.cx.open.last_mut().expect("a type body is read inside an open scope");
         around.stood.append(&mut body.take_stood());
@@ -3479,7 +3478,7 @@ impl<'a> Parser<'a> {
             self.cx.pos = at;
             return Err(e);
         }
-        self.note_call_effect(spec);
+        self.note_call_effect(spec, Hands::Unknown);
         if let Some(folded) = self.fold_comptime_node(ty, node, spec, word)? {
             return Ok(Some(folded));
         }

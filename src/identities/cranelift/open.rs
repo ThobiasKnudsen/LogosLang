@@ -30,7 +30,7 @@ use super::super::numtype::{is_void_type, NumType};
 use super::super::read::{carry_of, Carry};
 use super::super::{array, by_copy, callable, fn_mod, hole, meta};
 use super::way_out;
-use crate::compile::{emit_copy, host_builder, narrow_from_i64, widen_to_i64, Lowerer};
+use crate::compile::{emit_copy, emit_zero, host_builder, narrow_from_i64, widen_to_i64, Lowerer};
 use crate::dyad::DyadPtr;
 use crate::parse::{
     EFFECT_RUNS, EFFECT_UNSEEN, FN_BCODE, FN_EFFECT, FN_INPUT, FN_OUTPUT, FN_SLOTS,
@@ -563,13 +563,16 @@ impl Passing {
     }
 
     /// A call of `body`, a function of [`Passing::signature`], with the arguments that lie in the
-    /// block at `argv`: what [`way_out::enter`] calls.
+    /// block at `argv`: what [`way_out::enter`] calls. A record's place is zero before the body
+    /// writes it, so what the body leaves unwritten is no leftover of the memory.
     fn unpack(&self, b: &mut FunctionBuilder, body: FuncRef, params: &[Value]) {
         let &[context, argv] = params else { unreachable!("`unpacked` has two parameters") };
         let flags = MemFlagsData::new();
         let mut args = Vec::with_capacity(self.params.len() + 2);
-        if self.gives_bytes() {
-            args.push(b.ins().load(types::I64, flags, argv, 0));
+        if let Some(Carry::Bytes(width)) = self.output {
+            let place = b.ins().load(types::I64, flags, argv, 0);
+            emit_zero(b, flags, place, 0, width);
+            args.push(place);
         }
         for &(word, carry) in &self.params {
             args.push(match carry {
@@ -595,7 +598,13 @@ impl Passing {
 
     /// The other way round: a body of [`Passing::signature`] that has the interpreter apply `f`,
     /// which jumps where `f` is compiled.
-    fn pack(&self, b: &mut FunctionBuilder, f: DyadPtr, params: &[Value]) {
+    fn pack(
+        &self,
+        b: &mut FunctionBuilder,
+        config: TargetFrontendConfig,
+        f: DyadPtr,
+        params: &[Value],
+    ) {
         let flags = MemFlagsData::new();
         let size = (self.words.max(1) * WORD) as u32;
         let align = WORD.trailing_zeros() as u8;
@@ -616,7 +625,7 @@ impl Passing {
                 }
                 Carry::Bytes(width) => {
                     let to = b.ins().iadd_imm(argv, at as i64);
-                    emit_copy(b, flags, to, param, width);
+                    emit_copy(b, config, flags, to, param, width);
                 }
             }
         }
@@ -714,7 +723,7 @@ pub(super) unsafe fn called_as(rt: &mut Runtime, f: DyadPtr) -> Result<FuncId, R
     }
     let passing = Passing::of(types, f)?;
     let id = state.declare(&passing.signature(state.module.isa().default_call_conv()))?;
-    state.write(id, |b, _, params| passing.pack(b, f, params))?;
+    state.write(id, |b, module, params| passing.pack(b, module.target_config(), f, params))?;
     state.functions.insert(f, id);
     Ok(id)
 }

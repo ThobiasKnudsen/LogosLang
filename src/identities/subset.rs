@@ -88,7 +88,7 @@ pub(crate) unsafe fn includes(types: &Core, a: DyadPtr, b: DyadPtr) -> Option<bo
         return Some(true);
     }
     if is_pointer_type(a) && is_pointer_type(b) {
-        return Some(super::pointer::lands_in(a, b));
+        return Some(super::pointer::lands_in(types, a, b));
     }
     let is_signature = |t: DyadPtr| super::fn_mod::signature_under(types, t).is_some();
     if is_signature(a) && is_signature(b) {

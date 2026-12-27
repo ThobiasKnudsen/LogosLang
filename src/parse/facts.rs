@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What a call takes from the function it calls: its facts (the outer names it reads, the `?` a
-//! call of it may reach, its effect, how it uses the value it works on). Each is handed on as it is
-//! read, so a function whose body has ended holds what every function it reaches does, as far as
-//! those have been read, also where functions call each other. Its facts stand, and grow no more,
-//! once the body of the first opened of those has ended.
+//! call of it may reach, its effect, how it uses the value it works on, the memory it may end).
+//! Each is handed on as it is read, so a function whose body has ended holds what every function
+//! it reaches does, as far as those have been read, also where functions call each other. Its facts
+//! stand, and grow no more, once the body of the first opened of those has ended.
 
+use super::in_use::{Hands, InUse, Moves};
 use super::*;
 use crate::dyad;
+use std::rc::Rc;
 
 /// The callee's names are read where the caller's text stands: [`FN_OUTER`].
 pub(super) const NAMES: u8 = 1;
@@ -20,6 +22,9 @@ pub(super) const READS: u8 = NAMES | UNWRITTEN;
 pub(super) const EFFECT: u8 = 4;
 /// The callee works on the caller's own value: [`FN_RECEIVER`].
 const RECEIVER: u8 = 8;
+/// The caller may end the memory the callee may, as each [`Hands`] of its calls shows it:
+/// [`FN_MOVES`].
+pub(super) const MOVES: u8 = 16;
 
 #[cfg(test)]
 thread_local! {
@@ -44,6 +49,8 @@ pub(super) enum Fact {
     Effect(u64),
     /// Bits of its [`FN_RECEIVER`].
     Receiver(u64),
+    /// It may end this memory.
+    Moves(Moves),
 }
 
 /// A use of a function that is refused where the function comes to use its value as the bits
@@ -61,6 +68,10 @@ struct Taker {
     takes: u8,
     /// How many of the outer names it was given.
     names: usize,
+    /// How many of the [`Moves`] it was given, each through every one of `hands`.
+    moves: usize,
+    /// What its calls give the function's parameters.
+    hands: Vec<Hands>,
 }
 
 /// What is known of a function whose facts do not stand yet.
@@ -78,6 +89,12 @@ pub(super) struct Facts<'a> {
     unknown: DyadPtr,
     effect: u64,
     receiver: u64,
+    /// The memory it may end, each once.
+    moves: Vec<Moves>,
+    moves_seen: HashSet<Moves>,
+    /// Each function it was given the [`Moves`] of through hands that no one call has: another
+    /// call of it through those gives nothing new.
+    moves_given: HashSet<(DyadPtr, Hands)>,
     /// The functions that take facts of it, each once.
     callers: Vec<Taker>,
     /// Where each stands in `callers`.
@@ -89,6 +106,8 @@ pub(super) struct Facts<'a> {
     /// The functions whose bodies ended while they awaited it.
     waiting: Vec<DyadPtr>,
     refusals: Vec<Refusal<'a>>,
+    /// The calls that are refused where it comes to end the memory their value lies in.
+    in_use: Vec<Rc<InUse<'a>>>,
 }
 
 /// The functions whose facts do not stand yet.
@@ -114,7 +133,7 @@ impl<'a> Parser<'a> {
 
     /// The innermost open function, which does what the code being read does. One reopened for a
     /// line held in it hears nothing the line reads.
-    fn hearing(&self) -> Option<DyadPtr> {
+    pub(super) fn hearing(&self) -> Option<DyadPtr> {
         self.cx.frames.last().filter(|open| open.below > 0).map(|open| open.frame)
     }
 
@@ -151,6 +170,50 @@ impl<'a> Parser<'a> {
             self.hand_on(learned);
         }
         true
+    }
+
+    /// The code being read may end the memory `callee` may, called with `hands`.
+    ///
+    /// # Safety
+    /// `callee` must be null or a resolved dyad from the store, and a call in `hands` a call of it.
+    pub(super) unsafe fn note_call_moves(&mut self, callee: DyadPtr, hands: Hands) {
+        let awaited = self.await_facts(callee, MOVES);
+        // SAFETY: as this function's.
+        unsafe { self.note_moves_through(callee, hands, awaited) };
+    }
+
+    /// [`Self::note_call_moves`], where `awaited` says whether [`MOVES`] of `callee` are awaited.
+    ///
+    /// # Safety
+    /// As `note_call_moves`.
+    pub(super) unsafe fn note_moves_through(
+        &mut self,
+        callee: DyadPtr,
+        hands: Hands,
+        awaited: bool,
+    ) {
+        let Some(caller) = self.hearing() else { return };
+        let hands = match hands {
+            // SAFETY: as this function's.
+            Hands::Call(call) if unsafe { *(dyad::value(call) as *const DyadPtr) }.is_null() => {
+                Hands::Nothing
+            }
+            hands => hands,
+        };
+        let Some(own) = self.unfinished.facts.get_mut(&caller) else { return };
+        if !matches!(hands, Hands::Call(_)) && !own.moves_given.insert((callee, hands)) {
+            return;
+        }
+        if awaited {
+            self.unfinished.hand(caller, callee, hands);
+        }
+        // SAFETY: as this function's.
+        let known = unsafe { self.moves_of(callee) };
+        for moves in known {
+            // SAFETY: as this function's.
+            let seen = unsafe { self.moves_through(callee, &[hands], moves) };
+            self.note_facts(seen.into_iter().map(Fact::Moves));
+        }
     }
 
     /// The `static`, `run` or `free` body being read uses a field of its value, bare, as
@@ -219,9 +282,16 @@ impl<'a> Parser<'a> {
             crate::identities::array::build(self.rt.store, self.types.array_, &read.outer)
         };
         let effect = self.effect_leaf(read.effect);
+        let moves = if read.moves.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            let words: Vec<DyadPtr> = read.moves.iter().flat_map(|m| [m.root, m.ty]).collect();
+            crate::identities::array::build(self.rt.store, self.types.array_, &words)
+        };
         // SAFETY: as this function's.
         unsafe {
             let slots = dyad::value(f) as *mut DyadPtr;
+            *slots.add(FN_MOVES) = moves;
             *slots.add(FN_OUTER) = outer;
             *slots.add(FN_EFFECT) = effect;
             *slots.add(FN_UNKNOWN) = read.unknown;
@@ -262,14 +332,17 @@ impl<'a> Parser<'a> {
     fn give(
         &mut self,
         f: DyadPtr,
-        to: impl std::slice::SliceIndex<[Taker], Output = [Taker]>,
+        to: impl std::slice::SliceIndex<[Taker], Output = [Taker]> + Clone,
         learned: &mut Vec<DyadPtr>,
     ) {
         let Some(own) = self.unfinished.facts.get_mut(&f) else { return };
         let (outer, mut callers) =
             (std::mem::take(&mut own.outer), std::mem::take(&mut own.callers));
         let (unknown, effect, receiver) = (own.unknown, own.effect_seen(), own.receiver);
-        for Taker { caller, takes, names } in &mut callers[to] {
+        let takers = callers[to.clone()].iter().filter(|taker| taker.takes & MOVES != 0);
+        let from = takers.map(|taker| taker.moves).min().unwrap_or(own.moves.len());
+        let new_moves = own.moves[from..].to_vec();
+        for Taker { caller, takes, names, moves, hands } in &mut callers[to] {
             count_step();
             let takes = |facts: u8| *takes & facts != 0;
             let known =
@@ -279,7 +352,17 @@ impl<'a> Parser<'a> {
                 .chain((takes(UNWRITTEN) && !unknown.is_null()).then_some(Fact::Unwritten(unknown)))
                 .chain(takes(EFFECT).then_some(Fact::Effect(effect)))
                 .chain(takes(RECEIVER).then_some(Fact::Receiver(receiver)));
-            if self.take_in(*caller, given) {
+            let mut any = self.take_in(*caller, given);
+            if takes(MOVES) {
+                let known = std::mem::replace(moves, from + new_moves.len());
+                for &new in &new_moves[known - from..] {
+                    count_step();
+                    // SAFETY: `f` is a function node, and `hands` holds calls of it.
+                    let seen = unsafe { self.moves_through(f, hands, new) };
+                    any |= self.take_in(*caller, seen.into_iter().map(Fact::Moves));
+                }
+            }
+            if any {
                 learned.push(*caller);
             }
         }
@@ -287,10 +370,29 @@ impl<'a> Parser<'a> {
         (own.outer, own.callers) = (outer, callers);
     }
 
-    /// `f` does `facts`: whether any of them is new. The one way a fact is added.
+    /// `f` does `facts`: whether any of them is new.
     fn take_in(&mut self, f: DyadPtr, facts: impl IntoIterator<Item = Fact>) -> bool {
+        // SAFETY: the root of a [`Moves`] is null or a binding dyad from the store. What lies in
+        // the frame of `f` ends with its call, and no caller holds it.
+        let ends_with_call = |p: &Self, fact: &Fact| matches!(fact, Fact::Moves(m) if unsafe { p.ends_with_call(f, m.root) });
+        let facts: Vec<Fact> =
+            facts.into_iter().filter(|fact| !ends_with_call(self, fact)).collect();
+        let known = self.unfinished.moves(f).map_or(0, <[Moves]>::len);
+        let learned = self.add_facts(f, facts);
+        let Some(own) = self.unfinished.facts.get(&f) else { return learned };
+        if own.moves.len() > known && !own.in_use.is_empty() && self.unfinished.refused.is_none() {
+            let (uses, moves) = (own.in_use.clone(), own.moves[known..].to_vec());
+            let refused = self.refused_in_use(f, &uses, &moves);
+            self.unfinished.refused = refused.map(|(spot, error)| Refusal { uses: 0, spot, error });
+        }
+        learned
+    }
+
+    /// Adds `facts` to those of `f`: whether any of them is new. The one way a fact is added.
+    fn add_facts(&mut self, f: DyadPtr, facts: Vec<Fact>) -> bool {
         let Some(own) = self.unfinished.facts.get_mut(&f) else { return false };
         let (names, effect, receiver) = (own.outer.len(), own.effect, own.receiver);
+        let moves = own.moves.len();
         let mut learned = false;
         for fact in facts {
             learned |= own.add(fact);
@@ -318,6 +420,14 @@ impl<'a> Parser<'a> {
                 }
             }
             *slots.add(FN_UNKNOWN) = own.unknown;
+            let words = own.moves[moves..].iter().flat_map(|m| [m.root, m.ty]);
+            let kept = slots.add(FN_MOVES);
+            if (*kept).is_null() && own.moves.len() > moves {
+                let words: Vec<DyadPtr> = words.collect();
+                *kept = crate::identities::array::build(store, self.types.array_, &words);
+            } else {
+                words.for_each(|word| crate::identities::array::push(store, *kept, word));
+            }
             if new_effect != 0 {
                 *slots.add(FN_EFFECT) = self.effect_leaf(effect);
             }
@@ -354,6 +464,13 @@ impl Facts<'_> {
             }
             Fact::Effect(bits) => new_bits(&mut self.effect, bits),
             Fact::Receiver(bits) => new_bits(&mut self.receiver, bits),
+            Fact::Moves(moves) => {
+                let new = self.moves_seen.insert(moves);
+                if new {
+                    self.moves.push(moves);
+                }
+                new
+            }
         }
     }
 
@@ -373,11 +490,15 @@ impl<'a> Unfinished<'a> {
             unknown: std::ptr::null_mut(),
             effect: 0,
             receiver: 0,
+            moves: Vec::new(),
+            moves_seen: HashSet::new(),
+            moves_given: HashSet::new(),
             callers: Vec::new(),
             listed: HashMap::new(),
             awaits: None,
             waiting: Vec::new(),
             refusals: Vec::new(),
+            in_use: Vec::new(),
         };
         self.opened += 1;
         self.facts.insert(f, read);
@@ -392,6 +513,26 @@ impl<'a> Unfinished<'a> {
     /// How `f`, whose facts do not stand yet, uses the value it works on, as far as known.
     pub(super) fn receiver(&self, f: DyadPtr) -> u64 {
         self.facts.get(&f).map_or(0, |own| own.receiver)
+    }
+
+    /// The memory `f`, whose facts do not stand yet, may end, as far as known; `None` for any other.
+    pub(super) fn moves(&self, f: DyadPtr) -> Option<&[Moves]> {
+        self.facts.get(&f).map(|own| &own.moves[..])
+    }
+
+    /// `caller`, which takes [`MOVES`] of `callee`, takes them as `hands` shows them too.
+    fn hand(&mut self, caller: DyadPtr, callee: DyadPtr, hands: Hands) {
+        let own = self.facts.get_mut(&callee).expect("awaited");
+        let taker = &mut own.callers[own.listed[&caller]];
+        taker.hands.push(hands);
+    }
+
+    /// The call `in_use` is refused where `f`, whose facts do not stand yet, comes to end the
+    /// memory its value lies in.
+    pub(super) fn refuse_moves(&mut self, f: DyadPtr, in_use: Rc<InUse<'a>>) {
+        if let Some(own) = self.facts.get_mut(&f) {
+            own.in_use.push(in_use);
+        }
     }
 
     /// The function `f` stands no sooner than, where the body of `f` has ended and awaits one.
@@ -419,7 +560,7 @@ impl<'a> Unfinished<'a> {
     /// `caller`, whose body is being read, takes `facts` from `callee` from now on, where those may
     /// yet grow: where it stands in the callee's `callers`, and whether it took fewer before.
     fn take(&mut self, caller: DyadPtr, callee: DyadPtr, facts: u8) -> Option<(usize, bool)> {
-        let awaited = self.awaited(callee).filter(|_| caller != callee)?;
+        let awaited = self.awaited(callee)?;
         let opened = self.facts[&awaited].opened;
         let own = &self.facts[&caller];
         let outermost = own.awaits.map_or(own.opened, |outer| self.facts[&outer].opened);
@@ -428,7 +569,7 @@ impl<'a> Unfinished<'a> {
         }
         let Facts { callers, listed, .. } = self.facts.get_mut(&callee).expect("awaited above");
         let at = *listed.entry(caller).or_insert_with(|| {
-            callers.push(Taker { caller, takes: 0, names: 0 });
+            callers.push(Taker { caller, takes: 0, names: 0, moves: 0, hands: Vec::new() });
             callers.len() - 1
         });
         let takes = &mut callers[at].takes;

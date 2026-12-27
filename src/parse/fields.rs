@@ -480,6 +480,9 @@ impl<'a> Parser<'a> {
             });
         }
         with.extend(args);
+        if self.takes_this(f) {
+            self.refuse_ended_under(f, name, left.start, &with)?;
+        }
         if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }
@@ -1909,8 +1912,12 @@ impl<'a> Parser<'a> {
         if writes {
             // SAFETY: `node` is the place just built.
             unsafe {
-                crate::identities::union::select_along(self.types, node);
-                crate::identities::slots::writes_along(self.types, node);
+                let mut selected = Vec::new();
+                crate::identities::union::select_along(self.types, node, &mut selected);
+                selected.extend(crate::identities::slots::writes_along(self.types, node));
+                for union in selected {
+                    self.note_memory_ended(union);
+                }
             }
         }
         let node = if writes || dotted {
@@ -2314,6 +2321,9 @@ impl<'a> Parser<'a> {
             return Err(ParseError::UnsupportedOperands);
         }
         let types = self.types;
+        if pointee == types.dyad_ {
+            return Ok(crate::identities::dyad_place::build_pointed(self.rt.store, types, lhs));
+        }
         Ok(crate::identities::pointer::build_deref(self.rt.store, types, lhs, pointee, 0))
     }
 
@@ -2432,7 +2442,8 @@ impl<'a> Parser<'a> {
     /// holds it, or of the pointer it is read through, keeping `mut` only where `=` into the place
     /// is granted (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut`
     /// before a pointer gates the pointer itself‹ [[R382]], ›An access along a path needs every
-    /// gate on the path to grant it‹ [[R122]]).
+    /// gate on the path to grant it‹ [[R122]]). A write through a pointer ends the node a `dyad`
+    /// place held, so one into a place whose node is not its own is not granted: stand-in for #256.
     ///
     /// # Safety
     /// `operand` must be `cell`'s reduced dyad and `place` the frame's place or deref node it
@@ -2443,7 +2454,7 @@ impl<'a> Parser<'a> {
         operand: DyadPtr,
         place: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::{gate, pointer};
+        use crate::identities::{dyad_place, gate, pointer, read};
         let types = self.types;
         let name = if dyad::ty(operand) == types.binding_ {
             operand
@@ -2451,7 +2462,9 @@ impl<'a> Parser<'a> {
             self.path_of(cell).last().copied().unwrap_or(std::ptr::null_mut())
         };
         let leaf = pointer::gated_place_type(types, name, place);
-        if !gate::has(leaf, types.mut_) || self.check_write(cell).is_ok() {
+        let ends_its_node = read::output_type(types, place) != types.dyad_
+            || dyad_place::holds_its_node(types, place);
+        if !gate::has(leaf, types.mut_) || ends_its_node && self.check_write(cell).is_ok() {
             return Ok(leaf);
         }
         let (under, gates) = gate::parts(leaf);
@@ -2514,7 +2527,10 @@ impl<'a> Parser<'a> {
         // own: `@ mut @ i32` is a pointer to a writable `@i32` (›A pointer points at a gated type:
         // `&a` of a `mut i32` is `@ mut i32`, and `mut` before a pointer gates the pointer
         // itself‹ [[R382]]).
-        self.build_right_side(tape)?;
+        let was = std::mem::replace(&mut self.cx.type_position, true);
+        let built = self.build_right_side(tape);
+        self.cx.type_position = was;
+        built?;
         let Some(cell) = tape.at(1).copied() else {
             return Err(ParseError::UnsupportedOperands);
         };

@@ -464,6 +464,16 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// The word at the center, built now by its own constructor for a word to its left, the value it
+    /// reads to its right built already.
+    pub(crate) fn build_center(&mut self, tape: &mut ParsingTape) -> Result<(), ParseError> {
+        let Some(id) = tape.at(0).map(|c| self.cell_identity(c)) else { return Ok(()) };
+        match self.ctor_of(id) {
+            Some(construct) => self.run_ctor(construct, id, tape, false),
+            None => Ok(()),
+        }
+    }
+
     /// At the boundary: the unconstructed cells built highest parse_rank first,
     /// associativity breaking ties, no lookahead. Before each, the comment cells
     /// built so far are lifted out, one a constructor built here included; what
@@ -530,8 +540,8 @@ impl<'a> Parser<'a> {
             match self.under_try(operand, cell.start)? {
                 read if read == operand => {
                     reduced.set_node(operand);
-                    if held_name {
-                        reduced.held_name = operand;
+                    if let Some(name) = held_name {
+                        reduced.read_name = (operand, name);
                     }
                 }
                 read => reduced.over(read),
@@ -933,7 +943,7 @@ impl<'a> Parser<'a> {
                     return Err(e);
                 }
                 // SAFETY: as above.
-                unsafe { self.note_call_effect(callee) };
+                unsafe { self.note_call_effect(callee, Hands::Call(cell.value(self.types))) };
             }
             let ran = self.run_type_where_built(tape, false)?.is_some();
             if ran {
@@ -2066,9 +2076,11 @@ impl<'a> Parser<'a> {
     unsafe fn parse_waiting_host(
         parser: *mut (),
         node: DyadPtr,
+        placed: bool,
+        stood: &mut Vec<DyadPtr>,
     ) -> Result<i64, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.parse_waiting(node).map(|d| d as i64)
+        p.parse_waiting(node, placed, stood).map(|d| d as i64)
     }
 
     /// The runtime's way back into the parser running it: construct `ty` applied to `value`

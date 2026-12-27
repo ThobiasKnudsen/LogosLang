@@ -266,9 +266,11 @@ pub(crate) unsafe fn build_ctor(
         let landed = super::land_held(store, types, arg, ty, holder)?;
         // A field that owns what it holds takes a copy of a value it would only borrow, as a
         // name does (›A filled `static free` is the value's teardown; one name owns each value‹
-        // [[R65]]); a `dyad` field's node is the holder's to copy.
+        // [[R65]]); a `dyad` field no one ends takes a node of its own.
         let held = if super::copy::owns(types, ty) {
             super::copy::taken(store, types, landed)
+        } else if super::dyad_place::takes_the_node(types, ty, holder) {
+            Ok(super::dyad_place::build_in_field(store, types, landed))
         } else {
             Ok(landed)
         };
@@ -291,6 +293,7 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             taken.push(super::assign::take(rt, carry, *ops.add(ARGS + i))?);
         }
         let blob = super::by_copy::dest_of(rt, node)?;
+        super::start::of_type(&rt.store.starts, rt.types(), ty).clear(blob);
         for (&(offset, carry), &value) in places.iter().zip(&taken) {
             super::assign::put(carry, blob.add(offset), value);
         }
@@ -309,6 +312,7 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             taken.push(super::assign::lower_take(lw, carry, *ops.add(ARGS + i))?);
         }
         let base = super::by_copy::lower_dest_of(lw, node)?;
+        super::start::of_type(lw.starts(), lw.types(), ty).lower_clear(lw, base)?;
         for (&(offset, carry), &value) in places.iter().zip(&taken) {
             super::assign::lower_put(lw, carry, base, offset as i64, value);
         }

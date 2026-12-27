@@ -46,6 +46,7 @@ pub mod error;
 #[path = "extern.rs"]
 pub(crate) mod extern_mod;
 pub mod file;
+pub(crate) mod fills;
 pub(crate) mod flow;
 #[path = "fn.rs"]
 pub(crate) mod fn_mod;
@@ -1398,7 +1399,10 @@ unsafe fn land_leaf(
         _ => false,
     };
     if !fits {
-        return Err(ParseError::TypeMismatch);
+        let of_place = place == read::Read::Pointer(types.dyad_)
+            && numtype::is_pointer_type(from)
+            && pointer::is_dyad_place_type(types, gate::under(numtype::gated_pointee_of(from)));
+        return Err(if of_place { ParseError::PlaceOfDyad } else { ParseError::TypeMismatch });
     }
     // Landed, the value is the place's type's, so a gate a gate word gave it has had its say:
     // `f64 lossy (x)` of an `f64` is a plain `f64`.
@@ -1476,7 +1480,7 @@ pub(crate) fn no_value(store: &mut Store, types: &Core) -> DyadPtr {
 
 /// # Safety
 /// `node` must be a valid dyad from the store.
-unsafe fn is_no_value(types: &Core, node: DyadPtr) -> bool {
+pub(crate) unsafe fn is_no_value(types: &Core, node: DyadPtr) -> bool {
     dyad::ty(node) == types.dyad_ && dyad::head(node).is_null()
 }
 
