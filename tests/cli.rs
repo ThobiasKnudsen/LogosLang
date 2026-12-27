@@ -23973,8 +23973,8 @@ fn a_value_made_beside_an_arm_that_waits_for_its_type_is_the_callers() {
 
 /// A `catch` over a `T!` a name or a parameter holds, whose arm waits for its type, gives the
 /// value the `T!` lends or what the arm makes, wherever it lands: each is freed once, and only a
-/// lent one is copied (›A last value moves out‹ [[R66]]). A line held for the run is neither made
-/// nor borrowed where arms are compared (›`move` and `free` are static: the parse marks the name
+/// lent one is copied (›A last value moves out‹ [[R66]]). Two written arms, one that makes and one
+/// that borrows, stay refused beside it (›`move` and `free` are static: the parse marks the name
 /// dead‹ [[R70]]).
 #[test]
 fn a_catch_whose_arm_waits_frees_the_value_of_either_side_once() {
@@ -24030,8 +24030,8 @@ fn a_catch_whose_arm_waits_frees_the_value_of_either_side_once() {
             number(&format!("z := mut bag(9), z = {made}, z.n")),
             ["freed 9|freed 1|1|freed 1|freed 7", "made 2|freed 9|freed 2|2|freed 7"],
         ),
-        (number(&format!("k({lent})")), ["1|freed 1|freed 7", "freed 7|7|freed 7"]),
-        (number(&format!("k({made})")), ["1|freed 1|freed 7", "made 2|freed 2|2|freed 7"]),
+        (number(&format!("k({lent})")), ["freed 1|1|freed 1|freed 7", "freed 7|7|freed 7"]),
+        (number(&format!("k({made})")), ["freed 1|1|freed 1|freed 7", "made 2|freed 2|2|freed 7"]),
         (format!("i := N, z := {made}, print «{{z.n}}»"), [given, "made 2|2|freed 2|freed 7"]),
         (
             number("(load(i) catch ( mk(t i) )).free(), i"),
@@ -24054,6 +24054,121 @@ fn a_catch_whose_arm_waits_frees_the_value_of_either_side_once() {
         let src = format!("{defs}, e := load(1), {}", result(body).replace('N', "1"));
         assert_refused(&[(&src, "make a value in every arm, or borrow in every arm")]);
     }
+}
+
+/// Where an arm waits for its type, every path makes the value, one that lends by its copy, so a
+/// reader ends it as often whichever path gives it (›Holding is decided at the binding site,
+/// parameters included‹ [[R61]], ›A last value moves out‹ [[R66]]).
+#[test]
+fn a_value_beside_an_arm_that_waits_is_made_on_every_path_whatever_reads_it() {
+    let defs = "t := mut type i32, error.big := «big», \
+        bag := type ( n := pub mut i32, v := pub vec i32, \
+        sum := static pub fn (k := i32) -> i32 ( n + k ), \
+        free := static pub fn () -> void ( print «freed {n}», v.free() ) ), \
+        mk := fn (n := i32) -> bag ( print «made {n}», w := vec i32 [n, 2], bag(n, w) ), \
+        at := fn (p := @bag, n := i32) -> @bag ( p ), k := fn (b := bag) -> i32 ( b.n ), \
+        load := fn (n := i32) -> bag! ( if n > 1 ( error.big «too» ), mk(5) ), o := mk(7)";
+    // What each join gives with `i` 1 and 2: the value, and whether that path runs `mk`.
+    let both = "if i == 1 ( mk(t 11) ) else ( mk(t 12) )";
+    let joins = [
+        (both, [(11, true), (12, true)]),
+        ("load(i) catch ( mk(i32 12) )", [(5, true), (12, true)]),
+        ("load(i) catch ( mk(t 12) )", [(5, true), (12, true)]),
+        ("load(i) catch ( at(&o, t 12)@ )", [(5, true), (7, false)]),
+        ("e catch ( mk(t 12) )", [(5, false), (12, true)]),
+        ("e catch ( at(&o, t 12)@ )", [(5, false), (7, false)]),
+        ("e catch ( e catch ( mk(t 12) ) )", [(5, false), (12, true)]),
+        ("if i == 3 ( o ) else ( e catch ( mk(t 12) ) )", [(5, false), (12, true)]),
+        ("e catch ( if i == 3 ( o ) else ( mk(t 12) ) )", [(5, false), (12, true)]),
+    ];
+    // Each reader of the value `J`, how many values it ends, and what it adds to its number.
+    let taking = [
+        ("k(J)", 1, 0),
+        ("k(( j := i, J ))", 1, 0),
+        ("z := J, z.n", 1, 0),
+        ("z := ( j := i, J ), z.n", 1, 0),
+        ("z := mut vec bag [], z.append(J), z[0].n", 2, 0),
+        ("z := mut vec bag [], z.append(( j := i, J )), z[0].n", 2, 0),
+    ];
+    let in_place = [
+        ("( J ).n", 1, 0),
+        ("( J ).v[0]", 1, 0),
+        ("( J ).sum(1)", 1, 1),
+        ("s := mut i32 0, for q in 0..( J ).n ( s = s + 1 ), s", 1, 0),
+    ];
+    let mut cases = Vec::new();
+    let mut read_by = |reader: &str, ends: usize, more: i32, joins: &[(&str, [(i32, bool); 2])]| {
+        let (mut src, mut want) = (defs.to_string(), "made 7|".to_string());
+        for (f, (join, gives)) in joins.iter().enumerate() {
+            let holds = join.contains("e catch");
+            let held = if holds { "e := load(i), " } else { "" };
+            let body = reader.replace('J', join);
+            src += &format!(", h{f} := fn (i := i32) -> i32 ( {held}{body} )");
+            for (i, (value, made)) in [1, 2].into_iter().zip(gives) {
+                src += &format!(", print «{{h{f}({i})}}»");
+                let lent = holds && i == 1;
+                let made = if *made { format!("made {value}|") } else { String::new() };
+                want += if lent { "made 5|" } else { "" };
+                want += &made;
+                want += &format!("freed {value}|").repeat(ends);
+                want += if lent { "freed 5|" } else { "" };
+                want += &format!("{}|", value + more);
+            }
+        }
+        cases.push((src, printed(&(want + "freed 7"))));
+    };
+    for (reader, ends, more) in taking {
+        read_by(reader, ends, more, &joins);
+    }
+    for (reader, ends, more) in in_place {
+        read_by(reader, ends, more, &joins[..1]);
+    }
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+    // A condition, a block of several lines, the value ended where it is read, and a list's item.
+    let f = |body: &str| format!("{defs}, f := fn (i := i32) -> i32 ( {body} ), print «{{f(2)}}»");
+    for (src, want) in [
+        (
+            f(&format!("if ( {both} ).n > 11 ( i32 1 ) else ( i32 0 )")),
+            "made 7|made 12|freed 12|1|freed 7",
+        ),
+        (f("( ( print «w», mk(t i) ) ).n"), "made 7|w|made 2|freed 2|2|freed 7"),
+        (
+            f("e := load(i), ( e catch ( mk(t 12) ) ).free(), i"),
+            "made 7|made 12|freed 12|2|freed 7",
+        ),
+        (
+            f("e := load(i), z := vec bag [e catch ( mk(t 12) )], z[0].n"),
+            "made 7|made 12|freed 12|12|freed 7",
+        ),
+    ] {
+        assert_runs_on_any_heap(&[(src, &printed(want))]);
+    }
+}
+
+/// An arm that waits for its type lands in the pointer a `catch` over a held `(own @T)!` lends, so
+/// neither path is freed by whoever reads it; beside a pointer the `catch` makes, who owns it would
+/// show only when it runs (›`move` and `free` are static: the parse marks the name dead‹ [[R70]]).
+#[test]
+fn an_arm_that_waits_lands_in_the_pointer_a_catch_lends() {
+    let defs = "t := mut type i32, error.big := «big», \
+        lp := fn (n := i32) -> (own @i32)! ( if n > 1 ( error.big «x» ), try alloc 1 of i32 n ), \
+        at := fn (p := @i32, n := i32) -> @i32 ( p ), k := fn (q := @i32) -> i32 ( q@ ), \
+        o := mut i32 7";
+    let mut cases = Vec::new();
+    for body in ["k(e catch ( at(&o, t 12) ))", "k(( j := i, e catch ( at(&o, t 12) ) ))"] {
+        for (n, want) in [("1", "1\nend\n"), ("2", "7\nend\n")] {
+            let src = format!(
+                "{defs}, h := fn (i := i32) -> i32 ( e := lp(i), {body} ), print «{{h({n})}}», \
+                 print «end»"
+            );
+            cases.push((src, want));
+        }
+    }
+    assert_runs_on_any_heap(&cases);
+    let src =
+        format!("{defs}, h := fn (i := i32) -> i32 ( k(lp(i) catch ( at(&o, t 12) )) ), h(2)");
+    assert_refused(&[(&src, "make a value in every arm, or borrow in every arm")]);
 }
 
 /// A path read in a line parsed only when it runs, or through a record of a type the function

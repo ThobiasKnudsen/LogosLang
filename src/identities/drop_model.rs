@@ -2064,20 +2064,6 @@ unsafe fn marked_own(node: DyadPtr) -> bool {
     }
 }
 
-/// Where `node` holds each operand it hands on as its value, but for those it holds in a slot of
-/// lines; a missing one has none.
-///
-/// # Safety
-/// `node` must be a reduced dyad from the store.
-pub(crate) unsafe fn handed_slots(node: DyadPtr) -> impl Iterator<Item = *mut DyadPtr> {
-    let (nodes, _) = meta::hands_on_of(dyad::ty(node));
-    let slots = dyad::value(node) as *mut DyadPtr;
-    (0..u8::BITS as usize)
-        .filter(move |&k| nodes & 1 << k != 0)
-        .map(move |k| slots.add(k))
-        .filter(|&slot| !(*slot).is_null())
-}
-
 /// The operands `node` hands on as its value, every one alike, as its type's record names them,
 /// of a slot of lines those that give it; `None` where it gives its own value. A missing one,
 /// as an `else` an `if` does not have, hands on nothing.
@@ -2089,7 +2075,11 @@ pub(crate) unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<
     if nodes | lines == 0 {
         return None;
     }
-    let mut operands: Vec<DyadPtr> = handed_slots(node).map(|slot| *slot).collect();
+    let mut operands: Vec<DyadPtr> = (0..u8::BITS as usize)
+        .filter(|&k| nodes & 1 << k != 0)
+        .map(|k| *(dyad::value(node) as *const DyadPtr).add(k))
+        .filter(|operand| !operand.is_null())
+        .collect();
     if lines != 0 {
         operands.extend(super::flow::giving_lines(types, node).into_iter().map(|(_, line)| line));
     }
@@ -2309,9 +2299,11 @@ pub(crate) unsafe fn walk_end<A: EndAt, E>(
 /// Whether the value `node` hands on is made there (`Some(true)`) or borrowed (`Some(false)`),
 /// the same on every path that hands one on: an `if` whose arms make a value in one and borrow
 /// one in another is refused, since who owns it would show only when it runs. `None` where no
-/// path hands on a value with an end, as a copied number; a `return` hands on its operand. A line
-/// held for the run is neither: its parse there makes or copies what its taker gets.
-/// ›`move` and `free` are static: the parse marks the name dead‹ [[R70]].
+/// path hands on a value with an end, as a copied number; a `return` hands on its operand. It
+/// compares paths as they are written, so a copy [`settle`] put on one that borrows is that borrow,
+/// and a line held for the run, whose copy or own value its taker gets, is neither; who owns the
+/// value is [`moves_out`]'s to say. ›`move` and `free` are static: the parse marks the name dead‹
+/// [[R70]].
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -2321,8 +2313,15 @@ pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<b
     if dyad::ty(d) == types.return_ {
         return handed_ends(types, *(dyad::value(d) as *const DyadPtr));
     }
-    if dyad::ty(d) == types.waiting.line {
+    // A `dyad` has no copy to hand on, so a line that lands in one makes it.
+    if dyad::ty(d) == types.waiting.line
+        && marked_own(d)
+        && super::gate::under(super::read::output_type(types, d)) != types.dyad_
+    {
         return Ok(None);
+    }
+    if let Some(copied) = super::copy::copied(types, d) {
+        return handed_ends(types, copied);
     }
     if let Some(operands) = handed_operands(types, d) {
         let mut ends = None;
@@ -2341,6 +2340,33 @@ pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<b
         .map_or(t, |(value, _)| super::hole::type_in(value));
     Ok(has_end(types, t)
         .then(|| moves_out(types, node) && teardown_of_type(types, t) != Teardown::Nothing))
+}
+
+/// Where a path of the value the node in `slot` gives makes it for whoever takes it, every path
+/// does: one that lends hands on its copy, as a function's last value is handed back (›A last value
+/// moves out‹ [[R66]]). Written paths that differ are refused ([`handed_ends`]), so the ones that
+/// make it here are lines held for the run.
+///
+/// # Safety
+/// `slot` must hold a reduced dyad from the store that nothing has run.
+pub(crate) unsafe fn settle(
+    store: &mut Store,
+    types: &Core,
+    slot: &mut DyadPtr,
+) -> Result<(), ParseError> {
+    let (mut makes, mut lends) = (false, false);
+    super::flow::walk(types, slot, &mut |given: *mut DyadPtr| {
+        let moves = moves_out(types, *given);
+        makes |= moves;
+        lends |= !moves;
+        Ok(())
+    })?;
+    if makes && lends {
+        super::flow::rewrite_given(types, slot, &mut |given| {
+            super::copy::taken(store, types, given).map_err(ParseError::Run)
+        })?;
+    }
+    Ok(())
 }
 
 /// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a
