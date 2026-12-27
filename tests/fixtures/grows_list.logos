@@ -1,0 +1,7 @@
+# a list, a function that makes it grow, and one that calls that one
+nd := pub type (
+    x := pub mut i32,
+    put := static pub fn (f := fn () -> i32) -> void ( k := f(), x = k )
+),
+a := pub mut vec mut nd [mut nd (1)],
+grow := pub fn () -> i32 ( a.append(mut nd (3)), 5 )

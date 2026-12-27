@@ -5,6 +5,7 @@
 //! `=`, a prefix word's operand, and the capture and liveness checks on a name's use.
 
 use super::facts::Fact;
+use super::in_use::Moves;
 use super::*;
 use crate::binding::ends_written;
 use crate::dyad;
@@ -2429,6 +2430,7 @@ impl<'a> Parser<'a> {
     /// function's [`EFFECT_UNSEEN`].
     pub(crate) fn note_unseen(&mut self) {
         self.note_effect_bits(EFFECT_UNSEEN);
+        self.note_fact(Fact::Moves(Moves::UNKNOWN));
     }
 
     fn note_effect_bits(&mut self, bits: u64) {
@@ -2440,15 +2442,20 @@ impl<'a> Parser<'a> {
     /// that a caller sees, or that is known only when it runs, so does that code, and a held
     /// build's recording folds the callee in. A body a parse or a constructor runs while the code
     /// is read is no such call. A call through a place runs a function known only when it runs.
+    /// `hands` is what the node gives the callee's parameters.
     ///
     /// # Safety
-    /// `callee` must be null or a dyad from the store.
-    pub(crate) unsafe fn note_call_effect(&mut self, callee: DyadPtr) {
+    /// `callee` must be null or a dyad from the store, and a call in `hands` a call of it.
+    pub(crate) unsafe fn note_call_effect(&mut self, callee: DyadPtr, hands: Hands) {
         let through_place = !callee.is_null()
             && crate::identities::fn_mod::place_signature(self.types, callee).is_some();
         let bits = if through_place { EFFECT_RUNS | EFFECT_UNSEEN } else { fn_effect(callee) };
         self.note_effect_bits(bits);
-        self.await_facts(callee, facts::EFFECT);
+        if through_place && !self.is_own_function_place(callee) {
+            self.note_fact(Fact::Moves(Moves::UNKNOWN));
+        }
+        let awaited = self.await_facts(callee, facts::EFFECT | facts::MOVES);
+        self.note_moves_through(callee, hands, awaited);
         self.hear_call(callee);
     }
 
@@ -2613,6 +2620,12 @@ impl<'a> Parser<'a> {
         let mut leaves = Vec::new();
         // SAFETY: as this function's.
         unsafe { drop_model::handed_leaves(types, value, &mut leaves) };
+        // SAFETY: as this function's.
+        unsafe {
+            if self.is_own_function_place(place) {
+                self.note_handed_moves(value);
+            }
+        }
         let (shallow, near) = match self.places.held.get(&place) {
             Some(held) => held.shallow,
             None => (self.scope_depth(place), place),

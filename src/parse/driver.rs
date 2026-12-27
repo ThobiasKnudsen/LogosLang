@@ -933,7 +933,7 @@ impl<'a> Parser<'a> {
                     return Err(e);
                 }
                 // SAFETY: as above.
-                unsafe { self.note_call_effect(callee) };
+                unsafe { self.note_call_effect(callee, Hands::Call(cell.value(self.types))) };
             }
             let ran = self.run_type_where_built(tape, false)?.is_some();
             if ran {
@@ -2067,9 +2067,10 @@ impl<'a> Parser<'a> {
         parser: *mut (),
         node: DyadPtr,
         placed: bool,
+        stood: &mut Vec<DyadPtr>,
     ) -> Result<i64, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.parse_waiting(node, placed).map(|d| d as i64)
+        p.parse_waiting(node, placed, stood).map(|d| d as i64)
     }
 
     /// The runtime's way back into the parser running it: construct `ty` applied to `value`

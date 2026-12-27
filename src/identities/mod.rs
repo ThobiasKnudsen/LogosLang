@@ -1470,7 +1470,7 @@ pub(crate) fn no_value(store: &mut Store, types: &Core) -> DyadPtr {
 
 /// # Safety
 /// `node` must be a valid dyad from the store.
-unsafe fn is_no_value(types: &Core, node: DyadPtr) -> bool {
+pub(crate) unsafe fn is_no_value(types: &Core, node: DyadPtr) -> bool {
     dyad::ty(node) == types.dyad_ && dyad::head(node).is_null()
 }
 

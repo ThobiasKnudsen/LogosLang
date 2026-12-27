@@ -5,7 +5,7 @@
 //! constructing its cells highest parse_rank first (DESIGN ›The scope's constructor is the
 //! driver‹). This file holds the parser and the context a sub-parse pushes; each job is the
 //! file beside it: tape, scopes, error, lex, driver, operands, declare, fields, types, mint_key,
-//! bodies, facts, exit_list, quotes, waiting.
+//! bodies, facts, in_use, exit_list, quotes, waiting.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,6 +23,7 @@ mod error;
 mod exit_list;
 mod facts;
 mod fields;
+mod in_use;
 mod lex;
 mod mint_key;
 mod operands;
@@ -40,6 +41,7 @@ pub(crate) use exit_list::HOLD_STEPS;
 #[cfg(test)]
 pub(crate) use facts::FACT_STEPS;
 pub(crate) use fields::role_index;
+pub(crate) use in_use::Hands;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
 #[cfg(test)]
@@ -414,7 +416,8 @@ impl LastWrite {
 
 #[cfg(test)]
 thread_local! {
-    /// The most values run early that a scope held on this thread once a sub-parse in it ended.
+    /// The most values run early that a scope held on this thread once a sub-parse in it ended, or
+    /// a running line once it ran a part parsed then.
     pub(crate) static LONGEST_STOOD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

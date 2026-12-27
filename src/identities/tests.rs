@@ -4775,20 +4775,24 @@ fn a_long_list_asks_a_bounded_number_of_times_which_early_values_stand() {
     });
 }
 
-/// A line that runs many times holds no more early values after its last run than after its first
-/// ones where a call takes each, in the call's own line or in the line of the function that made
-/// it; where a run leaves one that nothing takes, it adds that one and none a call took.
+/// A line that runs many times, in a loop or in a function, holds no more early values after its
+/// last run than after its first ones, whether a call takes each or nothing does (›Holding is
+/// decided at the binding site, parameters included‹ [[R61]]).
 #[test]
-fn a_line_that_runs_many_times_holds_no_early_value_a_call_took() {
+fn a_line_that_runs_many_times_holds_no_early_value_of_an_earlier_run() {
     let defs = "tt := mut type ?, tt = i32, \
                 bag := type ( n := pub i32 ?, free := static fn () -> void ( ) ), \
                 k := fn (b := bag ?, z := i32 ?) -> i32 ( z ), \
                 w := fn (t := type ?, n := i32 ?) -> bag ( y := t n, bag(y) ), \
-                f := fn (a := i32 ?, b := bag ?, c := i32 ?) -> i32 ( a + c )";
-    for (line, left) in [
-        ("k(bag(i), tt 1)", 0),
-        ("k(w(i32, i), tt 1)", 0),
-        ("f(k(bag(i), tt 1), w(i32, bag(3).n), tt 0)", 1),
+                f := fn (a := i32 ?, b := bag ?, c := i32 ?) -> i32 ( a + c ), \
+                g := fn (i := i32 ?) -> i32 ( k(bag(i), tt 1) ), \
+                h := fn () -> i32 ( w(i32, 1).n + ( tt 0 ) )";
+    for line in [
+        "k(bag(i), tt 1)",
+        "k(w(i32, i), tt 1)",
+        "f(k(bag(i), tt 1), w(i32, bag(3).n), tt 0)",
+        "g(i)",
+        "h()",
     ] {
         let longest = |runs: usize| {
             let src = format!(
@@ -4802,7 +4806,7 @@ fn a_line_that_runs_many_times_holds_no_early_value_a_call_took() {
         };
         let few = longest(4);
         assert!(few > 0, "{line}: no early value was held");
-        assert_eq!(longest(100), few + 96 * left, "{line}");
+        assert_eq!(longest(100), few, "{line}");
     }
 }
 
@@ -9334,6 +9338,37 @@ fn a_write_through_a_chain_of_calls_reads_each_body_once() {
             assert!(far <= near + 8, "{first}, {ends}: {near} steps a write for 10, {far} for 40");
         }
     }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// list handed down a chain of functions, whose last makes it grow, is looked up once for each of
+/// them, and a call on an element looks up where the element lies, not what the chain does. Each
+/// run on a thread of its own.
+#[test]
+fn a_list_handed_down_a_chain_of_calls_is_looked_up_once_in_each() {
+    let steps = |functions: usize, calls: usize| {
+        let chain: String = (1..=functions)
+            .map(|i| format!("g{i} := fn (v := mut vec mut p) -> i32 ( g{}(v) ), ", i - 1))
+            .collect();
+        let src = format!(
+            "p := type ( x := pub mut i32, \
+             put := static pub fn (f := fn () -> i32) -> void ( k := f(), x = k ) ), \
+             a := mut vec mut p [mut p (1)], c := mut vec mut p [mut p (1)], \
+             g0 := fn (v := mut vec mut p) -> i32 ( v.append(mut p (3)), 5 ), {chain}\
+             five := fn () -> i32 ( 5 ), w := fn () -> i32 ( g{functions}(c) ), \
+             {}a[0].x",
+            "a[0].put(five), ".repeat(calls)
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 5, "{src}");
+            super::read::UNHELD_STEPS.with(|n| n.get())
+        })
+    };
+    let [few, many] = [10, 40].map(|functions| steps(functions, 1));
+    assert!(many > few, "{few} steps for 10 functions, {many} for 40");
+    assert!(many - few <= 8 * 30, "{few} steps for 10 functions, {many} for 40");
+    let [once, often] = [1, 40].map(|calls| steps(40, calls));
+    assert!(often - once <= 20 * 39, "{once} steps for 1 call, {often} for 40");
 }
 
 /// What a closed block keeps reads the same off a copy of its node made word for word, as

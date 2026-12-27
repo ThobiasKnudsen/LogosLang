@@ -692,7 +692,7 @@ pub(crate) unsafe fn build_place_free(
     holder: bool,
 ) -> Result<DyadPtr, ParseError> {
     let types = p.types();
-    Ok(if is_held_entry(types, place) {
+    let node = if is_held_entry(types, place) {
         build_held_free(p.store(), types, place)
     } else if let Some(pointee) = owning_field_pointee(types, place) {
         build_field_free(p.store(), types, place, pointee)
@@ -712,8 +712,10 @@ pub(crate) unsafe fn build_place_free(
             _ => build_value_free(p.store(), types, place, true),
         }
     } else {
-        build_inert_free(p.store(), types, place)
-    })
+        return Ok(build_inert_free(p.store(), types, place));
+    };
+    p.note_memory_ended(place);
+    Ok(node)
 }
 
 /// Whether `=` over `target` writes a place that holds its value, a name, an owning field, an
@@ -1513,7 +1515,7 @@ pub(crate) unsafe fn holds_dyad(types: &Core, binding: DyadPtr) -> bool {
 ///
 /// # Safety
 /// `binding` must be a binding dyad from the store.
-unsafe fn is_parameter(types: &Core, binding: DyadPtr) -> bool {
+pub(crate) unsafe fn is_parameter(types: &Core, binding: DyadPtr) -> bool {
     let b = crate::binding::Binding::read(binding);
     match b.storage(types) {
         Some(crate::binding::Frame::Call(f)) => {
@@ -1682,12 +1684,22 @@ pub(crate) unsafe fn makes(types: &Core, node: DyadPtr, taken: bool) -> Vec<Dyad
     makes_past(types, node, taken, &mut Past::default())
 }
 
+/// The line being run holds to its end what `node` [`makes`], which its own plan does not name.
+///
+/// # Safety
+/// As [`makes`].
+pub(crate) unsafe fn hold_made(rt: &mut Runtime, node: DyadPtr, taken: bool) {
+    let made = makes(rt.types(), node, taken);
+    rt.add_to_plan(made);
+}
+
 /// What a walk of [`makes`] is told, and what it says besides the makers.
 #[derive(Default)]
 struct Past<'n> {
     /// Nodes that make nothing.
     none: Option<&'n std::collections::HashSet<DyadPtr>>,
-    /// A node it met may make more than it can name ([`super::dyad_place::read_at_run`]).
+    /// A node it met may make more than it can name: a `dyad` read
+    /// ([`super::dyad_place::read_at_run`]), or a line parsed only when it runs.
     more: bool,
 }
 
@@ -1714,7 +1726,9 @@ unsafe fn makes_past(
         #[cfg(test)]
         MAKES_VISITS.with(|n| n.set(n.get() + 1));
         let at = super::scope::whole_line(types, ran.node);
-        past.more |= super::dyad_place::read_at_run(types, types.through(at));
+        let read = types.through(at);
+        past.more |= super::dyad_place::read_at_run(types, read);
+        past.more |= dyad::ty(read) == types.waiting.line;
         let handed = moved_out_via(types, at, Reach::Once(&known), &mut |_, _| {});
         if let (Handed::Moved(_), Fate::Not | Fate::Moved) = (handed, ran.taken) {
             if teardown_of_type(types, held_type(types, at)) != Teardown::Nothing {

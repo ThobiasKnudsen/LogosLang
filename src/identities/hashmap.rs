@@ -190,7 +190,7 @@ fn map_type(p: &mut Parser, tape: &mut ParsingTape) -> Result<DyadPtr, ParseErro
     unsafe {
         let map_ty = mint(p.store(), types, key, value).map_err(ParseError::Run)?;
         let params = [("key", key), ("value", value)];
-        p.declare_writer(map_ty, "set", &params, |store, types, names| {
+        p.declare_writer(map_ty, "set", &params, value, |store, types, names| {
             build_set(store, types, names, value)
         })?;
         Ok(map_ty)

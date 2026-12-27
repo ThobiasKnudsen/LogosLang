@@ -12602,9 +12602,9 @@ fn a_part_waits_for_its_type_whatever_early_values_stand_or_were_used_up() {
         ("4", "pick(i32)", shown, "5"),
         ("make(tt, 3).n", "leaves(i32)", shown, "freed 7|freed 3|freed 7|5"),
         ("4", "nests(i32, kn)", shown, "freed 7|5"),
-        ("k(make(tt, 3), tt 1)", "stays(i32)", shown, "freed 3|8|freed 7|8|5|freed 7"),
-        ("4", "stays(i32)", shown, "8|freed 7|8|5|freed 7"),
-        ("make(tt, 3).n", "stays(i32)", shown, "8|freed 7|freed 3|8|5|freed 7"),
+        ("k(make(tt, 3), tt 1)", "stays(i32)", shown, "freed 3|8|freed 7|8|freed 7|5"),
+        ("4", "stays(i32)", shown, "8|freed 7|8|freed 7|5"),
+        ("make(tt, 3).n", "stays(i32)", shown, "8|freed 7|freed 3|8|freed 7|5"),
         (
             "4",
             "leaves(i32)",
@@ -20849,6 +20849,66 @@ fn an_operand_held_for_the_run_reads_what_the_one_before_it_wrote() {
     assert_runs(&cases);
 }
 
+/// A condition that makes a value is placed as its line is, so it reads the parse's own names, and
+/// what it makes ends where it runs: with the condition at each run of the placed node, a part of it
+/// parsed at the write or not, and with the write where it runs there (›A tape read checked against
+/// a number type reads as that number‹ [[R229]]).
+#[test]
+fn a_placed_condition_that_makes_a_value_reads_the_parse_and_ends_it() {
+    let defs = format!(
+        "{WRITTEN}{PRINTING_BAG}, two := fn (n := i32, m := i32) -> i32 ( n * 100 + m ), \
+         takes := fn (n := i32, b := bag) -> i32 ( print «takes», n * 100 + b.n ), \
+         at := fn (p := @bag, n := i32) -> i32 ( p@.n * 100 + n ), tt := mut type, tt = i32, "
+    );
+    let names = "x := bag (2), y := bag (4), d := mut dyad (i32 2), e := mut i32 2";
+    let mut cases = Vec::new();
+    for (value, want) in [
+        (
+            "two(1, ( if bag (e).n == 2 ( 5 ) else ( 6 ) ))",
+            "freed 4\nfreed 2\nend\nfreed 2\n105\nfreed 2\n105\n",
+        ),
+        (
+            "two(1, ( if bag (e).n == g + 1 ( 5 ) else ( 6 ) ))",
+            "freed 4\nfreed 2\nend\nfreed 2\n105\nfreed 2\n106\n",
+        ),
+        (
+            "two(1, ( if bag (e).n == 7 ( 5 ) else ( if bag (e + 1).n == 3 ( 7 ) else ( 8 ) ) ))",
+            "freed 4\nfreed 2\nend\nfreed 2\nfreed 3\n107\nfreed 2\nfreed 3\n107\n",
+        ),
+        (
+            "two(takes(( e = i32 7, 1 ), x), ( if bag (e).n == 7 ( 5 ) else ( 6 ) ))",
+            "takes\nfreed 4\nfreed 2\nend\nfreed 7\n10205\nfreed 7\n10205\n",
+        ),
+        (
+            "two(1, ( if ( tt 1 ) + bag (e).n == 3 ( 5 ) else ( 6 ) ))",
+            "freed 4\nfreed 2\nend\nfreed 2\n105\nfreed 2\n105\n",
+        ),
+        (
+            "two(1, ( if ( tt 1 ) + bag (g).n == 2 ( 5 ) else ( 6 ) ))",
+            "freed 4\nfreed 2\nend\nfreed 1\n105\nfreed 5\n106\n",
+        ),
+        (
+            "two(1, ( if at(&x, bag (5).n) == 205 ( 5 ) else ( 6 ) ))",
+            "freed 5\nfreed 4\nfreed 2\nend\n105\n105\n",
+        ),
+        (
+            "two(1, ( if at(&x, bag (5).n) == 204 + ( tt 1 ) ( 5 ) else ( 6 ) ))",
+            "freed 5\nfreed 4\nfreed 2\nend\n105\n105\n",
+        ),
+    ] {
+        let body = format!("{names}, tape[0] = {value}");
+        for src in placed_in_a_function(&defs, &body, READ_THEN_WRITTEN) {
+            cases.push((src, want));
+        }
+    }
+    // A `dyad` handed to a parameter of another type does not compile yet.
+    let body = "d := mut dyad (i32 2), tape[0] = if bag (d).n == 2 ( 5 ) else ( 6 )";
+    let [run, compiled] = placed_in_a_function(&defs, body, "s ( a := i32 1 )");
+    cases.push((run, "end\nfreed 2\n5\nfreed 2\n5\n"));
+    assert_runs(&cases);
+    assert_refused(&[(&compiled, "run error: compile() failed: this cannot be compiled yet")]);
+}
+
 /// A node that must run as it is placed runs whole, each call in it once, and each value ends once
 /// (›A value's teardown runs where its life ends; the ending identity reads the type's `free` slot‹
 /// [[R57]]).
@@ -21272,7 +21332,7 @@ fn a_word_that_can_change_beside_a_value_that_ends_with_the_parse_is_refused() {
                  twice := fn (a := i32) -> i32 ( a * 2 ), \
                  ap := fn (h := fn () -> i32) -> i32 ( h() ), \
                  m := mut i32 7, pm := &m, pp := &pm, hm := type ( p := pub @mut i32 ), \
-                 rp := hm (&m), hv := fn (h := hm) -> i32 ( h.p@ )";
+                 rp := hm (&m), hv := fn (h := hm) -> i32 ( h.p@ ), tt := mut type, tt = i32";
     let array = "x := array i32 [1, 2, 3], ";
     let held = "x := array i32 [1, 2, 3], d := mut dyad (i32 2), ";
     let mut refused = Vec::new();
@@ -21281,6 +21341,9 @@ fn a_word_that_can_change_beside_a_value_that_ends_with_the_parse_is_refused() {
         ("i32", "", "mb(bag (g)).n + g", "g"),
         ("i32", "", "mb(bag (2)).n", ""),
         ("i32", "", "ma()[0].n + g", ""),
+        // The same, parsed only when the line runs.
+        ("i32", "", "mb(bag (g)).n + ( tt 1 )", "g"),
+        ("i32", "", "num(( if g == 1 ( mb(bag (g)).n + ( tt 1 ) ) else ( 6 ) ))", "g"),
         ("array i32", array, "k(x, g)", "g"),
         ("vec i32", "x := vec i32 [1, 2, 3], ", "k(x, g)", "g"),
         ("bag", "x := bag (1), ", "k(x, g)", "g"),
@@ -23426,6 +23489,145 @@ fn a_run_that_takes_the_lines_of_its_bracket_owns_each_value() {
         (format!("{defs}, {early}"), want.as_str()),
         (format!("{defs}, ( {early} )"), want.as_str()),
     ]);
+}
+
+/// A part of a line parsed only when the line runs ends what it makes where the same part with its
+/// type written does, the last made first, each value once: at its line's end, a condition's once it
+/// is read, and as a raise, a `return` or an `abort` leaves (›Holding is decided at the binding
+/// site, parameters included‹ [[R61]], ›A value's teardown runs where its life ends; the ending
+/// identity reads the type's `free` slot‹ [[R57]], ›A type known only when the program runs still
+/// works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_part_parsed_when_its_line_runs_ends_what_it_makes_where_a_typed_one_does() {
+    let defs = format!(
+        "{NUMBERED}, t := mut type i32, \
+         error.big := «big», mf := fn (n := i32) -> i32! ( if n > 3 ( error.big «big» ), n ), \
+         af := fn (n := i32) -> i32 ( if n > 3 ( abort «stop» ), n ), \
+         sum := fn (a := i32, b := i32) -> i32 ( a + b ), \
+         say := fn (n := i32) -> i32 ( print «say {{n}}», n )"
+    );
+    let one = "made 1|2|freed 1|end|ok";
+    let bodies = [
+        // One line, and what else it makes.
+        ("print «{mk().n + ( T 1 )}», print «end»", one),
+        ("print «{( T 1 ) + mk().n}», print «end»", one),
+        ("d := dyad (T 1), print «{d + mk().n}», print «end»", one),
+        ("print «{mk().n + ( T 1 ) + mk().n}», print «end»", "made 1|made 2|4|freed 2|freed 1|end|ok"),
+        (
+            "print «{mk().n} {( T 1 ) + mk().n} {mk().n}», print «end»",
+            "made 1|made 2|made 3|1 3 3|freed 3|freed 2|freed 1|end|ok",
+        ),
+        ("print «{say(mk().n + ( T 1 ))}», print «end»", "made 1|say 2|2|freed 1|end|ok"),
+        ("x := mk().n + ( T 1 ), print «{x}», print «end»", "made 1|freed 1|2|end|ok"),
+        // A line whose cell is a path, read at each run.
+        (
+            "a := mk(), y := a.:start.rhs, print «{( y ).n + ( T 1 )}», print «end»",
+            "made 1|made 2|3|freed 2|end|freed 1|ok",
+        ),
+        // A name the held part declares, and one that holds what it gives.
+        ("print «{( a := bag(T 9), a.n ) + 1}», print «end»", "freed 9|10|end|ok"),
+        ("b := bag(T 9), print «end»", "end|freed 9|ok"),
+        ("b := mut bag(T 9), b = bag(T 7), print «end»", "freed 9|end|freed 7|ok"),
+        // A condition, a body, a loop, a block and a `defer`.
+        ("if ( mk().n + ( T 1 ) ) > 1 print «yes», print «end»", "made 1|freed 1|yes|end|ok"),
+        (
+            "i := mut i32 0, while ( mk().n + ( T 0 ) ) < 3 ( i = i + 1, print «{i}» ), print «end»",
+            "made 1|freed 1|1|made 2|freed 2|2|made 3|freed 3|end|ok",
+        ),
+        (
+            "if true ( print «{mk().n + ( T 1 )}», print «in» ), print «end»",
+            "made 1|2|freed 1|in|end|ok",
+        ),
+        (
+            "for i in 0..2 ( print «{mk().n + ( T 1 )}», print «in» ), print «end»",
+            "made 1|2|freed 1|in|made 2|3|freed 2|in|end|ok",
+        ),
+        (
+            "for i in 0..2 print «{mk().n + ( T 1 )}», print «end»",
+            "made 1|2|freed 1|made 2|3|freed 2|end|ok",
+        ),
+        ("( print «{mk().n + ( T 1 )}», print «in» ), print «end»", "made 1|2|freed 1|in|end|ok"),
+        ("defer print «{mk().n + ( T 1 )}», print «end»", "end|made 1|2|freed 1|ok"),
+    ];
+    let mut programs: Vec<(String, &str)> = bodies
+        .iter()
+        .map(|(body, want)| (format!("f := fn () -> void ( {body} ), f(), print «ok»"), *want))
+        .collect();
+    programs.push((format!("{}, print «ok»", bodies[0].0), one));
+    for (program, want) in [
+        (
+            "f := fn () -> void ( print «{mk().n + ( T 1 )}», print «end» ), for i in 0..3 f()",
+            "made 1|2|freed 1|end|made 2|3|freed 2|end|made 3|4|freed 3|end",
+        ),
+        ("f := fn () -> void ( print «{mk().n + ( T 1 )}» ), f(), print «ok»", "made 1|2|freed 1|ok"),
+        ("f := fn () -> i32 ( mk().n + ( T 1 ) ), print «{f()} {f()}»", "made 1|freed 1|made 2|freed 2|2 3"),
+        (
+            "import file «./identities/array.logos», \
+             f := fn () -> void ( n := T 9, l := array bag [bag(n)], print «{l[0].n}», print «end» ), f()",
+            "9|end|freed 9",
+        ),
+        // A call of the function itself after the line, and a `return` past it.
+        (
+            "f := fn (k := i32) -> void ( print «{mk().n + ( T 1 )}», if k > 0 f(k - 1), print «end» ), f(1)",
+            "made 1|2|freed 1|made 2|3|freed 2|end|end",
+        ),
+        (
+            "f := fn () -> i32 ( if ( mk().n + ( T 1 ) ) > 1 return 5, 6 ), print «{f()}»",
+            "made 1|freed 1|5",
+        ),
+        (
+            "f := fn () -> i32 ( for i in 0..5 ( if ( mk().n + ( T i ) ) > 2 return i, print «{i}» ), 9 ), \
+             print «{f()}»",
+            "made 1|freed 1|0|made 2|freed 2|1",
+        ),
+        // A raise beside the part, in the hole after it and in the argument after it.
+        (
+            "f := fn () -> i32! ( print «{mk().n + ( T 1 )} {try mf(5)}», 3 ), x := f() catch 9, print «{x}»",
+            "made 1|freed 1|9",
+        ),
+        (
+            "f := fn () -> i32! ( print «{sum(mk().n + ( T 1 ), try mf(5))}», 3 ), x := f() catch 9, \
+             print «{x}»",
+            "made 1|freed 1|9",
+        ),
+    ] {
+        programs.push((program.to_string(), want));
+    }
+    for (program, want) in &programs {
+        for ty in ["t ", "i32 "] {
+            let src = format!("{defs}, {}", program.replace("T ", ty));
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout), (Some(0), printed(want)), "{src}: stderr: {stderr}");
+        }
+    }
+    // An `abort` beside the part and after it, and a part whose parse fails.
+    let ends = "made 1|freed 1|freed 40";
+    for (line, want) in [
+        ("print «{mk().n + ( T 1 )} {af(5)}»", ends),
+        ("print «{sum(mk().n + ( T 1 ), af(5))}»", ends),
+        ("x := mk().n + ( T 1 ) + mk().n + af(5)", "made 1|made 2|freed 2|freed 1|freed 40"),
+    ] {
+        for ty in ["t ", "i32 "] {
+            let line = line.replace("T ", ty);
+            let src =
+                format!("{defs}, f := fn () -> void ( c := bag(40), {line}, print «end» ), f()");
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout), (Some(1), printed(want)), "{src}: stderr: {stderr}");
+            assert!(stderr.contains("run error: stop"), "{src}: stderr: {stderr}");
+        }
+    }
+    let src = format!(
+        "{defs}, t = bool, f := fn () -> void ( c := bag(40), print «{{mk().n + ( t true )}}» ), f()"
+    );
+    let (code, stdout, stderr) = run_line(&src);
+    assert_eq!((code, stdout), (Some(1), printed(ends)), "{src}: stderr: {stderr}");
+    assert!(stderr.contains("`+` takes numbers"), "{src}: stderr: {stderr}");
+    let refused = "a line of this function is parsed only when it runs";
+    for (body, _) in &bodies {
+        let body = body.replace("T ", "t ");
+        let src = format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()");
+        assert_refused(&[(src.as_str(), refused)]);
+    }
 }
 
 /// A path read in a line parsed only when it runs, or through a record of a type the function
@@ -36351,6 +36553,418 @@ fn a_receiver_the_arguments_took_away_is_a_run_error() {
             assert_eq!(run_line(&src), (Some(1), out.to_string(), stderr), "{src}");
         }
     }
+}
+
+/// A record whose own function calls what it is given and then writes the record, and lists of such
+/// records: a name's, two in a record and one in another list.
+const IN_USE: &str = "nd := type ( \
+         x := pub mut i32, \
+         put := static pub fn (f := fn () -> i32) -> void ( k := f(), x = k ), \
+         inc := static pub fn () -> void ( x = x + 1 ), \
+         set := static pub fn (n := i32) -> void ( x = n ) \
+     ), \
+     bx := type ( \
+         v := pub mut vec mut nd, \
+         w := pub mut vec mut nd, \
+         free := static pub fn () -> void ( v.free(), w.free() ) \
+     ), \
+     a := mut vec mut nd [mut nd (1)], c := mut vec mut nd [mut nd (1)], \
+     v1 := vec mut nd [mut nd (1)], w1 := vec mut nd [mut nd (7)], b := mut bx (v1, w1), \
+     v2 := vec mut nd [mut nd (1)], w2 := vec mut nd [mut nd (7)], \
+     i1 := vec mut nd [mut nd (1)], i2 := vec mut nd [mut nd (3)], \
+     vv := mut vec mut vec mut nd [i1], to_b := &b, \
+     five := fn () -> i32 ( 5 ), \
+     grow := fn () -> i32 ( a.append(mut nd (3)), 5 )";
+
+/// ›An element of a `vec` or an `array` is written where it lies‹ [[R239]]: a call on an element is
+/// refused where something it runs may make the `vec` grow, and so move the element.
+#[test]
+fn a_call_on_an_element_of_a_list_it_may_grow_is_refused() {
+    let grown = "may grow `a` while `a[0]` is in use: call";
+    let unknown = "is not known here, and it may grow `a` while `a[0]` is in use";
+    for (body, says) in [
+        (
+            "a[0].put(grow)",
+            "error: `grow` may grow `a` while `a[0]` is in use: \
+             call `grow` first and keep what it gives, then write",
+        ),
+        ("for i in 0..2 ( a[0].put(grow) )", grown),
+        ("h := grow, a[0].put(h)", "`h` may grow `a` while `a[0]` is in use"),
+        ("one := fn () -> i32 ( grow() ), two := fn () -> i32 ( one() ), a[0].put(two)", grown),
+        ("n := mut i32 1, a[0].put(if n > 0 ( five ) else ( grow ))", grown),
+        (
+            "a[0].put(fn () -> i32 ( a.append(mut nd (3)), 5 ))",
+            "the function handed to `put` may grow `a` while `a[0]` is in use: \
+             call it first and keep what it gives, then write",
+        ),
+        (
+            "(a[0]).put(grow)",
+            "`grow` may grow what holds the value `put` works on while it is in use",
+        ),
+        (
+            "p := &a[0], p@.put(grow)",
+            "`grow` may grow what holds the value `put` works on while it is in use: \
+             call `grow` first and keep what it gives, then take the pointer again and write",
+        ),
+        ("a.at(0).put(grow)", "`grow` may grow what holds the value `put` works on while it"),
+        ("c[0].put(five), a[0].put(grow)", grown),
+        (
+            "add := fn (v := mut vec mut nd) -> i32 ( v.append(mut nd (3)), 5 ), \
+             g := fn () -> i32 ( add(a) ), a[0].put(g)",
+            "`g` may grow `a` while `a[0]` is in use",
+        ),
+        // A list reached through a pointer parameter, which may point at any.
+        (
+            "g := fn () -> i32 ( b.v.append(mut nd (3)), 5 ), \
+             h := fn (p := @ mut bx) -> void ( p@.v[0].put(g) ), h(&b)",
+            "`g` may grow what holds the value `put` works on while it is in use",
+        ),
+        // A function handed to one that calls it, one a name holds among them, and one a place of
+        // the caller's own holds.
+        (
+            "call := fn (f := fn () -> i32) -> i32 ( f() ), g := fn () -> i32 ( call(grow) ), \
+             a[0].put(g)",
+            "`g` may grow `a` while `a[0]` is in use",
+        ),
+        (
+            "call := fn (f := fn () -> i32) -> i32 ( f() ), h := mut grow, \
+             g := fn () -> i32 ( call(h) ), a[0].put(g)",
+            unknown,
+        ),
+        (
+            "g := fn () -> i32 ( h := mut five, h = grow, h() ), a[0].put(g)",
+            "`g` may grow `a` while `a[0]` is in use",
+        ),
+        // A function handed on, and one reached through a pointer to the list.
+        ("h := fn (f := fn () -> i32) -> void ( a[0].put(f) ), h(grow)", unknown),
+        ("g := fn () -> i32 ( to_b@.v.append(mut nd (3)), 5 ), b.v[0].put(g)", "may grow `b.v`"),
+        // Which function runs is known only when it runs.
+        (
+            "gr := mut fn () -> i32 ( 7 ), gr = grow, a[0].put(gr)",
+            "what `gr` does is not known here, and it may grow `a` while `a[0]` is in use: \
+             call `gr` first and keep what it gives, then write",
+        ),
+        ("d := mut dyad ?, d = grow, a[0].put(d)", unknown),
+        ("fs := vec (fn () -> i32) [grow], a[0].put(fs[0])", unknown),
+        // A list in a list, and one in a record: the place named is the one that moves.
+        (
+            "g := fn () -> i32 ( vv[0].append(mut nd (3)), 5 ), vv[0][0].put(g)",
+            "`g` may grow `vv[0]` while `vv[0][0]` is in use",
+        ),
+        (
+            "g := fn () -> i32 ( vv.append(i2), 5 ), vv[0][0].put(g)",
+            "`g` may grow `vv` while `vv[0][0]` is in use",
+        ),
+        (
+            "g := fn () -> i32 ( b.v.append(mut nd (3)), 5 ), b.v[0].put(g)",
+            "`g` may grow `b.v` while `b.v[0]` is in use",
+        ),
+        // A new value ends the memory of the old one.
+        (
+            "g := fn () -> i32 ( a = vec mut nd [mut nd (9)], 5 ), a[0].put(g)",
+            "`g` may replace or free `a` while `a[0]` is in use",
+        ),
+        (
+            "g := fn () -> i32 ( b = bx (v2, w2), 5 ), b.v[0].put(g)",
+            "`g` may replace or free `b` while `b.v[0]` is in use",
+        ),
+        (
+            "g := fn () -> i32 ( vv[0].free(), 5 ), vv[0][0].put(g)",
+            "`g` may replace or free `vv[0]` while `vv[0][0]` is in use",
+        ),
+    ] {
+        assert_refused_on_both_tiers(IN_USE, says, &[body]);
+    }
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`]: the place named is the list that
+/// moves, however the path steps from it to the value.
+#[test]
+fn a_call_on_an_element_is_refused_naming_the_list_that_moves() {
+    let records = format!(
+        "{IN_USE}, one := type ( z := pub mut i64, n := pub mut nd ), \
+         two := type ( y := pub mut i64, o := pub mut one ), n := mut nd (1), o := mut one (1, n), \
+         os := mut vec mut one [o], ts := mut vec mut two [mut two (1, o)]"
+    );
+    assert_refused_on_both_tiers(
+        &records,
+        "`g` may grow `os` while `os[0].n` is in use",
+        &["g := fn () -> i32 ( os.append(o), 5 ), os[0].n.put(g)"],
+    );
+    assert_refused_on_both_tiers(
+        &records,
+        "`g` may grow `ts` while `ts[0].o.n` is in use",
+        &["g := fn () -> i32 ( ts.append(mut two (1, o)), 5 ), ts[0].o.n.put(g)"],
+    );
+    assert_refused_on_both_tiers(
+        "nd := type ( x := pub mut i32, \
+         put := static pub fn (f := fn () -> i32) -> void ( k := f(), x = k ) ), \
+         lib := type ( z := pub i32, a := pub static mut vec mut nd [mut nd (1)], \
+         grow := pub static fn () -> i32 ( a.append(mut nd (3)), 5 ) )",
+        "`grow` may grow `lib.a` while `lib.a[0]` is in use",
+        &["lib.a[0].put(lib.grow)"],
+    );
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for a function that gives nothing
+/// to keep and one handed on as a `dyad`.
+#[test]
+fn a_call_on_an_element_is_refused_where_what_it_is_handed_gives_nothing_or_is_a_dyad() {
+    let defs = |param: &str, gives: &str, last: &str| {
+        format!(
+            "nd := type ( x := pub mut i32, \
+             put := static pub fn (f := {param}) -> void ( f(), x = 5 ) ), \
+             a := mut vec mut nd [mut nd (1)], \
+             grow := fn () -> {gives} ( a.append(mut nd (3)){last} )"
+        )
+    };
+    assert_refused_on_both_tiers(
+        &defs("fn () -> void", "void", ""),
+        "`grow` may grow `a` while `a[0]` is in use: \
+         call `grow` before `put` is called, or after it",
+        &["a[0].put(grow)"],
+    );
+    assert_refused_on_both_tiers(
+        &defs("dyad", "i32", ", 5"),
+        "what `put` does is not known here, and it may grow `a` while `a[0]` is in use",
+        &["a[0].put(grow)"],
+    );
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for a list and a function of an
+/// imported file, whose names are the file's own.
+#[test]
+fn a_call_on_an_element_of_an_imported_list_is_refused_as_one_of_the_program_s_own() {
+    let list = "import file «tests/fixtures/grows_list.logos»";
+    let both = format!("import file «tests/fixtures/imports_grows_list.logos», {list}");
+    let grown = "may grow `a` while `a[0]` is in use";
+    assert_refused_on_both_tiers(
+        list,
+        grown,
+        &[
+            "a[0].put(grow)",
+            "g := fn () -> i32 ( grow() ), a[0].put(g)",
+            "g := fn () -> i32 ( a.append(mut nd (3)), 5 ), a[0].put(g)",
+        ],
+    );
+    assert_refused_on_both_tiers(&both, grown, &["a[0].put(grow_there)"]);
+    assert_runs_on_both_tiers(
+        &format!("{list}, c := mut vec mut nd [mut nd (1)]"),
+        &[("c[0].put(grow), print «{c[0].x} {a.size}»", "5 2\n")],
+    );
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for a function that calls one it
+/// is not given.
+#[test]
+fn a_call_on_an_element_that_calls_a_function_a_name_holds_is_refused() {
+    assert_refused_on_both_tiers(
+        "gr := mut fn () -> i32 ( 5 ), nd := type ( x := pub mut i32, \
+         put := static pub fn () -> void ( k := gr(), x = k ) ), \
+         a := mut vec mut nd [mut nd (1)]",
+        "what `put` does is not known here, and it may grow `a` while `a[0]` is in use: \
+         do that before `put` is called, or after it",
+        &["a[0].put()"],
+    );
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for functions that call themselves
+/// or each other, where the growing may be read after the call it refuses.
+#[test]
+fn a_call_on_an_element_is_refused_where_the_growing_is_read_after_it() {
+    let says = "may grow `a` while `a[0]` is in use";
+    let defs = format!("{IN_USE}, n := mut i32 0");
+    assert_refused_on_both_tiers(
+        &defs,
+        says,
+        &[
+            "h := fn () -> i32 ( n = n + 1, if n < 3 ( a[0].put(h) ), a.append(mut nd (2)), 5 ), \
+             h()",
+            "h := fn () -> i32 ( n = n + 1, a.append(mut nd (2)), if n < 3 ( a[0].put(h) ), 5 ), \
+             h()",
+        ],
+    );
+    // The body of `q` has ended before `p`, which it calls, is read to the growing.
+    let last = "t := type ( x := pub i32, \
+                p := static pub fn (n := i32) -> i32 ( \
+                if n > 0 ( t.q(n - 1) ), a.append(mut nd (2)), 5 ), \
+                q := static pub fn (n := i32) -> i32 ( if n > 0 ( t.p(n - 1) ), 5 ) ), \
+                g := fn () -> i32 ( t.q(3) )";
+    assert_refused_on_both_tiers(&format!("{defs}, {last}"), says, &["a[0].put(g)"]);
+    let pair = "t := type ( x := pub i32, \
+                p := static pub fn (n := i32) -> i32 ( if n == 0 ( 5 ) else ( t.q(n - 1) ) ), \
+                q := static pub fn (n := i32) -> i32 ( \
+                a.append(mut nd (2)), if n == 0 ( 5 ) else ( t.p(n - 1) ) ) ), \
+                g := fn () -> i32 ( t.p(3) )";
+    assert_refused_on_both_tiers(&format!("{defs}, {pair}"), says, &["a[0].put(g)"]);
+    // The call stands in the first of the two, and the second grows the list.
+    let within = "t := type ( x := pub i32, \
+                  p := static pub fn () -> i32 ( \
+                  n = n + 1, if n < 3 ( g := fn () -> i32 ( t.q() ), a[0].put(g) ), 5 ), \
+                  q := static pub fn () -> i32 ( \
+                  a.append(mut nd (2)), if n < 3 ( t.p() ) else ( 5 ) ) )";
+    assert_refused(&[(&format!("{defs}, {within}"), says)]);
+    assert_runs_on_both_tiers(
+        &defs,
+        &[(
+            "h := fn () -> i32 ( n = n + 1, if n < 3 ( a[0].put(h) ), 5 ), k := h(), \
+             print «{a[0].x} {n}»",
+            "5 3\n",
+        )],
+    );
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for a `free` no line calls: that
+/// of a value whose scope ends, or that another value takes the place of.
+#[test]
+fn a_free_that_may_grow_the_list_an_element_in_use_lies_in_is_refused() {
+    let defs = format!(
+        "{IN_USE}, bag := type ( n := pub mut i32, \
+         free := static pub fn () -> void ( a.append(mut nd (2)) ) ), d := mut bag (1)"
+    );
+    assert_refused_on_both_tiers(
+        &defs,
+        "`g` may grow `a` while `a[0]` is in use",
+        &[
+            "g := fn () -> i32 ( t := mut bag (1), 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( d = bag (2), 5 ), a[0].put(g)",
+            "bs := mut vec mut bag [mut bag (1)], \
+             g := fn () -> i32 ( bs = vec mut bag [], 5 ), a[0].put(g)",
+        ],
+    );
+    // A union ends the member it held where another is written, on any step of the path.
+    let union = |members: &str, held: &str| {
+        format!("{defs}, u := type union ( {members}, i := mut i32 ), y := mut u, {held}")
+    };
+    assert_refused_on_both_tiers(
+        &union("b := mut bag", "y.b = bag (1)"),
+        "`g` may grow `a` while `a[0]` is in use",
+        &[
+            "g := fn () -> i32 ( y.i = 4, 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( y.b.n = 4, 5 ), a[0].put(g)",
+        ],
+    );
+    assert_refused_on_both_tiers(
+        &union("v := mut vec mut nd", "y.v = v2"),
+        "`g` may replace or free `y` while `y.v[0]` is in use",
+        &["g := fn () -> i32 ( y.i = 4, 5 ), y.v[0].put(g)"],
+    );
+    assert_runs_on_both_tiers(
+        &union("l := mut i64", "y.l = 1"),
+        &[("g := fn () -> i32 ( y.i = 4, 5 ), a[0].put(g), print «{a[0].x} {y.i}»", "5 4\n")],
+    );
+}
+
+/// As [`a_free_that_may_grow_the_list_an_element_in_use_lies_in_is_refused`], for the end of a
+/// `dyad`: whose `free` that runs is known only by what it holds at run.
+#[test]
+fn a_call_on_an_element_is_refused_where_a_dyad_may_end_meanwhile() {
+    let defs = format!(
+        "{IN_USE}, bag := type ( n := pub mut i32, \
+         free := static pub fn () -> void ( a.append(mut nd (2)) ) ), one := dyad (i32 5), \
+         x := mut dyad ?, x = bag (1), vd := mut vec dyad [], vd.append(bag (1)), \
+         m := mut hashmap i32 -> dyad, m.set(1, dyad (bag (1))), \
+         ma := mut vec mut hashmap i32 -> dyad [m]"
+    );
+    assert_refused_on_both_tiers(
+        &defs,
+        "`g` ends a `dyad`, and the `free` of what that holds may grow `a` while `a[0]` is in \
+         use: call `g` first and keep what it gives, then write",
+        &[
+            "g := fn () -> i32 ( x = i32 4, 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( y := mut dyad ?, y = x, 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( vd = vec dyad [], 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( m[1] = one, 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( m.set(1, one), 5 ), a[0].put(g)",
+        ],
+    );
+    // The value `set` replaces ends inside the call, so the map is changed under its own name.
+    assert_refused_on_both_tiers(
+        &defs,
+        "`set` ends a `dyad`, and the `free` of what that holds may grow `ma` while `ma[0]` is \
+         in use: call `set` on a value with a name of its own, then write it back",
+        &["ma[0].set(1, one)"],
+    );
+    assert_runs_on_both_tiers(
+        &defs,
+        &[("e := mut ma[0], e.set(1, one), ma[0] = e, print «{ma[0][1]} {a.size}»", "5 4\n")],
+    );
+    assert_runs_on_both_tiers(
+        &format!(
+            "{IN_USE}, m := mut hashmap i32 -> i32, m.set(1, 4), \
+             ms := mut vec mut hashmap i32 -> i32 [m]"
+        ),
+        &[("ms[0].set(1, 5), print «{ms[0][1]}»", "5\n")],
+    );
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for what leaves the element where
+/// it is.
+#[test]
+fn a_call_on_an_element_runs_where_nothing_it_runs_moves_the_element() {
+    assert_runs_on_both_tiers(
+        IN_USE,
+        &[
+            ("a[0].put(five), print «{a[0].x}»", "5\n"),
+            ("a[0].inc(), print «{a[0].x}»", "2\n"),
+            ("g := fn () -> i32 ( a[0].x + 6 ), a[0].put(g), print «{a[0].x}»", "7\n"),
+            // Another list grows, a name's or the function's own.
+            ("c[0].put(grow), print «{c[0].x} {a.size}»", "5 2\n"),
+            (
+                "g := fn () -> i32 ( t := mut vec mut nd [], t.append(mut nd (4)), t[0].x ), \
+                 a[0].put(g), print «{a[0].x}»",
+                "4\n",
+            ),
+            (
+                "add := fn (v := mut vec mut nd) -> i32 ( v.append(mut nd (3)), 5 ), \
+                 g := fn () -> i32 ( add(c) ), a[0].put(g), print «{a[0].x} {c.size}»",
+                "5 2\n",
+            ),
+            ("vv[0].append(mut nd (3)), print «{vv[0].size}»", "2\n"),
+            // The value lies in no list, or in an `array`, which never moves.
+            ("r := mut nd (1), r.put(grow), print «{r.x} {a.size}»", "5 2\n"),
+            ("l := array mut nd [mut nd (1)], l[0].put(grow), print «{l[0].x}»", "5\n"),
+            // The list has grown before the function starts.
+            ("a[0].set(grow()), print «{a[0].x}»", "5\n"),
+            ("k := grow(), a[0].x = k, print «{a[0].x}»", "5\n"),
+        ],
+    );
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for an element that is written
+/// whole: it keeps its place, and what lies in a list it owned does not.
+#[test]
+fn an_element_written_whole_is_refused_only_under_a_value_in_a_list_it_owns() {
+    let defs = "pt := type ( x := pub mut i32, \
+                    put := static pub fn (f := fn () -> i32) -> void ( k := f(), x = k ) ), \
+                nd := type ( x := pub mut i32, xs := pub mut vec mut pt, \
+                    free := static pub fn () -> void ( xs.free() ), \
+                    put := static pub fn (f := fn () -> i32) -> void ( k := f(), x = k ) ), \
+                mk := fn (n := i32) -> nd ( \
+                    t := mut nd, t.xs = vec mut pt [mut pt (n), mut pt (n)], t.x = n, t ), \
+                a := mut vec mut nd [mk(1), mk(2)], \
+                other := fn () -> i32 ( a[1] = mk(7), 5 ), \
+                whole := fn () -> i32 ( a[0] = mk(7), 5 ), \
+                inner := fn () -> i32 ( a[0].xs.append(mut pt (3)), 5 )";
+    assert_refused_on_both_tiers(
+        defs,
+        "`whole` may replace or free `a[0]` while `a[0].xs[1]` is in use",
+        &["a[0].xs[1].put(whole)"],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`inner` may grow `a[0].xs` while `a[0].xs[1]` is in use",
+        &["a[0].xs[1].put(inner)"],
+    );
+    // The compiler takes no function that works on a list in an element.
+    assert_runs(&[
+        (format!("{defs}, a[0].put(other), print «{{a[0].x}} {{a[1].x}}»"), "5 7\n"),
+        (format!("{defs}, a[0].put(inner), print «{{a[0].x}} {{a[0].xs.size}}»"), "5 3\n"),
+    ]);
+    assert_runs_on_both_tiers(
+        &format!("{IN_USE}, g := fn () -> i32 ( a[0] = mut nd (7), 5 )"),
+        &[("a[0].put(g), print «{a[0].x}»", "5\n")],
+    );
 }
 
 /// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]: a `static` function that writes its own

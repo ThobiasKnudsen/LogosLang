@@ -480,6 +480,9 @@ impl<'a> Parser<'a> {
             });
         }
         with.extend(args);
+        if self.takes_this(f) {
+            self.refuse_ended_under(f, name, left.start, &with)?;
+        }
         if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }
@@ -1909,8 +1912,12 @@ impl<'a> Parser<'a> {
         if writes {
             // SAFETY: `node` is the place just built.
             unsafe {
-                crate::identities::union::select_along(self.types, node);
-                crate::identities::slots::writes_along(self.types, node);
+                let mut selected = Vec::new();
+                crate::identities::union::select_along(self.types, node, &mut selected);
+                selected.extend(crate::identities::slots::writes_along(self.types, node));
+                for union in selected {
+                    self.note_memory_ended(union);
+                }
             }
         }
         let node = if writes || dotted {
