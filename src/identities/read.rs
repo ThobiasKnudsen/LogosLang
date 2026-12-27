@@ -1286,7 +1286,8 @@ unsafe fn folded_records(types: &Core, at: DyadPtr, pointer: DyadPtr) -> Vec<Dya
         if bindings.contains(&field) {
             break;
         }
-        // The fields lie in the order of their bytes, and an empty one holds no field.
+        // Of the fields that start there or before, the last as written: with `offset` they may
+        // overlay or stand out of order, and another may be the one meant.
         let Some((step, byte)) = instance::field_offsets(ty).filter(|f| f.1 <= offset).last()
         else {
             break;
@@ -1361,6 +1362,19 @@ pub(crate) unsafe fn run_ahead(types: &Core, node: DyadPtr) -> Option<Vec<Ahead>
     }
     ahead.extend(arguments.into_iter().rev());
     Some(ahead)
+}
+
+/// Whether following the path `node` again finds its place wherever it lies by then, `holders` being
+/// what [`holders`] gives for it: no step goes through an address that the program took, which a
+/// place keeps or a call gave.
+///
+/// # Safety
+/// As `place_of`.
+pub(crate) unsafe fn is_found_again(types: &Core, node: DyadPtr, holders: &Holders) -> bool {
+    let is_address = |ahead: &Ahead| matches!(*ahead, Ahead::Value(v) if super::numtype::is_pointer_type(output_type(types, v)));
+    !holders.kept_pointer
+        && !holders.roots.contains(&std::ptr::null_mut())
+        && run_ahead(types, node).is_some_and(|ahead| !ahead.iter().any(is_address))
 }
 
 /// What `at`, a node on the path to a place, finds its own place through: what it hands on, the

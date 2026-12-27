@@ -621,22 +621,53 @@ unsafe fn tag_at(at: *const u8) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
-/// The room of the union value at `at`, for the member `node` reads: its tag set by a write,
-/// which ends the member held before it and empties the room, checked by every other use, and
+/// Whether the member node `node` writes its member into a union that may hold another, whose end
+/// runs something.
+///
+/// # Safety
+/// `node` must be a member node from [`build_member`].
+unsafe fn ends_another(types: &Core, node: DyadPtr) -> bool {
+    use super::drop_model::{teardown_of_type, Teardown};
+    let (union, _, access) = member_parts(node);
+    access == Access::Write && teardown_of_type(types, union) != Teardown::Nothing
+}
+
+/// Ends the member the union value at `at` holds, where `node` writes another: the union holds none
+/// from then on, as a name's place is empty while the value it held ends. Whether that ran a
+/// `free` body, which may have moved or written the union.
+///
+/// # Safety
+/// As [`enter`].
+unsafe fn leave(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<bool, RunError> {
+    let (union, tag, _) = member_parts(node);
+    if at.is_null() {
+        return Err(RunError::NullPointer);
+    }
+    if tag_at(at) == tag || held(at).is_none() {
+        return Ok(false);
+    }
+    let size = meta::size_bytes_of(union) as usize;
+    // Words of the widest alignment a member asks.
+    let mut left = vec![0u128; size.div_ceil(size_of::<u128>())];
+    std::ptr::copy_nonoverlapping(at, left.as_mut_ptr().cast(), size);
+    std::ptr::write_bytes(at, 0, size);
+    super::drop_model::end_of_type(rt, union, left.as_mut_ptr() as i64)
+}
+
+/// The room of the union value at `at`, for the member `node` reads: emptied and its tag set by a
+/// write, once [`leave`] ended the member held before it, the tag checked by every other use, and
 /// set to hold none by a take. The one step both tiers take.
 ///
 /// # Safety
 /// `node` must be a member node from [`build_member`], `at` the address of a value of its union.
-unsafe fn enter(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<i64, RunError> {
+unsafe fn enter(node: DyadPtr, at: *mut u8) -> Result<i64, RunError> {
     let (union, tag, access) = member_parts(node);
     if at.is_null() {
         return Err(RunError::NullPointer);
     }
     if access == Access::Write {
         if tag_at(at) != tag {
-            super::drop_model::end_of_type(rt, union, at as i64)?;
-            let room = meta::size_bytes_of(union) as usize - TAG_BYTES;
-            std::ptr::write_bytes(at.add(TAG_BYTES), 0, room);
+            std::ptr::write_bytes(at, 0, meta::size_bytes_of(union) as usize);
             std::ptr::copy_nonoverlapping(tag.to_le_bytes().as_ptr(), at, TAG_BYTES);
         }
     } else if tag_at(at) != tag {
@@ -654,8 +685,18 @@ unsafe fn enter(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<i64, Run
 fn run_member(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a member node, whose base runs to the address of a value of its union.
     unsafe {
-        let at = rt.run(base_in(node))?;
-        enter(rt, node, at as usize as *mut u8)
+        let base = base_in(node);
+        if member_parts(node).2 != Access::Write {
+            let at = rt.run(base)?;
+            return enter(node, at as usize as *mut u8);
+        }
+        let path = rt.run_path(base)?;
+        loop {
+            let at = rt.with_ahead(path.clone(), |rt| rt.run(base))? as usize as *mut u8;
+            if !leave(rt, node, at)? {
+                return enter(node, at);
+            }
+        }
     }
 }
 
@@ -701,17 +742,35 @@ unsafe extern "C" fn compiled_holds(ctx: *mut crate::run::Context, node: DyadPtr
 fn lower_member(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run_member`].
     unsafe {
-        let at = lw.lower(base_in(node))?;
-        let node = lw.node_addr(node);
-        lw.call_seed(compiled_enter as *const () as usize, &[node, at])
+        let base = base_in(node);
+        let step = lw.node_addr(node);
+        if !ends_another(lw.types(), node) {
+            let at = lw.lower(base)?;
+            return lw.call_seed(compiled_enter as *const () as usize, &[step, at]);
+        }
+        let path = lw.lower_path(base)?;
+        let mut found = None;
+        lw.repeat(|lw| {
+            let at = lw.with_ahead(&path, |lw| lw.lower(base))?;
+            found = Some(at);
+            lw.call_seed(compiled_leave as *const () as usize, &[step, at])
+        })?;
+        let at = found.ok_or(CompileError::Internal("the union was not found"))?;
+        lw.call_seed(compiled_enter as *const () as usize, &[step, at])
     }
+}
+
+/// # Safety
+/// As [`compiled_enter`].
+unsafe extern "C" fn compiled_leave(ctx: *mut crate::run::Context, node: DyadPtr, at: i64) -> i64 {
+    crate::run::interpret_step(ctx, |rt| leave(rt, node, at as usize as *mut u8).map(i64::from))
 }
 
 /// # Safety
 /// Called only by compiled code, with its context, a member node `lower_member` baked and the
 /// address of a value of its union.
 unsafe extern "C" fn compiled_enter(ctx: *mut crate::run::Context, node: DyadPtr, at: i64) -> i64 {
-    crate::run::interpret_step(ctx, |rt| enter(rt, node, at as usize as *mut u8))
+    crate::run::interpret_step(ctx, |_| enter(node, at as usize as *mut u8))
 }
 
 /// # Safety

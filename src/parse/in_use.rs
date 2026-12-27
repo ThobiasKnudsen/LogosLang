@@ -349,6 +349,12 @@ impl<'a> Parser<'a> {
         if holders.within.is_empty() || holders.roots.is_empty() {
             return Ok(());
         }
+        // A map's own `set` finds the map again after each `free` it runs.
+        if crate::identities::hashmap::value_of_set(types, f).is_some()
+            && crate::identities::read::is_found_again(types, args[0], &holders)
+        {
+            return Ok(());
+        }
         let places = places_written(path_around(self.cx.source, at), name).unwrap_or_default();
         let args: Rc<[DyadPtr]> = args.into();
         for (g, function, handed) in asked {

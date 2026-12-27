@@ -9,7 +9,7 @@
 use crate::dyad::DyadPtr;
 use crate::run::{RunError, RunFn, Runtime};
 
-use super::assign::{put, take};
+use super::assign::put;
 use super::callable::{self, Callables};
 use super::numtype::{apply_arith, apply_compare, apply_negate, ArithOp, CmpOp, LogicOp, NumType};
 use super::read::{carry_of, Carry};
@@ -281,13 +281,14 @@ fn store_bytes_run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// `carry`.
 unsafe fn put_into(rt: &mut Runtime, node: DyadPtr, carry: Carry) -> Result<i64, RunError> {
     let (lhs, rhs) = operands(node);
-    let taken = take(rt, carry, rhs)?;
-    let slot = super::pointer::place_addr(rt, lhs)?;
-    if slot.is_null() {
-        return Err(RunError::Uninitialized);
-    }
-    put(carry, slot, taken);
-    Ok(taken)
+    super::drop_model::store_over(rt, carry, rhs, |rt, taken| {
+        let slot = super::pointer::place_addr(rt, lhs)?;
+        if slot.is_null() {
+            return Err(RunError::Uninitialized);
+        }
+        put(carry, slot, taken);
+        Ok(taken)
+    })
 }
 
 /// A function item coerces to the `RunFn` pointer in a const array.

@@ -596,7 +596,8 @@ pub struct Runtime<'a> {
 
 /// What a node of a path gave when it ran ahead of the path's place
 /// ([`crate::identities::read::run_ahead`]).
-enum Ran {
+#[derive(Clone)]
+pub(crate) enum Ran {
     Value(i64),
     /// The argument block of a finder's call, its receiver not found yet.
     Arguments(Vec<i64>),
@@ -1886,7 +1887,7 @@ impl<'a> Runtime<'a> {
     ///
     /// # Safety
     /// `receiver` must be a reduced dyad from the store.
-    unsafe fn run_ahead(
+    pub(crate) unsafe fn run_ahead(
         &mut self,
         receiver: DyadPtr,
     ) -> Result<Option<Vec<(DyadPtr, Ran)>>, RunError> {
@@ -1899,6 +1900,10 @@ impl<'a> Runtime<'a> {
             ran.push(match step {
                 Ahead::Value(node) => (self.types.through(node), Ran::Value(self.run(node)?)),
                 Ahead::Arguments { call, finder } => {
+                    if let Some(values) = self.ran_arguments(call) {
+                        ran.push((call, Ran::Arguments(values)));
+                        continue;
+                    }
                     let block = by_copy::block(self.types, finder);
                     let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
                     let mut values = vec![0i64; block.words];
@@ -1913,9 +1918,25 @@ impl<'a> Runtime<'a> {
         Ok(Some(ran))
     }
 
+    /// Runs what the path `place` runs before its place is found, a value that no place holds
+    /// included, so [`Self::with_ahead`] finds that place as often as a write asks.
+    ///
+    /// # Safety
+    /// As [`Self::run_ahead`].
+    pub(crate) unsafe fn run_path(
+        &mut self,
+        place: DyadPtr,
+    ) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
+        if let Some(ran) = self.run_ahead(place)? {
+            return Ok(ran);
+        }
+        let value = crate::identities::scope::value_node(self.types, place);
+        Ok(vec![(self.types.through(value), Ran::Value(self.run(value)?))])
+    }
+
     /// Runs `find`, which finds the place whose path ran `ahead`: each node of it takes what it
     /// gave then.
-    fn with_ahead<T>(
+    pub(crate) fn with_ahead<T>(
         &mut self,
         ahead: Vec<(DyadPtr, Ran)>,
         find: impl FnOnce(&mut Self) -> Result<T, RunError>,

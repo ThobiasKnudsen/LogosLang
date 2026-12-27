@@ -36817,6 +36817,15 @@ fn a_free_that_may_grow_the_list_an_element_in_use_lies_in_is_refused() {
         &union("l := mut i64", "y.l = 1"),
         &[("g := fn () -> i32 ( y.i = 4, 5 ), a[0].put(g), print «{a[0].x} {y.i}»", "5 4\n")],
     );
+    // The write selects a member of the outer union too, so what that one held ends.
+    assert_refused_on_both_tiers(
+        &format!(
+            "{defs}, u1 := type union ( i := mut i32, j := mut i32 ), \
+             u2 := type union ( o := mut u1, b := mut bag ), y := mut u2, y.b = bag (1)"
+        ),
+        "`g` may grow `a` while `a[0]` is in use",
+        &["g := fn () -> i32 ( y.o.i = 4, 5 ), a[0].put(g)"],
+    );
 }
 
 /// As [`a_free_that_may_grow_the_list_an_element_in_use_lies_in_is_refused`], for the end of a
@@ -36842,17 +36851,17 @@ fn a_call_on_an_element_is_refused_where_a_dyad_may_end_meanwhile() {
             "g := fn () -> i32 ( m.set(1, one), 5 ), a[0].put(g)",
         ],
     );
-    // The value `set` replaces ends inside the call, so the map is changed under its own name.
-    assert_refused_on_both_tiers(
-        &defs,
-        "`set` ends a `dyad`, and the `free` of what that holds may grow `ma` while `ma[0]` is \
-         in use: call `set` on a value with a name of its own, then write it back",
-        &["ma[0].set(1, one)"],
-    );
+    // A map's own `set` finds the map again after the `free`, unless the way there is an address.
     assert_runs_on_both_tiers(
         &defs,
-        &[("e := mut ma[0], e.set(1, one), ma[0] = e, print «{ma[0][1]} {a.size}»", "5 4\n")],
+        &[
+            ("ma[0].set(1, one), print «{ma[0][1]} {a.size}»", "5 4\n"),
+            ("e := mut ma[0], e.set(1, one), ma[0] = e, print «{ma[0][1]} {a.size}»", "5 4\n"),
+        ],
     );
+    let says = "`set` ends a `dyad`, and the `free` of what that holds may grow what holds the value \
+                `set` works on while it is in use: call `set` on a value with a name of its own, then";
+    assert_refused_on_both_tiers(&defs, says, &["p := &ma[0], p@.set(1, one)"]);
     assert_runs_on_both_tiers(
         &format!(
             "{IN_USE}, m := mut hashmap i32 -> i32, m.set(1, 4), \
@@ -39330,6 +39339,206 @@ fn a_map_ends_the_value_it_displaces_before_it_writes() {
         "freed 1\nfreed 1\nfreed 3\nend\n",
     ));
     assert_runs_on_any_heap(&cases);
+}
+
+/// What the `free` of a `bag` may change while `armed`: `does` runs once, in the write that displaces
+/// the `bag` at `ma[0][1]`.
+fn displacing(does: &str) -> String {
+    format!(
+        "armed := mut false, one := dyad (i32 5), h := type hashmap i32 -> mut dyad, \
+         em := mut hashmap i32 -> mut dyad, ma := mut vec mut h [], \
+         mm := mut hashmap i32 -> mut h, ll := mut vec mut vec mut h [], \
+         r := type ( h := pub mut hashmap i32 -> mut dyad ), rs := mut vec mut r [], \
+         u := type union ( i := mut i32, d := mut dyad ), us := mut vec mut u [], \
+         z := mut u, z.i = 1, \
+         bag := type ( n := pub mut i32, free := static pub fn () -> void ( \
+             print «freed {{n}}», if armed ( armed = false, {does} ) ) ), \
+         m := mut hashmap i32 -> mut dyad, b := dyad (bag (1)), m.set(1, b), ma.append(m)"
+    )
+}
+
+/// A write finds its place again once the `free` of the value it displaces has run: that may have
+/// made a list or a table on the way there grow (›`=` sits beside `:=`, and returns nothing‹
+/// [[R277]], ›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]).
+#[test]
+fn a_write_finds_its_place_again_after_the_free_it_runs() {
+    // A map's own end frees none of its values, so the last `bag` that ends is `b`'s.
+    let grown = displacing("for i in 0..4 ( ma.append(em) )");
+    assert_bodies_run_on_any_heap(
+        &grown,
+        &[
+            (
+                true,
+                "armed = true, ma[0][1] = one, print «{ma[0][1]} {ma.size}»",
+                "freed 1\n5 5\nfreed 1\n",
+            ),
+            (
+                true,
+                "armed = true, ma[0].set(1, one), print «{ma[0][1]} {ma.size}»",
+                "freed 1\n5 5\nfreed 1\n",
+            ),
+            (true, "ma[0][1] = one, print «{ma[0][1]} {ma.size}»", "freed 1\n5 1\nfreed 1\n"),
+            (true, "ma[0].set(1, one), print «{ma[0][1]} {ma.size}»", "freed 1\n5 1\nfreed 1\n"),
+            // A new key displaces nothing.
+            (true, "ma[0].set(2, one), print «{ma[0][2]} {ma.size}»", "5 1\nfreed 1\n"),
+        ],
+    );
+    let table = "for i in 10..200 ( ma[0].set(i, one) )";
+    assert_bodies_run_on_any_heap(
+        &displacing(table),
+        &[
+            (
+                true,
+                "armed = true, ma[0][1] = one, print «{ma[0][1]} {ma[0][199]}»",
+                "freed 1\n5 5\nfreed 1\n",
+            ),
+            (
+                true,
+                "armed = true, ma[0].set(1, one), print «{ma[0][1]} {ma[0][199]}»",
+                "freed 1\n5 5\nfreed 1\n",
+            ),
+        ],
+    );
+    assert_bodies_run_on_any_heap(
+        &format!("{}, mm.set(7, m)", displacing("for i in 10..200 ( mm.set(i, em) )")),
+        &[(true, "armed = true, (mm[7])[1] = one, print «{(mm[7])[1]}»", "freed 1\n5\nfreed 1\n")],
+    );
+    assert_bodies_run_on_any_heap(
+        &format!(
+            "{}, ll.append(ma)",
+            displacing("for i in 0..4 ( ll[0].append(em) ), for i in 0..4 ( ll.append(ma) )")
+        ),
+        &[(
+            true,
+            "armed = true, ll[0][0][1] = one, print «{ll[0][0][1]} {ll[0].size} {ll.size}»",
+            "freed 1\n5 5 5\nfreed 1\n",
+        )],
+    );
+    assert_bodies_run_on_any_heap(
+        &format!("{}, rs.append(r (m))", displacing("for i in 0..9 ( rs.append(r (em)) )")),
+        &[(
+            true,
+            "armed = true, (rs[0].h)[1] = one, print «{(rs[0].h)[1]} {rs.size}»",
+            "freed 1\n5 10\nfreed 1\n",
+        )],
+    );
+    // Writing a member of a union ends the member it held.
+    assert_bodies_run_on_any_heap(
+        &format!(
+            "{}, y := mut u, y.d = b, us.append(y)",
+            displacing("for i in 0..9 ( us.append(z) )")
+        ),
+        &[
+            (
+                true,
+                "armed = true, us[0].i = 4, print «{us[0].i} {us.size}»",
+                "freed 1\n4 10\nfreed 1\nfreed 1\n",
+            ),
+            (
+                true,
+                "armed = true, us[0].d = one, print «{us[0].d} {us.size}»",
+                "freed 1\n5 10\nfreed 1\nfreed 1\n",
+            ),
+        ],
+    );
+}
+
+/// The way to a write's place runs once, whatever the write displaces there.
+#[test]
+fn a_write_that_displaces_a_value_runs_its_path_once() {
+    let defs = format!(
+        "{PRINTING_BAG}, \
+         w := type ( b := pub mut bag, k := pub mut i32, free := static pub fn () -> void ( b.free() ) ), \
+         mw := fn (n := i32) -> w ( t := mut w, t.b = bag (n), t.k = n, t ), \
+         xs := mut vec mut w [mw(1)], \
+         i0 := fn () -> i32 ( print «i», 0 ), g := fn () -> i32 ( print «g», 2 ), \
+         at := fn () -> @mut w ( print «at», &xs[0] ), \
+         one := dyad (i32 5), m := mut hashmap i32 -> mut dyad, m.set(2, one), \
+         ma := mut vec mut hashmap i32 -> mut dyad [m]"
+    );
+    assert_bodies_run_on_any_heap(
+        &defs,
+        &[
+            (true, "xs[i0()].b = bag (g()), print «{xs[0].b.n}»", "g\ni\nfreed 1\n2\nfreed 2\n"),
+            (true, "xs[i0()].k = 5, print «{xs[0].k}»", "i\n5\nfreed 1\n"),
+            (true, "at()@.b = bag (2), print «{xs[0].b.n}»", "at\nfreed 1\n2\nfreed 2\n"),
+            (true, "ma[i0()].set(g(), one), print «{ma[0][2]}»", "i\ng\n5\nfreed 1\n"),
+            (true, "ma[i0()][g()] = one, print «{ma[0][2]}»", "g\ni\n5\nfreed 1\n"),
+        ],
+    );
+    assert_bodies_run_on_any_heap(
+        &format!(
+            "{PRINTING_BAG}, u := type union ( i := mut i32, b := mut bag ), y := mut u, \
+             us := mut vec mut u [], y.b = bag (7), us.append(y), \
+             i0 := fn () -> i32 ( print «i», 0 ), g := fn () -> i32 ( print «g», 2 )"
+        ),
+        &[(true, "us[i0()].i = g(), print «{us[0].i}»", "g\ni\nfreed 7\n2\nfreed 7\n")],
+    );
+}
+
+/// What the `free` of a displaced value wrote into the place is displaced too, and ends before the
+/// write (›`=` sits beside `:=`, and returns nothing‹ [[R277]]).
+#[test]
+fn a_write_ends_what_the_free_it_runs_wrote_there() {
+    let other = "armed := mut false, one := dyad (i32 5), other := type ( k := pub mut i32, \
+                 free := static pub fn () -> void ( print «other {k}» ) )";
+    let entry = format!(
+        "{other}, m := mut hashmap i32 -> mut dyad, o := dyad (other (9)), \
+         bag := type ( n := pub mut i32, free := static pub fn () -> void ( \
+             print «freed {{n}}», if armed ( armed = false, m.set(1, o) ) ) ), \
+         m.set(1, dyad (bag (1)))"
+    );
+    let ends = "freed 1\nfreed 1\nother 9\n5\nother 9\n";
+    assert_bodies_run_on_any_heap(
+        &entry,
+        &[
+            (true, "armed = true, m[1] = one, print «{m[1]}»", ends),
+            (true, "armed = true, m.set(1, one), print «{m[1]}»", ends),
+        ],
+    );
+    let name = format!(
+        "{other}, d := mut dyad ?, bag := type ( n := pub mut i32, \
+         free := static pub fn () -> void ( print «freed {{n}}», d = dyad (other (9)) ) ), \
+         d = dyad (bag (1)), d = one, print «end»"
+    );
+    assert_runs_on_any_heap(&[(name, "freed 1\nother 9\nend\n")]);
+}
+
+/// Where the `free` ends the element the write goes to, or fails, the write stops with that error
+/// and the value it was to write ends once.
+#[test]
+fn a_write_whose_place_its_free_ends_ends_the_value_it_takes() {
+    let new =
+        "nw := type ( k := pub mut i32, free := static pub fn () -> void ( print «new {k}» ) ), \
+               mk := fn () -> dyad ( dyad (nw (2)) )";
+    for (does, why) in [
+        ("ma = vec mut h []", "the index is at or past the vec's size"),
+        ("em[7] = one", "the map holds no value at this key"),
+    ] {
+        for write in ["ma[0][1] = mk()", "ma[0].set(1, mk())"] {
+            for compiled in ["", "f.compile(), "] {
+                let src = format!(
+                    "{}, {new}, f := fn () -> void ( armed = true, {write} ), {compiled}f()",
+                    displacing(does)
+                );
+                let (code, stdout, stderr) = run_line(&src);
+                assert_eq!(code, Some(1), "{src}: {stderr}");
+                assert!(stderr.contains(why), "{src}: {stderr}");
+                let count = |line: &str| stdout.lines().filter(|l| *l == line).count();
+                let made = if write.contains("set") { 2 } else { 1 };
+                assert_eq!((count("freed 1"), count("new 2")), (2, made), "{src}: {stdout}");
+            }
+        }
+    }
+}
+
+/// A map whose values are not `mut` names `set` in the refusal of a write, and that `set` runs.
+#[test]
+fn the_set_a_refused_write_names_runs() {
+    let defs = "one := dyad (i32 5), m := mut hashmap i32 -> dyad, m.set(1, one), \
+                ma := mut vec mut hashmap i32 -> dyad [m]";
+    assert_refused_on_both_tiers(defs, "m.set(k, ", &["ma[0][1] = one"]);
+    assert_runs_on_both_tiers(defs, &[("ma[0].set(1, one), print «{ma[0][1]}»", "5\n")]);
 }
 
 /// A new node that no cell takes ends with its value.

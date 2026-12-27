@@ -166,7 +166,10 @@ unsafe fn end_after<T>(
     value: Result<T, RunError>,
     ends: &[DyadPtr],
 ) -> Result<T, RunError> {
-    let ended = ends.iter().rev().try_for_each(|&place| super::drop_model::end_held(rt, place));
+    let ended = ends.iter().rev().try_for_each(|&place| {
+        // SAFETY: the caller's contract.
+        unsafe { super::drop_model::end_held(rt, place) }.map(|_| ())
+    });
     match (value, ended) {
         (Err(fault), _) if !matches!(fault, RunError::Return(_)) => Err(fault),
         (_, Err(e)) => Err(e),

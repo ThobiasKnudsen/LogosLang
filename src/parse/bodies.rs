@@ -3167,6 +3167,16 @@ impl<'a> Parser<'a> {
                 out,
             ));
         }
+        // SAFETY: `call` was just built over reduced dyads, a call of `callee`.
+        unsafe {
+            let write =
+                crate::identities::hashmap::write_of_call(self.rt.store, types, callee, call)?;
+            if let Some(write) = write {
+                self.check_call_reads(callee)?;
+                self.note_call_effect(callee, Hands::Call(call));
+                return Ok(write);
+            }
+        }
         // A type-returning call resolves now, at comptime, so the result
         // flows as an ordinary type value; the outer-name check runs first,
         // since a body that reads a dead name must not run.

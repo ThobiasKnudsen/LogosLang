@@ -12,6 +12,7 @@
 
 use super::callable::{self, Callables};
 use super::drop_model::{teardown_of_type, Teardown};
+use super::numtype::NumType;
 use super::place::{At, Placed};
 use super::read::{carry_of, place_layout, Carry, Read};
 use super::{meta, Cx};
@@ -846,13 +847,14 @@ unsafe fn field_to_write(
     owner: DyadPtr,
     name: DyadPtr,
 ) -> Result<Field, RunError> {
-    if let Some((slot, t)) = behind_place(rt, *ops, owner)? {
-        if slot.read_unaligned() == 0 {
-            let block = super::drop_model::new_behind(rt, t)?;
-            slot.write_unaligned(block as usize);
-        }
+    let Some((slot, t)) = behind_place(rt, *ops, owner)? else {
+        return field_of(rt, ops, owner, name);
+    };
+    if slot.read_unaligned() == 0 {
+        let block = super::drop_model::new_behind(rt, t)?;
+        slot.write_unaligned(block as usize);
     }
-    field_of(rt, ops, owner, name)
+    field_at(rt, slot.read_unaligned() as DyadPtr, ops, owner, name)
 }
 
 /// [`field_of`], `None` where a place of a record kept behind its pointer holds none: a field of
@@ -866,12 +868,13 @@ unsafe fn field_if_held(
     owner: DyadPtr,
     name: DyadPtr,
 ) -> Result<Option<Field>, RunError> {
-    if let Some((slot, _)) = behind_place(rt, *ops, owner)? {
-        if slot.read_unaligned() == 0 {
-            return Ok(None);
-        }
+    let Some((slot, _)) = behind_place(rt, *ops, owner)? else {
+        return field_of(rt, ops, owner, name).map(Some);
+    };
+    match slot.read_unaligned() {
+        0 => Ok(None),
+        this => field_at(rt, this as DyadPtr, ops, owner, name).map(Some),
     }
-    field_of(rt, ops, owner, name).map(Some)
 }
 
 /// The value a field read or write of `owner` works on, what its first operand `this` gives: a
@@ -1247,21 +1250,24 @@ fn run_store(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let (value, ty, owner) = (*ops.add(2), *ops.add(3), *ops.add(4));
         let carry = carry_of(rt.types(), ty).ok_or(RunError::NoLayout(ty))?;
         // A value moved by its bytes into a node's slot is its node, which runs nothing here.
-        let taken = match carry {
-            Carry::Bytes(_) if !is_plain(owner) => None,
-            _ => Some(super::assign::take(rt, carry, value)?),
-        };
-        match (field_to_write(rt, ops, owner, *ops.add(5))?, taken) {
-            (Field::Bytes(addr, ..), Some(taken)) => super::assign::put(carry, addr, taken),
-            (Field::Bytes(addr, ..), None) => {
-                super::assign::put(carry, addr, super::assign::take(rt, carry, value)?);
+        if matches!(carry, Carry::Bytes(_)) && !is_plain(owner) {
+            match field_to_write(rt, ops, owner, *ops.add(5))? {
+                Field::Bytes(addr, ..) => {
+                    super::assign::put(carry, addr, super::assign::take(rt, carry, value)?);
+                }
+                Field::Slot(slot, _) => *slot = value,
             }
-            (Field::Slot(slot, _), Some(bits)) if matches!(carry, Carry::Word(_)) => {
-                *slot = rt.store().alloc_blob(ty, &bits.to_ne_bytes()[..carry.width()]);
-            }
-            (Field::Slot(slot, _), _) => *slot = value,
+            return Ok(0);
         }
-        Ok(0)
+        super::drop_model::store_over(rt, carry, value, |rt, taken| {
+            match field_to_write(rt, ops, owner, *ops.add(5))? {
+                Field::Bytes(addr, ..) => super::assign::put(carry, addr, taken),
+                Field::Slot(slot, _) => {
+                    *slot = rt.store().alloc_blob(ty, &taken.to_ne_bytes()[..carry.width()]);
+                }
+            }
+            Ok(0)
+        })
     }
 }
 
@@ -1279,18 +1285,19 @@ fn lower_store(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             return Err(CompileError::NotLowerable(node));
         }
         let carry = carry_of(lw.types(), ty).ok_or(CompileError::NotLowerable(node))?;
-        let taken = super::assign::lower_take(lw, carry, value)?;
-        let base = match teardown_of_type(lw.types(), owner) {
-            Teardown::Behind(t) => {
-                let slot = lower_held_slot(lw, this)?;
-                let t = lw.node_addr(t);
-                lw.call_seed(compiled_held_block as *const () as usize, &[slot, t])?
-            }
-            _ => lower_receiver(lw, this, owner)?,
-        };
-        let offset = super::instance::field_byte(binding) as i64;
-        super::assign::lower_put(lw, carry, base, offset, taken);
-        Ok(lw.const_i32(0))
+        super::drop_model::lower_store_over(lw, carry, value, |lw, taken| {
+            let base = match teardown_of_type(lw.types(), owner) {
+                Teardown::Behind(t) => {
+                    let slot = lower_held_slot(lw, this)?;
+                    let t = lw.node_addr(t);
+                    lw.call_seed(compiled_held_block as *const () as usize, &[slot, t])?
+                }
+                _ => lower_receiver(lw, this, owner)?,
+            };
+            let offset = super::instance::field_byte(binding) as i64;
+            super::assign::lower_put(lw, carry, base, offset, taken);
+            Ok(lw.const_i32(0))
+        })
     }
 }
 
@@ -1347,8 +1354,8 @@ fn lower_block(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
 }
 
 /// Where `place` keeps the word it holds, compiled, 0 where it is a field of a record behind its
-/// pointer that is not there: a name of the frame, or a field of a plain record reached through
-/// the place that keeps it. Any other place keeps the function interpreted.
+/// pointer that is not there: a name of the frame, a cell, or a field of a plain record reached
+/// through the place that keeps it. Any other place keeps the function interpreted.
 ///
 /// # Safety
 /// `place` must be a reduced dyad from the store.
@@ -1373,6 +1380,14 @@ pub(crate) unsafe fn lower_held_slot(
             let offset = lw.const_i64(offset);
             return lw.call_seed(compiled_field_slot as *const () as usize, &[outer, offset]);
         }
+    }
+    if dyad::ty(place) == lw.types().deref_ {
+        return super::pointer::lower_at_place(
+            lw,
+            place,
+            NumType::U64.cranelift_type(),
+            |_, slot| Ok(slot),
+        );
     }
     Err(CompileError::NotLowerable(place))
 }
@@ -1426,25 +1441,29 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: as `run_slot`; the value operand is a reduced dyad.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let value = rt.run(*ops.add(2))? as DyadPtr;
         let (owner, binding) = (*ops.add(3), *ops.add(4));
-        // [`build_write`] gave a plain record's field its node; any other owner is itself graph.
-        let value = if is_plain(owner) { value } else { super::dyad_place::keep(rt, value)? };
-        let (slot, k) = if binding.is_null() {
-            let line = receiver(rt, *ops, owner)?;
-            rt.note_line_written(line);
-            slot_at(rt, line, ops, owner, binding)?
-        } else {
-            slot_of(rt, ops, owner, binding)?
-        };
-        let types = rt.types();
-        let kept = if owner == types.declare_ {
-            super::declare::rewrite(rt.store(), types, slot, k, value)?
-        } else {
-            value
-        };
-        slot.write_unaligned(kept);
-        Ok(0)
+        let carry = Carry::Word(NumType::U64);
+        super::drop_model::store_over(rt, carry, *ops.add(2), |rt, taken| {
+            let value = taken as DyadPtr;
+            // [`build_write`] gave a plain record's field its node; any other owner is itself
+            // graph.
+            let value = if is_plain(owner) { value } else { super::dyad_place::keep(rt, value)? };
+            let (slot, k) = if binding.is_null() {
+                let line = receiver(rt, *ops, owner)?;
+                rt.note_line_written(line);
+                slot_at(rt, line, ops, owner, binding)?
+            } else {
+                slot_of(rt, ops, owner, binding)?
+            };
+            let types = rt.types();
+            let kept = if owner == types.declare_ {
+                super::declare::rewrite(rt.store(), types, slot, k, value)?
+            } else {
+                value
+            };
+            slot.write_unaligned(kept);
+            Ok(0)
+        })
     }
 }
 

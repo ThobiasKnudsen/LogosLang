@@ -344,7 +344,8 @@ pub struct Lowerer<'a, 'f> {
 
 /// What a node of a path gave when it was lowered ahead of the path's place
 /// ([`crate::identities::read::run_ahead`]).
-enum Ran {
+#[derive(Clone, Copy)]
+pub(crate) enum Ran {
     Value(Value),
     /// The argument block of a finder's call, its receiver not found yet.
     Arguments(StackSlot),
@@ -1839,6 +1840,24 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         Ok(self.close_target())
     }
 
+    /// Lowers `step`, which runs again for as long as the word it gives is not 0; what it lowered
+    /// last is reached by what follows.
+    pub(crate) fn repeat(
+        &mut self,
+        step: impl FnOnce(&mut Self) -> Result<Value, CompileError>,
+    ) -> Result<(), CompileError> {
+        let again = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.ins().jump(again, &[]);
+        self.builder.switch_to_block(again);
+        let more = step(self)?;
+        self.builder.ins().brif(more, again, &[], done, &[]);
+        self.builder.seal_block(again);
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        Ok(())
+    }
+
     /// The header re-evaluates the condition, the body jumps back, and the header seals only
     /// after that back-edge exists; a value the body gives ends the loop and passes out to the
     /// innermost target.
@@ -2138,10 +2157,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                 }
             }
             if let Some(ahead) = ahead {
-                let open = self.ahead.len();
-                self.ahead.extend(ahead);
-                self.lower_arg(&slots[0], args[0], block, front)?;
-                debug_assert_eq!(self.ahead.len(), open, "a path's node was lowered twice");
+                self.with_ahead(&ahead, |lw| lw.lower_arg(&slots[0], args[0], block, front))?;
             }
             self.builder.ins().stack_addr(self.ptr_ty, block, (front * 8) as i32)
         };
@@ -2233,7 +2249,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
     ///
     /// # Safety
     /// `receiver` must be a reduced dyad from the store.
-    unsafe fn lower_ahead(
+    pub(crate) unsafe fn lower_ahead(
         &mut self,
         receiver: DyadPtr,
     ) -> Result<Option<Vec<(DyadPtr, Ran)>>, CompileError> {
@@ -2246,6 +2262,10 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             ran.push(match step {
                 Ahead::Value(node) => (self.types.through(node), Ran::Value(self.lower(node)?)),
                 Ahead::Arguments { call, finder } => {
+                    if let Some(block) = self.ran_arguments(call) {
+                        ran.push((call, Ran::Arguments(block)));
+                        continue;
+                    }
                     let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
                     let given = by_copy::block(self.types, finder);
                     let block = self.argument_block(given.words);
@@ -2258,6 +2278,53 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             });
         }
         Ok(Some(ran))
+    }
+
+    /// [`crate::run::Runtime::run_path`]'s compiled half.
+    ///
+    /// # Safety
+    /// As [`Self::lower_ahead`].
+    pub(crate) unsafe fn lower_path(
+        &mut self,
+        place: DyadPtr,
+    ) -> Result<Vec<(DyadPtr, Ran)>, CompileError> {
+        if let Some(ran) = self.lower_ahead(place)? {
+            return Ok(ran);
+        }
+        let value = crate::identities::scope::value_node(self.types, place);
+        Ok(vec![(self.types.through(value), Ran::Value(self.lower(value)?))])
+    }
+
+    /// Lowers `find`, which finds the place whose path was lowered as `ahead`: each node of it takes
+    /// what it gave then.
+    pub(crate) fn with_ahead(
+        &mut self,
+        ahead: &[(DyadPtr, Ran)],
+        find: impl FnOnce(&mut Self) -> Result<Value, CompileError>,
+    ) -> Result<Value, CompileError> {
+        let open = self.ahead.len();
+        self.ahead.extend_from_slice(ahead);
+        let found = find(self)?;
+        debug_assert_eq!(self.ahead.len(), open, "a path's node was lowered twice");
+        Ok(found)
+    }
+
+    /// Lowers `rest` while `value`, which gave `this`, is held by nothing yet: a fault in it ends
+    /// that value.
+    ///
+    /// # Safety
+    /// `value` must be a reduced dyad from the store whose value `this` is.
+    pub(crate) unsafe fn holding(
+        &mut self,
+        value: DyadPtr,
+        this: Value,
+        rest: impl FnOnce(&mut Self) -> Result<Value, CompileError>,
+    ) -> Result<Value, CompileError> {
+        let at = self.unwind.len();
+        self.unwind.push(Unwind::Held { arg: value, this, first: true });
+        let given = rest(self)?;
+        self.unwind.truncate(at);
+        Ok(given)
     }
 
     /// The value `node` gave ahead, taken.
