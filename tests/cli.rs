@@ -22120,6 +22120,11 @@ fn a_placed_call_refuses_a_line_that_is_no_type_as_the_written_call_does() {
             ("print «{s i32} {s (i32)}»", "i32 i32\n"),
         ],
     );
+    let parse = "tape[0].type = w, tape[0].e = type tape[1], tape.is_constructed[0] = true";
+    let w = word("w", &format!("{parse}, tape.remove(1)"));
+    let w = w.replacen("type ( ", "type ( e := pub mut type ?, ", 1);
+    assert_refused_on_both_tiers(&w, nothing, &["print «{(w ( a := pub i32 )).e}»"]);
+    assert_runs_on_both_tiers(&w, &[("print «{(w i32).e}»", "i32\n")]);
 }
 
 /// A line of the parameter's type is taken by the placed call, however it gives its value (›A tape
