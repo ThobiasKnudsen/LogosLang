@@ -272,7 +272,7 @@ pub enum ParseError {
     AssignToLiteral(Box<String>),
     /// A gate word (`pub`) where a line's name stands, left of `:=` or of a slot fill.
     GateNeedsValue,
-    /// A value given a byte that has one already (`offset 1 offset 2 i32`).
+    /// A value given an `offset` that has one already (`offset 8 offset 16 i32`).
     DoubleGate,
     /// A gate word before a word built after it, which it does not take (`mut try …`, `mut not a`).
     GateBeforeLaterWord,
@@ -520,12 +520,14 @@ pub enum ParseError {
     UnionMemberUnkept(Box<String>),
     /// A union type applied to values, as a type with fields is.
     UnionApplied,
-    /// `offset` with no byte and value after it.
+    /// `offset` with no number and value after it.
     OffsetForm,
-    /// `offset`'s byte is no `u64`.
-    OffsetByte,
-    /// `offset` over a value, its byte known only when the line runs.
-    OffsetByteAtRun,
+    /// `offset`'s number is no `u64`.
+    OffsetBits,
+    /// `offset` over a value, its number known only when the line runs.
+    OffsetBitsAtRun,
+    /// `offset`'s number, held here, starts a field inside a byte.
+    OffsetInsideByte(u64),
     /// A type whose values would end past the store's whole room, which no value outgrows.
     LayoutTooFar,
     /// `holds` after a value that is no union.

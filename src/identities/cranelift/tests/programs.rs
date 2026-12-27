@@ -387,6 +387,29 @@ const RECORDS: Program = Program {
     calls: &[("q := f(pair(1, 2)), q.a * 10 + q.b", 21)],
 };
 
+/// The byte of a built record that no field lies on, in memory a call before it wrote.
+const UNUSED_BYTE: Program = Program {
+    before: "pair := type ( a := pub mut u8, b := pub mut u32 ),
+        over := type ( wide := pub mut pair, all := pub offset 0 mut u64, gap := pub offset 8 mut u8 ),
+        fills := fn () -> u64 (
+            a := mut u64 9223372036854775807,
+            b := mut u64 9223372036854775807,
+            c := mut u64 9223372036854775807,
+            a + b - c
+        ),",
+    shape: "fn () -> pair",
+    body: "cr.store(«», cr.iconst(cr.I8, 1), p[0], 0),
+        cr.store(«», cr.iconst(cr.I32, 2), p[0], 4),
+        cr.return(array cr.Value [])",
+    gives: "i32",
+    calls: &[(
+        "v := mut over, v.gap = 3, v.wide = f(), n := mut u64 0, i := mut i32 0, s := mut i32 0,
+            while i < 3 ( n = fills(), v.gap = 3, v.wide = f(), s = s + v.gap, i = i + 1 ),
+            s * 10 + v.wide.a",
+        1,
+    )],
+};
+
 /// Values in the types of a Logos function that built code calls, each with its sign.
 const PACKED: Program = Program {
     before: "low := fn (a := i8, b := i16, c := i32, d := u8) -> i16 (
@@ -602,6 +625,7 @@ const PROGRAMS: &[(&str, Program)] = &[
     ("128 bits and two results", WIDE),
     ("a function built while another is open", NESTED),
     ("records", RECORDS),
+    ("a record's unused byte", UNUSED_BYTE),
     ("a call of a Logos function with small numbers", PACKED),
     ("a call of a Logos function with records", PACKED_RECORDS),
     ("functions that wait for one another", WAITING),

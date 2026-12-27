@@ -195,9 +195,9 @@ pub(crate) unsafe fn field_parts(node: DyadPtr) -> (DyadPtr, DyadPtr) {
 }
 
 /// The byte the field `binding` starts at in each value of its type, where its record's layout
-/// put it: in a type body the byte its `offset N` relation holds, which the layout reads there
-/// alone (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut
-/// i32`‹ [[R385]]).
+/// put it: in a type body the bits its `offset N` relation holds, divided by 8, which the layout
+/// reads there alone (›Inside a type body, where a field starts is its `offset N` relation, counted
+/// in bits: `a := offset 8 mut i32`‹ [[R385]]).
 ///
 /// # Safety
 /// `binding` must be a field's binding dyad from the store.
@@ -291,6 +291,7 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             taken.push(super::assign::take(rt, carry, *ops.add(ARGS + i))?);
         }
         let blob = super::by_copy::dest_of(rt, node)?;
+        super::start::of_type(&rt.store.starts, rt.types(), ty).clear(blob);
         for (&(offset, carry), &value) in places.iter().zip(&taken) {
             super::assign::put(carry, blob.add(offset), value);
         }
@@ -309,6 +310,7 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             taken.push(super::assign::lower_take(lw, carry, *ops.add(ARGS + i))?);
         }
         let base = super::by_copy::lower_dest_of(lw, node)?;
+        super::start::of_type(lw.starts(), lw.types(), ty).lower_clear(lw, base)?;
         for (&(offset, carry), &value) in places.iter().zip(&taken) {
             super::assign::lower_put(lw, carry, base, offset as i64, value);
         }

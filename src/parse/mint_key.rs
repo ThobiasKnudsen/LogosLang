@@ -147,7 +147,7 @@ impl Recording {
     /// # Safety
     /// `f` must be a `fn` node from the store.
     unsafe fn fold(&mut self, p: &Parser, f: DyadPtr) -> bool {
-        let bits = if p.is_unfinished(f) { EFFECT_UNSEEN } else { call_effect(f) };
+        let bits = call_effect(f);
         if bits & EFFECT_UNSEEN != 0 {
             self.unseen = true;
             return false;

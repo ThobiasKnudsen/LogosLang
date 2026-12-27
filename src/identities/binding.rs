@@ -57,8 +57,8 @@ pub struct Binding {
     /// DESIGN ›A scope lays out its declarations; a use reaches the offset through its binding‹.
     pub frame: DyadPtr,
     pub offset: usize,
-    /// The fields of a `T ?` name not yet written, an `array` node of the record's field
-    /// dyads; null while none wait.
+    /// Which fields of a `T ?` name are not yet written, as [`super::fills::Waits`] says; null
+    /// while none wait.
     pub unwritten: DyadPtr,
     /// The field paths under the name that a `move` or `free` reached, an `array` of bindings,
     /// each with the field as its `dyad`, its own `end` and the paths under it; null until a
@@ -438,7 +438,7 @@ impl Binding {
     }
 
     /// # Safety
-    /// As `Binding::read`; `fields` null or an `array` node from the store.
+    /// As `Binding::read`; `fields` null or an `array` node of [`super::fills::Waits`]'s form.
     pub unsafe fn set_unwritten(dyad: DyadPtr, fields: DyadPtr) {
         (*Self::shared(dyad)).unwritten = fields;
     }
