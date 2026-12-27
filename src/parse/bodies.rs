@@ -3247,7 +3247,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(Some((line, self.cx.pos)));
         }
-        let mut tail = None;
+        let (mut tail, mut from) = (None, self.cx.pos);
         loop {
             let held = (self.cx.held_back.len(), self.cx.held_unknown.len());
             let Some(item) = self.next_cell() else {
@@ -3266,7 +3266,8 @@ impl<'a> Parser<'a> {
             if !prose {
                 tail = Some((line, self.cx.pos));
                 // SAFETY: as above.
-                unsafe { self.note_part(&line) };
+                unsafe { self.note_part(&line, from) };
+                from = self.cx.pos;
             }
         }
         if end == LinesEnd::TextEnd {

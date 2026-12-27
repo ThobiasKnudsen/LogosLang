@@ -1812,6 +1812,9 @@ impl<'a> Parser<'a> {
                 return Ok(held);
             }
             let stood = dyad_place::stable(self.rt.store, types, held);
+            if stood != held {
+                self.cx.lists.stands_for(stood, node);
+            }
             if stood == held || !made {
                 return Ok(stood);
             }
@@ -1841,11 +1844,13 @@ impl<'a> Parser<'a> {
                 (Some(stood), ran::word_in(carry, stood))
             }
         };
-        match stood {
-            Some(stood) if !ends && given == out => Ok(stood),
-            _ if ends => Ok(self.stand_ran(word, given)),
-            _ => Ok(ran::build(self.rt.store, types, word, false, given)),
-        }
+        let stood = match stood {
+            Some(stood) if !ends && given == out => stood,
+            _ if ends => self.stand_ran(word, given),
+            _ => ran::build(self.rt.store, types, word, false, given),
+        };
+        self.cx.lists.stands_for(stood, node);
+        Ok(stood)
     }
 
     /// A `ran` node of `out` giving `word`, a value with an end of its own the pass ran early,

@@ -2398,6 +2398,7 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         self.check_capture(node)?;
         self.hear_address(place);
+        self.note_address(place);
         let types = self.types;
         crate::identities::pointer::build_address(
             self.rt.store,
@@ -2426,6 +2427,7 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         self.check_capture(node)?;
         self.hear_address(place);
+        self.note_address(place);
         let types = self.types;
         let pointer = crate::identities::pointer::make_pointer_type(self.rt.store, types, pointee)
             .map_err(ParseError::Run)?;

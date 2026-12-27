@@ -12,6 +12,7 @@ use crate::identities::drop_model;
 use crate::identities::numtype::NumType;
 use crate::identities::rational;
 use crate::identities::read::{holders, output_type, Holder, Holders, LastStep};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The memory a function may end: what a place of the type `ty` owns, which it frees or
@@ -51,12 +52,15 @@ impl Moves {
         self.ty == types.fn_type
     }
 
-    /// As the words [`FN_MOVES`] holds.
+    /// As the words [`FN_MOVES`] holds: the last step to a name's own place is the name, and to an
+    /// element whose index only the run knows the type an index is written in.
     pub(super) fn words(self, store: &mut Store, types: &Core) -> [DyadPtr; 3] {
         let last = match self.last {
             None => std::ptr::null_mut(),
+            Some(LastStep::Name) => self.root,
             Some(LastStep::Field(field)) => field,
-            Some(LastStep::Element(index)) => {
+            Some(LastStep::Element(None)) => types.rational,
+            Some(LastStep::Element(Some(index))) => {
                 rational::build_literal(store, types.rational, index, 1)
             }
         };
@@ -71,8 +75,12 @@ impl Moves {
         let &[root, ty, last] = words;
         let last = if last.is_null() {
             None
+        } else if last == root {
+            Some(LastStep::Name)
+        } else if last == types.rational {
+            Some(LastStep::Element(None))
         } else if dyad::ty(last) == types.rational {
-            rational::mold_to(last, NumType::I64).map(LastStep::Element)
+            Some(LastStep::Element(rational::mold_to(last, NumType::I64)))
         } else {
             Some(LastStep::Field(last))
         };
@@ -105,10 +113,11 @@ enum Deed {
     Calls(DyadPtr, Hands),
 }
 
-/// An argument a call's list holds: where its text starts and ends, and how many of the deeds in
-/// [`Lists`] stand once it is read.
+/// An argument a call's list holds: where its cell stands, where its text starts and ends, and
+/// how many of the deeds in [`Lists`] stand once it is read.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Part {
+    at: usize,
     from: usize,
     to: usize,
     deeds: usize,
@@ -123,9 +132,10 @@ pub(super) struct Lists {
     deeds: Vec<Deed>,
     /// Those read, each with the bracket it is.
     read: Vec<(DyadPtr, Vec<Part>)>,
-    /// Each copy the line reads for the node a `dyad` place holds, and that place. What the value
-    /// owns, the copy shares.
-    stood: Vec<(DyadPtr, DyadPtr)>,
+    /// The place each copy the line reads for one stands for. What the value owns, the copy shares.
+    places: HashMap<DyadPtr, DyadPtr>,
+    /// Those copies, in the order they were made.
+    stood: Vec<DyadPtr>,
 }
 
 /// How far [`Lists`] has come.
@@ -137,9 +147,10 @@ pub(super) struct ListsMark {
 }
 
 impl Lists {
-    /// `copy` is read for the node `place` holds.
+    /// `copy` is read for what `place` holds.
     pub(super) fn stands_for(&mut self, copy: DyadPtr, place: DyadPtr) {
-        self.stood.push((copy, place));
+        self.stood.push(copy);
+        self.places.insert(copy, place);
     }
 
     /// A list opens with `frames` functions open around it: what [`Self::close`] takes.
@@ -165,7 +176,9 @@ impl Lists {
     pub(super) fn back_to(&mut self, mark: ListsMark) {
         self.deeds.truncate(mark.deeds);
         self.read.truncate(mark.read);
-        self.stood.truncate(mark.stood);
+        for copy in self.stood.drain(mark.stood.min(self.stood.len())..) {
+            self.places.remove(&copy);
+        }
     }
 }
 
@@ -218,6 +231,29 @@ pub(super) struct Calls<'n> {
     pub(super) at: usize,
     /// Whether the first argument is the value the callee works on, and not one of the list's.
     pub(super) receives: bool,
+}
+
+/// Whether the place a path starts at may be any: a pointer leads there, or it is a parameter,
+/// which stands for what its function is called with.
+///
+/// # Safety
+/// `root` must be null or a binding from the store.
+unsafe fn is_open(types: &Core, root: DyadPtr) -> bool {
+    root.is_null() || drop_model::is_parameter(types, root)
+}
+
+/// Whether paths that start at `root` and at `other` may reach one place. A name its function
+/// declares is made after the call began, so no parameter beside it stands for it.
+///
+/// # Safety
+/// Each must be null or a binding from the store.
+unsafe fn may_meet(types: &Core, root: DyadPtr, other: DyadPtr) -> bool {
+    if root == other || root.is_null() || other.is_null() {
+        return true;
+    }
+    let open = (is_open(types, root), is_open(types, other));
+    let frames = (Binding::read(root).storage(types), Binding::read(other).storage(types));
+    open.0 && open.1 || (open.0 || open.1) && frames.0 != frames.1
 }
 
 /// The function `f`'s parameter `name` is, counted from the first.
@@ -432,14 +468,16 @@ impl<'a> Parser<'a> {
         if node.is_null() || crate::identities::is_no_value(self.types, node) {
             return Holders::default();
         }
-        match crate::identities::dyad_place::quoted(self.types, node) {
-            Some(node) => {
-                let stood = self.cx.lists.stood.iter().find(|&&(copy, _)| copy == node);
-                let node = stood.map_or(node, |&(_, place)| place);
-                holders(&mut self.rt.store.ends, self.types, node)
+        let places = &self.cx.lists.places;
+        let node = match crate::identities::dyad_place::quoted(self.types, node) {
+            Some(node) => node,
+            // A node that is its own value is nobody's, but where it is read for a place.
+            None if places.contains_key(&(dyad::head(node) as DyadPtr)) => {
+                dyad::head(node) as DyadPtr
             }
-            None => Holders::default(),
-        }
+            None => return Holders::default(),
+        };
+        holders(&mut self.rt.store.ends, self.types, node, places)
     }
 
     /// Whether the code being read stands in an argument list, and in no function written there.
@@ -469,13 +507,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The innermost scope's line `line`, read, is one of the values of the list the scope is.
+    /// The innermost scope's line `line`, read from `from` on, is one of the values of the list the
+    /// scope is.
     ///
     /// # Safety
     /// `line` must hold a reduced dyad from the store.
-    pub(super) unsafe fn note_part(&mut self, line: &Cell) {
+    pub(super) unsafe fn note_part(&mut self, line: &Cell, from: usize) {
         let deeds = self.cx.lists.deeds.len();
-        let part = Part { from: line.start, to: self.cx.pos, deeds };
+        let part = Part { at: line.start, from, to: self.cx.pos, deeds };
         let value = self.is_value_line(line.value(self.types));
         let open = self.cx.open.last_mut().expect("its line was read");
         if open.arguments.is_none() {
@@ -506,6 +545,9 @@ impl<'a> Parser<'a> {
             return;
         }
         let ty = crate::identities::gate::under(output_type(self.types, place));
+        if drop_model::teardown_of_type(self.types, ty) == drop_model::Teardown::Nothing {
+            return;
+        }
         let Holders { roots, last, .. } = self.holders_of(place);
         for root in roots {
             self.note_moves(Moves { root, ty, last });
@@ -633,7 +675,10 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let itself = drop_model::holds_by_address(types, gate::under(output_type(types, arg)));
-            if !works_on && !itself {
+            // What an argument owns that is made as it is read, an element's copy among them, is
+            // the call's own (›A filled `free` is the value's teardown; one name owns each value‹
+            // [[R65]]).
+            if !works_on && (!itself || drop_model::moves_out(types, arg)) {
                 continue;
             }
             let holders = self.holders_of(arg);
@@ -646,7 +691,7 @@ impl<'a> Parser<'a> {
                 && drop_model::is_parameter(types, *first)
                 && gate::under(types.type_of(*first)) == last.ty;
             let part = used.checked_sub(usize::from(call.receives)).and_then(|i| list.get(i));
-            let at = part.map_or(call.at, |part| part.from);
+            let at = part.map_or(call.at, |part| part.at);
             let places = match part {
                 Some(part) => places_written(self.text_of(part), None),
                 None => places_written(path_around(self.cx.source, at), Some(call.name)),
@@ -708,6 +753,25 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The code being read takes the address of `place`. Where that lies in memory a value may move,
+    /// the function read uses something inside that value for as long as the address is held.
+    ///
+    /// # Safety
+    /// `place` must be a reduced dyad from the store.
+    pub(super) unsafe fn note_address(&mut self, place: DyadPtr) {
+        if self.hearing().is_none() {
+            return;
+        }
+        let types = self.types;
+        let ty = crate::identities::gate::under(output_type(types, place));
+        let itself = usize::from(drop_model::holds_by_address(types, ty));
+        let Holders { within, roots, .. } = self.holders_of(place);
+        if within.iter().skip(itself).any(|held| may_grow(types, held.ty)) {
+            let inside = roots.into_iter().map(|r| Fact::Moves(Moves::asked_inside(types, r)));
+            self.note_facts(inside);
+        }
+    }
+
     /// The memory a call of `g` may end, as far as known: any, where `g` is no function node.
     ///
     /// # Safety
@@ -738,13 +802,10 @@ impl<'a> Parser<'a> {
 
     /// `part` as it is written.
     fn text_of(&self, part: &Part) -> &'a str {
-        let source = self.cx.source;
-        let is_step = source.get(part.from..).is_some_and(|text| text.starts_with(['.', '[']));
-        let from = match is_step {
-            true => source.len() - path_around(source, part.from).len(),
-            false => part.from,
-        };
-        let text = source.get(from..part.to).unwrap_or_default().trim();
+        let mut text = self.cx.source.get(part.from..part.to).unwrap_or_default().trim();
+        while text.starts_with('#') {
+            text = text.split_once('\n').map_or("", |(_, after)| after.trim_start());
+        }
         text.strip_suffix(',').unwrap_or(text).trim_end()
     }
 
@@ -837,12 +898,11 @@ impl<'a> Parser<'a> {
     /// As [`Self::ends_in_use`].
     unsafe fn ends_inside(&self, f: DyadPtr, in_use: &InUse<'a>, moves: Moves) -> bool {
         let Holders { within, roots, .. } = &*in_use.holders;
-        let any = |root: DyadPtr| root.is_null() || drop_model::is_parameter(self.types, root);
         in_use.by == By::Handed
             && in_use.itself
             && in_use.lent
             && parameter_of(f, moves.root).is_none()
-            && (any(moves.root) || roots.iter().any(|&root| any(root) || root == moves.root))
+            && roots.iter().any(|&root| may_meet(self.types, moves.root, root))
             && within
                 .first()
                 .is_some_and(|own| reaches(self.types, own.ty, false, |t| t == moves.ty))
@@ -916,19 +976,23 @@ impl<'a> Parser<'a> {
                 seen.into_iter().map(|moves| moves.root).collect()
             }
         };
-        // A parameter may stand for any value its function is called with.
-        let any = |root: DyadPtr| root.is_null() || drop_model::is_parameter(types, root);
         let Holders { within, roots: held_by, last, .. } = &*in_use.holders;
-        let open = held_by.iter().any(|&root| any(root));
-        if roots.is_empty()
-            || !open && !roots.iter().any(|&root| any(root) || held_by.contains(&root))
-        {
+        let open = held_by.iter().any(|&root| is_open(types, root));
+        if !roots.iter().any(|&root| held_by.iter().any(|&held| may_meet(types, root, held))) {
             return None;
         }
         let at = within.iter().position(|held| held.ty == moves.ty);
         // The end of another element or field than the value ends nothing of the value's.
+        let of_value = at == Some(0) && in_use.itself;
         let apart = last.zip(moves.last).is_some_and(|(last, other)| last.is_apart(other));
-        if apart && at == Some(0) && in_use.itself && !holds_its_own(types, moves.ty) {
+        // Nor does the end of one end a name's own place.
+        let of_name = at.is_some_and(|at| at + 1 == within.len())
+            && moves.last.is_some_and(|step| step != LastStep::Name)
+            && held_by.iter().all(|&root| {
+                !is_open(types, root)
+                    && crate::identities::gate::under(types.type_of(root)) == moves.ty
+            });
+        if (of_value && apart || of_name) && !holds_its_own(types, moves.ty) {
             return None;
         }
         let holds = |ty| within.iter().any(|held| held.ty == ty);
