@@ -22013,6 +22013,52 @@ fn a_placed_call_refuses_a_line_its_parameter_does_not_hold_as_the_written_call_
     }
 }
 
+/// A line that is no type is refused where a `parse` places it in a call whose parameter is a
+/// `type`, with the words the written call gives: the lines of a type's body are kept only by a
+/// `type` that is all the cell holds (›A tape read checked against a number type reads as that
+/// number‹ [[R229]]).
+#[test]
+fn a_placed_call_refuses_a_line_that_is_no_type_as_the_written_call_does() {
+    let no_type = "the declared or assigned type must be a type value";
+    let nothing = "this gives nothing, and a value is needed here";
+    let no_else = "an `if` used as a value needs an `else` branch";
+    let k = "k := fn (x := type) -> i32 ( if x == i32 ( 1 ) else ( 2 ) )";
+    for placed in ["k(tape[1])", "k(type tape[1])"] {
+        let end = "tape.is_constructed[0] = true, tape.remove(1)";
+        let s = word("s", &format!("tape[0] = {placed}, {end}"));
+        let defs = format!("{k}, {s}, c := mut false");
+        for (line, says) in [
+            ("(if c ( i32 ) else ( 5 ))", no_type),
+            ("(if c ( 5 ) else ( i32 ))", no_type),
+            ("(if c ( i32 ))", no_else),
+            ("(print «x»)", nothing),
+            ("(a := pub i32)", nothing),
+            ("()", nothing),
+            ("5", no_type),
+        ] {
+            let call = format!("s {line}");
+            assert_refused_at(&[
+                (format!("{defs}, print «{{{call}}}»"), &call, says),
+                (format!("{defs}, f := fn () -> i32 ( {call} ), f()"), &call, says),
+            ]);
+            for call in [&call, &format!("k({line})")] {
+                assert_refused_on_both_tiers(&defs, says, &[&format!("print «{{{call}}}»")]);
+            }
+        }
+    }
+    let id = "id := fn (x := type) -> type ( x )";
+    let s = word("s", "tape[0] = id(tape[1]), tape.is_constructed[0] = true, tape.remove(1)");
+    let defs = format!("{id}, {s}, c := mut false");
+    assert_refused_on_both_tiers(&defs, no_type, &["print «{s (if c ( i32 ) else ( 5 ))}»"]);
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            ("print «{s (if c ( i32 ) else ( f64 ))}»", "f64\n"),
+            ("print «{s i32} {s (i32)}»", "i32 i32\n"),
+        ],
+    );
+}
+
 /// A line of the parameter's type is taken by the placed call, however it gives its value (›A tape
 /// read checked against a number type reads as that number‹ [[R229]]).
 #[test]

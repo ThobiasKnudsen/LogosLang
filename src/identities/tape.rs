@@ -1589,8 +1589,8 @@ pub(crate) unsafe fn slot_cell_of(
 }
 
 /// Placed, a read of a cell or line is that line itself, kept as graph for the placed node to run;
-/// inside the right side, a line lands in the type its read takes it as ([`checked_type`]), or in
-/// `type` stays the body it is ([`is_type_body`]).
+/// inside the right side, a line lands in the type its read takes it as ([`checked_type`]), and only
+/// as the word of a `type X` stays the body it is ([`is_type_body`]).
 ///
 /// # Safety
 /// `read` must be a reduced dyad from the store, of a read [`named_line`] names a line of.
@@ -1598,7 +1598,7 @@ unsafe fn place_line(_: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, R
     Ok(Placed::new(move |rt| {
         let line = named_line(rt, read).expect("a read placed as a line names one")?;
         match checked_type(rt.types(), read) {
-            Some(ty) if ty == rt.types().type_ && is_type_body(rt.types(), line) => Ok(line),
+            Some(_) if at == At::TypeWord && is_type_body(rt.types(), line) => Ok(line),
             Some(ty) if !at.is_whole() => super::place::land(rt, line, ty),
             _ => Ok(line),
         }
