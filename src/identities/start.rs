@@ -86,12 +86,10 @@ pub(crate) enum First {
     /// A new node of this type, whose slots hold the defaults its fields declare.
     Node(DyadPtr),
     /// A plain record, its fields in the order of its lines, in a new block where its type is kept
-    /// `behind` a pointer, whether it [`Start::makes`] anything, and what the fields use of the
-    /// code around them.
+    /// `behind` a pointer, and what they use of the code around them.
     Record {
         behind: Option<DyadPtr>,
         parts: Vec<Part>,
-        makes: bool,
         outside: Outside,
     },
 }
@@ -114,6 +112,8 @@ pub(crate) struct Part {
     pub(crate) byte: usize,
     pub(crate) length: usize,
     pub(crate) start: Rc<Start>,
+    /// Whether a default gives it, or a field inside it, a value that owns something.
+    owns: bool,
 }
 
 impl Part {
@@ -176,19 +176,18 @@ impl Start {
         matches!(self.first, First::Nothing)
     }
 
+    /// The type of the new block or node whose address the place holds.
+    fn block(&self) -> Option<DyadPtr> {
+        match self.first {
+            First::Node(t) => Some(t),
+            First::Record { behind, .. } => behind,
+            First::Nothing | First::Default(_) | First::EmptyMap => None,
+        }
+    }
+
     /// Whether `v := T` has something to run.
     pub(crate) fn runs(&self) -> bool {
         !self.unused.is_empty() || !self.is_nothing()
-    }
-
-    /// Whether what it starts with is more than bytes that wait for a write: a default, or a block
-    /// or node of its own.
-    fn makes(&self) -> bool {
-        match self.first {
-            First::Nothing | First::EmptyMap => false,
-            First::Default(_) | First::Node(_) => true,
-            First::Record { makes, .. } => makes,
-        }
     }
 
     /// What the defaults it starts with use of the code around them.
@@ -289,8 +288,7 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
         // SAFETY: each part is an answer of this read.
         let outside =
             Outside::of_all(parts.iter().map(|p| unsafe { p.start.outside(starts, types) }));
-        let makes = behind.is_some() || parts.iter().any(|p| p.start.makes());
-        First::Record { behind, parts, makes, outside }
+        First::Record { behind, parts, outside }
     };
     Start { unused, first }
 }
@@ -300,15 +298,26 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
 /// # Safety
 /// `t` must be a record type from the store.
 unsafe fn parts_of(starts: &Starts, types: &Core, t: DyadPtr) -> Vec<Part> {
-    // SAFETY: each field is a hole from the store.
-    let part = |(field, byte)| unsafe {
+    let bindings = array::items(meta::record_field_bindings_of(t));
+    // SAFETY: each field is a hole from the store, and a record keeps a binding for each.
+    let part = |((field, byte), &binding)| unsafe {
+        let start = of_field(starts, types, t, field);
+        let given = match &start.first {
+            First::Nothing | First::EmptyMap => false,
+            First::Default(_) => true,
+            &First::Node(node) => defaults(node)
+                .zip(array::items(meta::record_field_bindings_of(node)))
+                .any(|(default, &b)| !default.is_null() && copy::field_needs_owner(types, b)),
+            First::Record { parts, .. } => parts.iter().any(|p| p.owns),
+        };
         Part {
             byte,
             length: by_copy::place_width(types, hole::type_in(field)),
-            start: of_field(starts, types, t, field),
+            start,
+            owns: given && copy::field_needs_owner(types, binding),
         }
     };
-    instance::field_offsets(t).map(part).collect()
+    instance::field_offsets(t).zip(bindings).map(part).collect()
 }
 
 /// Each two of `parts` that share a byte, by their places among them.
@@ -326,7 +335,8 @@ pub(crate) fn on_shared_bytes(parts: &[Part]) -> impl Iterator<Item = (usize, us
 /// The first field of the record type `t` that each new value writes over what an earlier line's
 /// field starts with and owns, which nothing would end then (›Inside a type body, where a field
 /// starts is its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]): that
-/// earlier field's binding, then its own.
+/// earlier field's binding, then its own. The address of a new block or node, where no default gives
+/// it something to own, may give way to another of its type, which the earlier field then ends.
 ///
 /// # Safety
 /// `t` must be a record type from the store, its fields laid out.
@@ -342,11 +352,14 @@ pub(crate) unsafe fn over_an_owner(
     let parts = parts_of(starts, types, t);
     let fields = array::items(meta::record_field_bindings_of(t));
     let lost = |&(over, under): &(usize, usize)| {
-        let owner = &parts[under];
+        let (owner, over) = (&parts[under], &parts[over]);
         let (from, to) = (owner.byte as isize, (owner.byte + owner.length) as isize);
+        let (block, other) = (owner.start.block(), over.start.block());
+        let replaced = owner.byte == over.byte && block == other;
         // SAFETY: a record keeps a binding for each field.
-        let owns = unsafe { copy::field_needs_owner(types, fields[under]) };
-        owns && owner.start.makes() && parts[over].writes(from, to, &mut HashSet::new())
+        let ends = unsafe { copy::field_needs_owner(types, fields[under]) };
+        let owns = owner.owns || (ends && block.is_some() && !replaced);
+        owns && over.writes(from, to, &mut HashSet::new())
     };
     let pairs = on_shared_bytes(&parts).map(|(a, b)| (a.max(b), a.min(b)));
     pairs.filter(lost).min().map(|(over, under)| (fields[under], fields[over]))

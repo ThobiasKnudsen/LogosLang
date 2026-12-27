@@ -475,6 +475,11 @@ pub fn parse_message(e: &ParseError) -> String {
                      size of the value the `dyad` holds, not a `dyad`'s own"
                         .into()
                 }
+                Unfit::TypeAtRun => {
+                    "a field's default may not be `type T` yet where `T` is known only when the \
+                     program runs: each new value would hold the type `T` is now"
+                        .into()
+                }
                 Unfit::ReadNow => {
                     "a field's default runs for each new value, but a part of this one had to run \
                      now, to give a type or for a `static`: write that part on a line before the \

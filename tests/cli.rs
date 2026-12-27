@@ -28034,6 +28034,8 @@ fn a_default_over_a_field_that_owns_is_refused_at_its_line() {
         "a := pub offset 64 mut bag (1, 2), over := pub offset 0 mut pair",
         // The owner stands in a default of the earlier field's own type.
         "a := pub mut rec, over := pub offset 0 mut i32 7",
+        "a := pub mut rec, over := pub offset 0 mut keeps",
+        "a := pub mut keeps, over := pub offset 0 mut keeps",
         "a := pub mut keeps, over := pub offset 0 mut u64 7",
         "a := pub mut nests, over := pub offset 0 mut u64 7",
         "x := pub i32 1, a := pub offset 64 mut bag (1, 2), y := pub offset 128 i32 2, over := pub offset 96 i32 3",
@@ -28057,6 +28059,8 @@ fn a_default_over_a_field_that_owns_is_refused_at_its_line() {
              beside := type ( a := pub mut bag (1, 2), p := pub offset 0 mut pair, {ends} ), \
              waits := type ( a := pub mut bag, x := pub offset 0 mut i32 7, free := static pub fn () -> void ( print «{{x}}» ) ), \
              plain := type ( x := pub mut i32 1, y := pub offset 0 mut i32 2 ), \
+             twice := type ( a := pub mut rec, b := pub offset 0 mut rec, {ends} ), \
+             lists := type ( a := pub mut vec mut i32, b := pub offset 0 mut vec mut i32, {ends} ), \
              gaps := type ( a := pub mut u8, b := pub mut u32 ), \
              holds := type ( p := pub mut gaps, x := pub offset 0 mut u64 9223372036854775807 ), \
              deep := type ( a := pub mut bag (1, 2), p := pub offset 0 mut p39, {ends} )"
@@ -28066,6 +28070,9 @@ fn a_default_over_a_field_that_owns_is_refused_at_its_line() {
             ("v := beside, print «{v.a.n} {v.p.n}»", "1 7|end 1 2"),
             ("v := waits, print «{v.x}»", "7|7"),
             ("v := plain, print «{v.x} {v.y}»", "2 2"),
+            // The later field starts with a value of the type the earlier one ends.
+            ("v := mut twice, v.b.n = 6, print «{v.a.n}»", "6|end 6"),
+            ("v := lists, print «{v.b.size}»", "0"),
             // The bytes `gaps` leaves unused are zero only until `x` is written.
             ("v := holds, print «{v.x}»", "9223372036854775807"),
         ],
@@ -28380,6 +28387,71 @@ fn a_default_reads_a_type_box_for_each_value() {
             ("v := p, w := q, print «{v.x} {w.x}»", "1 8"),
         ],
     );
+}
+
+/// ›Two muts, and the storage partition‹ [[R129]]: a type that an element, a map's value, a pointer
+/// or a call gives is read for each new value, wherever it stands in the default, and the default
+/// that needs it to be parsed is refused.
+#[test]
+fn a_default_reads_a_type_its_code_gives_for_each_value() {
+    let defs =
+        "a := mut vec mut type [i32, i32], m := mut hashmap i32 -> mut type, m.set(1, i32), \
+                c := mut type i32, p := &c, i := mut i32 1, g := fn () -> type ( a[1] ), \
+                id := fn (t := type) -> type ( t ), sz := fn (t := type) -> u64 ( t.size_bytes )";
+    let write = "a[1] = u8, m[1] = u8, c = u8";
+    for (default, want) in [
+        ("sz(a[1])", "4 1"),
+        ("sz(a[i])", "4 1"),
+        ("sz(m[1])", "4 1"),
+        ("sz(p@)", "4 1"),
+        ("sz(g())", "4 1"),
+        ("sz(id(a[1]))", "4 1"),
+        ("sz(id(g()))", "4 1"),
+        ("(sz(a[1]) + sz(g()))", "8 2"),
+        ("sz(( a[1] ))", "4 1"),
+        ("sz(( k := i32 3, a[1] ))", "4 1"),
+        ("sz(( k := i32 3, g() ))", "4 1"),
+        ("sz(if i == 1 ( a[1] ) else ( i64 ))", "4 1"),
+        ("( q := vec type [g(), i64], sz(q[0]) )", "4 1"),
+        ("(a[1] == u8)", "false true"),
+        ("(u8 == a[1])", "false true"),
+        ("(( a[1] ) == u8)", "false true"),
+        ("(m[1] == u8)", "false true"),
+        ("(p@ == u8)", "false true"),
+        ("(g() == u8)", "false true"),
+        ("(if g() == u8 ( 1 ) else ( 2 ))", "2 1"),
+        // The type of the field is made at the type's line, and stays.
+        ("a[1] 5", "5 5"),
+        ("( a[1] ) 5", "5 5"),
+        ("g() 5", "5 5"),
+        ("( k := i32 3, g() ) 5", "5 5"),
+    ] {
+        assert_runs_in_every_scope(
+            &format!("{defs}, t := type ( x := pub {default} )"),
+            &[(&format!("v := t, {write}, w := t, print «{{v.x}} {{w.x}}»"), want)],
+        );
+    }
+    let now = "a field's default runs for each new value, but a part of this one had to run now";
+    for default in [
+        "a[1].size_bytes",
+        "(a[1].size_bytes + 1)",
+        "a[i].size_bytes",
+        "m[1].size_bytes",
+        "p@.size_bytes",
+        "g().size_bytes",
+        "( a[1] ).size_bytes",
+        "id(a[1]).size_bytes",
+        "( k := a[1].size_bytes, u8 5 )",
+        "( k := type a[1], sz(k) )",
+        "sz(id(( k := a[1].size_bytes, a[1] )))",
+    ] {
+        assert_refused(&[(&format!("{defs}, t := type ( x := pub {default} ), v := t"), now)]);
+    }
+    let at_run =
+        "a field's default may not be `type T` yet where `T` is known only when the program runs";
+    for default in ["type c", "type a[1]", "mut type a[1]", "type m[1]", "type p@", "type g()"] {
+        assert_refused(&[(&format!("{defs}, t := type ( x := pub {default} ), v := t"), at_run)]);
+    }
 }
 
 /// ›Two muts, and the storage partition‹ [[R129]]: a default of which a word's own parse reads a

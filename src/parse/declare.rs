@@ -1767,7 +1767,7 @@ impl<'a> Parser<'a> {
         if !gives_type {
             return Ok(None);
         }
-        let t = self.type_known_now(value)?;
+        let t = self.type_needed_now(value)?;
         self.valueless_place(t).map(Some)
     }
 

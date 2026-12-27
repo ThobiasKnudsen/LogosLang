@@ -485,7 +485,7 @@ impl<'a> Parser<'a> {
             self.refuse_ended_under(f, name, left.start, &with)?;
         }
         if self.in_pass_order() && self.returns_type(f) {
-            self.run_type_call_first(tape, left.start, f, &with)?;
+            self.run_lines_first(tape, left.start)?;
         }
         // The call's result is no member: the path was the member's own.
         self.cx.member_path.clear();
@@ -906,8 +906,7 @@ impl<'a> Parser<'a> {
                 return Ok(Some((found, 0)));
             };
             if self.in_pass_order() && self.returns_type(callee) {
-                let args = self.args_of(bracket.node());
-                self.run_type_call_first(tape, left.start, callee, &args)?;
+                self.run_lines_first(tape, left.start)?;
             }
             let applied = self.construct_applied(callee, found, member, bracket)?;
             let Some(applied) = applied else { return Ok(Some((found, 0))) };
@@ -2289,15 +2288,10 @@ impl<'a> Parser<'a> {
     /// own; any other run failure or a non-type result is `NonComptimeTypeCall`.
     ///
     /// # Safety
-    /// `call` must be a reduced call node from the store, of the `fn` node `f` over `args`.
-    pub(super) unsafe fn eval_type_call(
-        &mut self,
-        call: DyadPtr,
-        f: DyadPtr,
-        args: &[DyadPtr],
-    ) -> Result<DyadPtr, ParseError> {
+    /// `call` must be a reduced call node from the store.
+    pub(super) unsafe fn eval_type_call(&mut self, call: DyadPtr) -> Result<DyadPtr, ParseError> {
         // What stands before the call runs first, so the call reads committed state.
-        if self.type_call_runs_alone(f, args) {
+        if self.cx.each_value.is_some() {
             self.drain_lines_before()?;
         } else {
             self.drain()?;

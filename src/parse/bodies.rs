@@ -1602,7 +1602,7 @@ impl<'a> Parser<'a> {
             // waits for the run (›`fn` is not a primitive: a function is a type in this same
             // shape‹ [[R199]]).
             self.operand_dyad(out)
-                .and_then(|d| self.type_known_now(d))
+                .and_then(|d| self.type_needed_now(d))
                 .map_err(|e| self.fail_at(result_at, e.refused_now()))?
         };
         let source = self.cx.source;
@@ -3185,8 +3185,12 @@ impl<'a> Parser<'a> {
             }
             // SAFETY: `callee` is a reduced dyad.
             unsafe { self.refuse_unwritten(callee, &args) }?;
+            // SAFETY: as above.
+            if !unsafe { self.type_call_runs(callee, &written) } {
+                return Ok(call);
+            }
             // SAFETY: `call` was just built over reduced dyads.
-            unsafe { self.eval_type_call(call, callee, &written) }
+            unsafe { self.eval_type_call(call) }
         } else {
             Ok(call)
         }
@@ -3715,10 +3719,12 @@ impl<'a> Parser<'a> {
             match closed.arguments {
                 Some(callee) => callee.is_some_and(|callee| self.returns_type(callee)),
                 None => tail.is_some_and(|(line, _)| {
-                    crate::identities::is_type_value(self.types, line.value(self.types))
+                    let value = line.value(self.types);
+                    crate::identities::is_type_value(self.types, value) || self.runs_for_type(value)
                 }),
             }
         };
+        let gives_type = gives_type && (self.cx.each_value.is_none() || self.type_used_next());
         self.hand_on_notes(&mut closed, gives_type);
         if closed.arguments.is_some() {
             self.hand_on_address_holds(&mut closed);

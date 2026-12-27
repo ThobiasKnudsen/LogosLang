@@ -1838,7 +1838,7 @@ impl<'a> Parser<'a> {
     /// `held` must be a reduced dyad from the store, read through its gates and its name.
     unsafe fn field_default(&mut self, held: DyadPtr) -> Result<(DyadPtr, DyadPtr), ParseError> {
         use crate::identities::read::{carry_of, value_type};
-        use crate::identities::{by_copy, copy, default, gate};
+        use crate::identities::{by_copy, copy, default, gate, is_type_value};
         let types = self.types;
         let unfit = |why| ParseError::DefaultUnfit(Box::new(why));
         let read = if self.is_dyad_place(held) { self.read_each_value(held)? } else { None };
@@ -1852,6 +1852,10 @@ impl<'a> Parser<'a> {
         // stand-in for #794
         if gate::under(ty) == types.dyad_ {
             return Err(unfit(crate::parse::Unfit::OfDyad));
+        }
+        // stand-in for #885
+        if gate::under(ty) == types.type_ && !is_type_value(types, held) {
+            return Err(unfit(crate::parse::Unfit::TypeAtRun));
         }
         Ok((ty, copy::taken(self.rt.store, types, held).map_err(ParseError::Run)?))
     }

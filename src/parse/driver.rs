@@ -1299,8 +1299,7 @@ impl<'a> Parser<'a> {
             // A call for a type runs where it is built, so what stands before it runs first.
             // SAFETY: `id` is the resolved callee.
             if self.in_pass_order() && unsafe { self.returns_type(id) } {
-                // SAFETY: a callee that gives a type is a `fn` node, and `args` are reduced dyads.
-                unsafe { self.run_type_call_first(tape, cell.start, id, &args) }?;
+                self.run_lines_first(tape, cell.start)?;
             }
             // SAFETY: `id` is the resolved callee and `args` reduced dyads.
             let node = unsafe { build(self, id, &args) }?;

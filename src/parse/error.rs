@@ -632,6 +632,9 @@ pub enum Unfit {
     Ends(String),
     /// It gives a `dyad`, which the type's parse reads through to what the node holds.
     OfDyad,
+    /// It is a type held as a value, `type T`, that only its own run gives, and the type's parse
+    /// reads through to the type held now.
+    TypeAtRun,
     /// It leaves the function that makes the value: a `try`, or a `return`.
     Leaves,
     /// The pass ran a part of it, or read a place in it, as it was parsed.

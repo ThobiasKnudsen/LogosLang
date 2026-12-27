@@ -557,10 +557,20 @@ impl<'a> Parser<'a> {
     /// Whether `next`, after a type known only at run, uses it, so that what follows needs it
     /// while it is parsed (›A type known only when the program runs still works; what needs it
     /// is parsed when its line runs‹ [[R377]]).
-    fn used_after(&self, prev: Option<DyadPtr>, next: Option<(DyadPtr, usize)>) -> bool {
+    pub(super) fn used_after(&self, prev: Option<DyadPtr>, next: Option<(DyadPtr, usize)>) -> bool {
         next.is_some_and(|(n, _)| {
             self.boundary_of(n).is_none() && !self.is_closer(n) && self.uses_type(n)
         }) && !self.takes_the_place(prev, next)
+    }
+
+    /// Whether the token after the cursor takes the type before it, as in `T v` and `T ?`, not a
+    /// member of it.
+    pub(super) fn type_used_next(&mut self) -> bool {
+        let at = self.cx.pos;
+        let next = self.next_identity().filter(|&n| n != self.types.dot_);
+        let used = self.used_after(None, next.map(|n| (n, self.cx.pos)));
+        self.cx.pos = at;
+        used
     }
 
     /// A segment at its end, a built node that gives a type known only at run standing before a
