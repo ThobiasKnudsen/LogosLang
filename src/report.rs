@@ -307,7 +307,7 @@ pub fn parse_message(e: &ParseError) -> String {
             "a gate word takes the nearest value to its right, and a word built after it, such as `try`, `not` or a negating `-`, is none: put that word and its value in brackets, as `x := mut (try alloc 1 of i32 5)` or `mut (not a)`".into()
         }
         ParseError::PointeeNotMutable => {
-            "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
+            "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, `m[k] = …` a `hashmap K -> mut V` (or write `m.set(k, …)`), and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
         }
         ParseError::DyadPointeeNotMutable => {
             "`p@ = …` writes a `dyad` only through an `@ mut dyad`, which `&` gives of a `mut dyad` name and of a list's or an `alloc`'s cell: a field and a `mut` parameter hold a node nothing ends yet, so write them by name, as `q = …` or `y.v = …`".into()
@@ -396,7 +396,8 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::HashmapShape => {
             "`hashmap` is followed by `K -> V`: a key type, `->`, a value type, each `type`, \
-             `dyad`, `string` or an integer type, and the value type also a map, `hashmap K2 -> V2`"
+             `dyad`, `string` or an integer type, and the value type also a map, `hashmap K2 -> V2`, \
+             or one with attributes, `mut V`"
                 .into()
         }
         ParseError::ScopeKeysAreText => {

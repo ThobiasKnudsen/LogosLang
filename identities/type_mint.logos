@@ -12,9 +12,9 @@
 type_mint := pub type (
     # A place's branch, by argument; the place one level down is the one entry of the map found.
     # The steps read and write the branches where they stand: a branch read into a name is a copy.
-    branches := static mut hashmap u64 -> hashmap type -> hashmap u64 -> u64,
-    name_branches := static mut hashmap u64 -> hashmap string -> hashmap u64 -> u64,
-    word_branches := static mut hashmap u64 -> hashmap u64 -> hashmap u64 -> u64,
+    branches := static mut hashmap u64 -> mut hashmap type -> hashmap u64 -> u64,
+    name_branches := static mut hashmap u64 -> mut hashmap string -> hashmap u64 -> u64,
+    word_branches := static mut hashmap u64 -> mut hashmap u64 -> hashmap u64 -> u64,
     mints := static mut hashmap u64 -> type,
     places := static mut u64 0,
 
