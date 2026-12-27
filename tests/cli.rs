@@ -36625,8 +36625,8 @@ fn a_call_on_an_element_is_refused_where_a_dyad_may_end_meanwhile() {
         "{IN_USE}, bag := type ( n := pub mut i32, \
          free := static pub fn () -> void ( a.append(mut nd (2)) ) ), one := dyad (i32 5), \
          x := mut dyad ?, x = bag (1), vd := mut vec dyad [], vd.append(bag (1)), \
-         m := mut hashmap i32 -> dyad, m.set(1, dyad (bag (1))), \
-         ma := mut vec mut hashmap i32 -> dyad [m]"
+         m := mut hashmap i32 -> mut dyad, m.set(1, dyad (bag (1))), \
+         ma := mut vec mut hashmap i32 -> mut dyad [m]"
     );
     assert_refused_on_both_tiers(
         &defs,

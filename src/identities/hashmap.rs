@@ -563,7 +563,7 @@ fn lower_get(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run_get`].
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let v = super::gate::under(*ops.add(3));
+        let v = *ops.add(3);
         let key = lower_key(lw, *ops.add(1))?;
         let addr = super::by_copy::lower_record_addr(lw, *ops)?;
         let ty = lw.node_addr(v);
