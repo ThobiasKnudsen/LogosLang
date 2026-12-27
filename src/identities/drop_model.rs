@@ -168,8 +168,6 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         }
         // SAFETY: as above.
         let node = unsafe { build_move(p.store(), types, place) }.map_err(ParseError::Run)?;
-        // SAFETY: as above.
-        unsafe { p.note_memory_taken(place) };
         tape.place(node);
         if let Some(ended) = ended {
             p.mark_dead(ended, node);

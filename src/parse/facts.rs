@@ -92,6 +92,9 @@ pub(super) struct Facts<'a> {
     /// The memory it may end, each once.
     moves: Vec<Moves>,
     moves_seen: HashSet<Moves>,
+    /// Each function it was given the [`Moves`] of through hands that no one call has: another
+    /// call of it through those gives nothing new.
+    moves_given: HashSet<(DyadPtr, Hands)>,
     /// The functions that take facts of it, each once.
     callers: Vec<Taker>,
     /// Where each stands in `callers`.
@@ -190,6 +193,17 @@ impl<'a> Parser<'a> {
         awaited: bool,
     ) {
         let Some(caller) = self.hearing() else { return };
+        let hands = match hands {
+            // SAFETY: as this function's.
+            Hands::Call(call) if unsafe { *(dyad::value(call) as *const DyadPtr) }.is_null() => {
+                Hands::Nothing
+            }
+            hands => hands,
+        };
+        let Some(own) = self.unfinished.facts.get_mut(&caller) else { return };
+        if !matches!(hands, Hands::Call(_)) && !own.moves_given.insert((callee, hands)) {
+            return;
+        }
         if awaited {
             self.unfinished.hand(caller, callee, hands);
         }
@@ -478,6 +492,7 @@ impl<'a> Unfinished<'a> {
             receiver: 0,
             moves: Vec::new(),
             moves_seen: HashSet::new(),
+            moves_given: HashSet::new(),
             callers: Vec::new(),
             listed: HashMap::new(),
             awaits: None,
@@ -509,9 +524,7 @@ impl<'a> Unfinished<'a> {
     fn hand(&mut self, caller: DyadPtr, callee: DyadPtr, hands: Hands) {
         let own = self.facts.get_mut(&callee).expect("awaited");
         let taker = &mut own.callers[own.listed[&caller]];
-        if matches!(hands, Hands::Call(_)) || !taker.hands.contains(&hands) {
-            taker.hands.push(hands);
-        }
+        taker.hands.push(hands);
     }
 
     /// The call `in_use` is refused where `f`, whose facts do not stand yet, comes to end the

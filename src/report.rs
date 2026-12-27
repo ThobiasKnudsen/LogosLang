@@ -880,13 +880,21 @@ pub fn parse_message(e: &ParseError) -> String {
                     "what {function} does is not known here, and it may grow {place} while {value} \
                      is in use"
                 ),
+                Ends::Dyad => format!(
+                    "{function} ends a `dyad`, and the `free` of what that holds may grow {place} \
+                     while {value} is in use"
+                ),
             };
-            let instead = match e.handed {
-                true if e.function.is_empty() => {
-                    "call it first and keep what it gives, then write".into()
-                }
-                true => format!("call {function} first and keep what it gives, then write"),
-                false => format!("do that before `{member}` is called, or after it"),
+            let it = if e.function.is_empty() { "it" } else { &function };
+            let again = if e.kept_pointer { "take the pointer again and " } else { "" };
+            let instead = if e.handed && e.gives {
+                format!("call {it} first and keep what it gives, then {again}write")
+            } else if !e.handed && e.does == Ends::Dyad {
+                format!("call `{member}` on a value with a name of its own, then {again}write it back")
+            } else {
+                let first = if e.handed { format!("call {it}") } else { "do that".into() };
+                let again = if e.kept_pointer { ", and take the pointer again after that" } else { "" };
+                format!("{first} before `{member}` is called, or after it{again}")
             };
             format!("{may}: {instead}")
         }

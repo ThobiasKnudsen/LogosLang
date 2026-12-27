@@ -36130,10 +36130,38 @@ fn a_call_on_an_element_of_a_list_it_may_grow_is_refused() {
             "(a[0]).put(grow)",
             "`grow` may grow what holds the value `put` works on while it is in use",
         ),
-        ("p := &a[0], p@.put(grow)", "`grow` may grow what holds the value `put` works on"),
+        (
+            "p := &a[0], p@.put(grow)",
+            "`grow` may grow what holds the value `put` works on while it is in use: \
+             call `grow` first and keep what it gives, then take the pointer again and write",
+        ),
+        ("a.at(0).put(grow)", "`grow` may grow what holds the value `put` works on while it"),
+        ("c[0].put(five), a[0].put(grow)", grown),
         (
             "add := fn (v := mut vec mut nd) -> i32 ( v.append(mut nd (3)), 5 ), \
              g := fn () -> i32 ( add(a) ), a[0].put(g)",
+            "`g` may grow `a` while `a[0]` is in use",
+        ),
+        // A list reached through a pointer parameter, which may point at any.
+        (
+            "g := fn () -> i32 ( b.v.append(mut nd (3)), 5 ), \
+             h := fn (p := @ mut bx) -> void ( p@.v[0].put(g) ), h(&b)",
+            "`g` may grow what holds the value `put` works on while it is in use",
+        ),
+        // A function handed to one that calls it, one a name holds among them, and one a place of
+        // the caller's own holds.
+        (
+            "call := fn (f := fn () -> i32) -> i32 ( f() ), g := fn () -> i32 ( call(grow) ), \
+             a[0].put(g)",
+            "`g` may grow `a` while `a[0]` is in use",
+        ),
+        (
+            "call := fn (f := fn () -> i32) -> i32 ( f() ), h := mut grow, \
+             g := fn () -> i32 ( call(h) ), a[0].put(g)",
+            unknown,
+        ),
+        (
+            "g := fn () -> i32 ( h := mut five, h = grow, h() ), a[0].put(g)",
             "`g` may grow `a` while `a[0]` is in use",
         ),
         // A function handed on, and one reached through a pointer to the list.
@@ -36169,9 +36197,90 @@ fn a_call_on_an_element_of_a_list_it_may_grow_is_refused() {
             "g := fn () -> i32 ( b = bx (v2, w2), 5 ), b.v[0].put(g)",
             "`g` may replace or free `b` while `b.v[0]` is in use",
         ),
+        (
+            "g := fn () -> i32 ( vv[0].free(), 5 ), vv[0][0].put(g)",
+            "`g` may replace or free `vv[0]` while `vv[0][0]` is in use",
+        ),
     ] {
         assert_refused_on_both_tiers(IN_USE, says, &[body]);
     }
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`]: the place named is the list that
+/// moves, however the path steps from it to the value.
+#[test]
+fn a_call_on_an_element_is_refused_naming_the_list_that_moves() {
+    let records = format!(
+        "{IN_USE}, one := type ( z := pub mut i64, n := pub mut nd ), \
+         two := type ( y := pub mut i64, o := pub mut one ), n := mut nd (1), o := mut one (1, n), \
+         os := mut vec mut one [o], ts := mut vec mut two [mut two (1, o)]"
+    );
+    assert_refused_on_both_tiers(
+        &records,
+        "`g` may grow `os` while `os[0].n` is in use",
+        &["g := fn () -> i32 ( os.append(o), 5 ), os[0].n.put(g)"],
+    );
+    assert_refused_on_both_tiers(
+        &records,
+        "`g` may grow `ts` while `ts[0].o.n` is in use",
+        &["g := fn () -> i32 ( ts.append(mut two (1, o)), 5 ), ts[0].o.n.put(g)"],
+    );
+    assert_refused_on_both_tiers(
+        "nd := type ( x := pub mut i32, \
+         put := static pub fn (f := fn () -> i32) -> void ( k := f(), x = k ) ), \
+         lib := type ( z := pub i32, a := pub static mut vec mut nd [mut nd (1)], \
+         grow := pub static fn () -> i32 ( a.append(mut nd (3)), 5 ) )",
+        "`grow` may grow `lib.a` while `lib.a[0]` is in use",
+        &["lib.a[0].put(lib.grow)"],
+    );
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for a function that gives nothing
+/// to keep and one handed on as a `dyad`.
+#[test]
+fn a_call_on_an_element_is_refused_where_what_it_is_handed_gives_nothing_or_is_a_dyad() {
+    let defs = |param: &str, gives: &str, last: &str| {
+        format!(
+            "nd := type ( x := pub mut i32, \
+             put := static pub fn (f := {param}) -> void ( f(), x = 5 ) ), \
+             a := mut vec mut nd [mut nd (1)], \
+             grow := fn () -> {gives} ( a.append(mut nd (3)){last} )"
+        )
+    };
+    assert_refused_on_both_tiers(
+        &defs("fn () -> void", "void", ""),
+        "`grow` may grow `a` while `a[0]` is in use: \
+         call `grow` before `put` is called, or after it",
+        &["a[0].put(grow)"],
+    );
+    assert_refused_on_both_tiers(
+        &defs("dyad", "i32", ", 5"),
+        "what `put` does is not known here, and it may grow `a` while `a[0]` is in use",
+        &["a[0].put(grow)"],
+    );
+}
+
+/// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for a list and a function of an
+/// imported file, whose names are the file's own.
+#[test]
+fn a_call_on_an_element_of_an_imported_list_is_refused_as_one_of_the_program_s_own() {
+    let list = "import file «tests/fixtures/grows_list.logos»";
+    let both = format!("import file «tests/fixtures/imports_grows_list.logos», {list}");
+    let grown = "may grow `a` while `a[0]` is in use";
+    assert_refused_on_both_tiers(
+        list,
+        grown,
+        &[
+            "a[0].put(grow)",
+            "g := fn () -> i32 ( grow() ), a[0].put(g)",
+            "g := fn () -> i32 ( a.append(mut nd (3)), 5 ), a[0].put(g)",
+        ],
+    );
+    assert_refused_on_both_tiers(&both, grown, &["a[0].put(grow_there)"]);
+    assert_runs_on_both_tiers(
+        &format!("{list}, c := mut vec mut nd [mut nd (1)]"),
+        &[("c[0].put(grow), print «{c[0].x} {a.size}»", "5 2\n")],
+    );
 }
 
 /// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for a function that calls one it
@@ -36204,6 +36313,13 @@ fn a_call_on_an_element_is_refused_where_the_growing_is_read_after_it() {
              h()",
         ],
     );
+    // The body of `q` has ended before `p`, which it calls, is read to the growing.
+    let last = "t := type ( x := pub i32, \
+                p := static pub fn (n := i32) -> i32 ( \
+                if n > 0 ( t.q(n - 1) ), a.append(mut nd (2)), 5 ), \
+                q := static pub fn (n := i32) -> i32 ( if n > 0 ( t.p(n - 1) ), 5 ) ), \
+                g := fn () -> i32 ( t.q(3) )";
+    assert_refused_on_both_tiers(&format!("{defs}, {last}"), says, &["a[0].put(g)"]);
     let pair = "t := type ( x := pub i32, \
                 p := static pub fn (n := i32) -> i32 ( if n == 0 ( 5 ) else ( t.q(n - 1) ) ), \
                 q := static pub fn (n := i32) -> i32 ( \
@@ -36241,7 +36357,73 @@ fn a_free_that_may_grow_the_list_an_element_in_use_lies_in_is_refused() {
         &[
             "g := fn () -> i32 ( t := mut bag (1), 5 ), a[0].put(g)",
             "g := fn () -> i32 ( d = bag (2), 5 ), a[0].put(g)",
+            "bs := mut vec mut bag [mut bag (1)], \
+             g := fn () -> i32 ( bs = vec mut bag [], 5 ), a[0].put(g)",
         ],
+    );
+    // A union ends the member it held where another is written, on any step of the path.
+    let union = |members: &str, held: &str| {
+        format!("{defs}, u := type union ( {members}, i := mut i32 ), y := mut u, {held}")
+    };
+    assert_refused_on_both_tiers(
+        &union("b := mut bag", "y.b = bag (1)"),
+        "`g` may grow `a` while `a[0]` is in use",
+        &[
+            "g := fn () -> i32 ( y.i = 4, 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( y.b.n = 4, 5 ), a[0].put(g)",
+        ],
+    );
+    assert_refused_on_both_tiers(
+        &union("v := mut vec mut nd", "y.v = v2"),
+        "`g` may replace or free `y` while `y.v[0]` is in use",
+        &["g := fn () -> i32 ( y.i = 4, 5 ), y.v[0].put(g)"],
+    );
+    assert_runs_on_both_tiers(
+        &union("l := mut i64", "y.l = 1"),
+        &[("g := fn () -> i32 ( y.i = 4, 5 ), a[0].put(g), print «{a[0].x} {y.i}»", "5 4\n")],
+    );
+}
+
+/// As [`a_free_that_may_grow_the_list_an_element_in_use_lies_in_is_refused`], for the end of a
+/// `dyad`: whose `free` that runs is known only by what it holds at run.
+#[test]
+fn a_call_on_an_element_is_refused_where_a_dyad_may_end_meanwhile() {
+    let defs = format!(
+        "{IN_USE}, bag := type ( n := pub mut i32, \
+         free := static pub fn () -> void ( a.append(mut nd (2)) ) ), one := dyad (i32 5), \
+         x := mut dyad ?, x = bag (1), vd := mut vec dyad [], vd.append(bag (1)), \
+         m := mut hashmap i32 -> dyad, m.set(1, dyad (bag (1))), \
+         ma := mut vec mut hashmap i32 -> dyad [m]"
+    );
+    assert_refused_on_both_tiers(
+        &defs,
+        "`g` ends a `dyad`, and the `free` of what that holds may grow `a` while `a[0]` is in \
+         use: call `g` first and keep what it gives, then write",
+        &[
+            "g := fn () -> i32 ( x = i32 4, 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( y := mut dyad ?, y = x, 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( vd = vec dyad [], 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( m[1] = one, 5 ), a[0].put(g)",
+            "g := fn () -> i32 ( m.set(1, one), 5 ), a[0].put(g)",
+        ],
+    );
+    // The value `set` replaces ends inside the call, so the map is changed under its own name.
+    assert_refused_on_both_tiers(
+        &defs,
+        "`set` ends a `dyad`, and the `free` of what that holds may grow `ma` while `ma[0]` is \
+         in use: call `set` on a value with a name of its own, then write it back",
+        &["ma[0].set(1, one)"],
+    );
+    assert_runs_on_both_tiers(
+        &defs,
+        &[("e := mut ma[0], e.set(1, one), ma[0] = e, print «{ma[0][1]} {a.size}»", "5 4\n")],
+    );
+    assert_runs_on_both_tiers(
+        &format!(
+            "{IN_USE}, m := mut hashmap i32 -> i32, m.set(1, 4), \
+             ms := mut vec mut hashmap i32 -> i32 [m]"
+        ),
+        &[("ms[0].set(1, 5), print «{ms[0][1]}»", "5\n")],
     );
 }
 

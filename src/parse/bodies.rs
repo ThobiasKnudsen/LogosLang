@@ -1751,17 +1751,19 @@ impl<'a> Parser<'a> {
 
     /// The type `logos` gets the member `name`, a `pub static` function that writes the value it is
     /// called on, takes `params` and gives nothing, and whose body is the node `body` builds over
-    /// the bindings of that value and of the parameters. Its line stands last in the type's body
-    /// (›A type keeps its fields in its `body` …‹ [[R392]]). A type that has the member keeps it.
+    /// the bindings of that value and of the parameters, which ends a value of the type `ends`. Its
+    /// line stands last in the type's body (›A type keeps its fields in its `body` …‹ [[R392]]). A
+    /// type that has the member keeps it.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record and each of `params` a spelling and a
-    /// type node, from the store; `body` gives a node from it.
+    /// type node, `ends` a type node, from the store; `body` gives a node from it.
     pub(crate) unsafe fn declare_writer(
         &mut self,
         logos: DyadPtr,
         name: &str,
         params: &[(&str, DyadPtr)],
+        ends: DyadPtr,
         body: impl FnOnce(&mut Store, &Core, &[DyadPtr]) -> Result<DyadPtr, ParseError>,
     ) -> Result<(), ParseError> {
         use crate::identities::{meta, scope};
@@ -1784,6 +1786,12 @@ impl<'a> Parser<'a> {
         *slots.add(FN_BODY) = body;
         *slots.add(FN_FRAME) = self.frame_leaf(frame);
         *slots.add(FN_EFFECT) = self.effect_leaf(EFFECT_RUNS);
+        use crate::identities::drop_model::{teardown_of_type, Teardown};
+        if teardown_of_type(types, ends) != Teardown::Nothing {
+            let in_use::Moves { root, ty } = in_use::Moves::of_dyad(types);
+            *slots.add(FN_MOVES) =
+                crate::identities::array::build(self.rt.store, types.array_, &[root, ty]);
+        }
         let gates = self.member_gates()?;
         let line = self.static_line(owner, name, f, gates)?;
         let lines = [scope::exprs_of(owner).unwrap_or_default(), &[line]].concat();
@@ -3941,11 +3949,10 @@ impl<'a> Parser<'a> {
         // SAFETY: `value` is a reduced dyad from the store, the teardown is its own, and a type's
         // `free` slot holds null or a function node from the store.
         unsafe {
-            walk_end(types, teardown_of(types, value), AtParse, &mut |step, _| match step {
-                EndStep::Free(free) => {
-                    self.note_call_moves(free, Hands::Ended);
-                    self.check_call_reads(free)
-                }
+            let teardown = teardown_of(types, value);
+            self.note_end(teardown);
+            walk_end(types, teardown, AtParse, &mut |step, _| match step {
+                EndStep::Free(free) => self.check_call_reads(free),
                 EndStep::Block | EndStep::Dyad => Ok(()),
             })
         }

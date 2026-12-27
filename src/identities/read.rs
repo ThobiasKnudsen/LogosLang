@@ -930,7 +930,8 @@ struct At {
 enum Met {
     /// A place of this type, whose end or whose new value ends the memory the value lies in.
     Holder(DyadPtr),
-    /// The name the way ends at; null where it ends at a pointer that only borrows.
+    /// The name the way ends at, its own record where an import copied it; null where it ends at a
+    /// pointer that only borrows.
     Root(DyadPtr),
 }
 
@@ -1052,12 +1053,23 @@ pub(crate) unsafe fn unheld(ends: &mut Ends, types: &Core, node: DyadPtr) -> Opt
     walk(ends, types, node, None)
 }
 
+/// A place whose end or new value ends the memory a value lies in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Holder {
+    pub ty: DyadPtr,
+    /// How many of the places written on the path to the value lie further in.
+    pub further_in: usize,
+    /// Whether a pointer kept on that path points into that memory.
+    pub kept_pointer: bool,
+}
+
 /// What holds the memory a value lies in: [`holders`].
 #[derive(Default)]
 pub(crate) struct Holders {
-    /// The type of each place from the innermost pointer that owns that memory outwards, whose end
-    /// or new value ends it, each with how many of the places written on the path lie further in.
-    pub within: Vec<(DyadPtr, usize)>,
+    /// Each place that does, from the innermost pointer that owns that memory outwards.
+    pub within: Vec<Holder>,
+    /// Whether the path goes through a pointer that a place keeps and that only borrows.
+    pub kept_pointer: bool,
     /// The names the path may start at; null for a pointer that only borrows.
     pub roots: Vec<DyadPtr>,
     /// The type of each place written on the path, from the value itself out to the name.
@@ -1070,8 +1082,9 @@ impl Holders {
     fn take(&mut self, start: &mut Body) {
         for met in start.left.met.drain(..) {
             match met {
-                Met::Holder(ty) if self.within.iter().all(|&(t, _)| t != ty) => {
-                    self.within.push((ty, self.written.len()));
+                Met::Holder(ty) if self.within.iter().all(|held| held.ty != ty) => {
+                    let (further_in, kept_pointer) = (self.written.len(), self.kept_pointer);
+                    self.within.push(Holder { ty, further_in, kept_pointer });
                 }
                 Met::Root(root) if !self.roots.contains(&root) => self.roots.push(root),
                 _ => {}
@@ -1160,6 +1173,10 @@ unsafe fn walk(
                     todo.push((body, at, Unheld::Within));
                     continue;
                 }
+                if let Some(found) = found.as_deref_mut().filter(|_| body == 0) {
+                    found.kept_pointer |= called(types, pointer).is_none()
+                        && super::pointer::lent_where_it_lies(types, pointer).is_none();
+                }
                 if let Some(step) = owned.and_then(|_| borrowed_from(types, pointer)) {
                     todo.push((body, on(step), Unheld::Within));
                     continue;
@@ -1186,7 +1203,7 @@ unsafe fn walk(
                 }
                 let pointer = super::numtype::is_pointer_type(types.type_of(at));
                 if is_parameter(types, at) || pointer || !only_borrows(types, at) {
-                    bodies.meet(body, Met::Root(at));
+                    bodies.meet(body, Met::Root(crate::binding::Binding::origin_of(at)));
                 } else if let Some(made) = made_of(types, at) {
                     todo.push((body, on(Step::Node(made)), end));
                 } else {
@@ -1198,7 +1215,13 @@ unsafe fn walk(
                 let at = types.through(at);
                 match place_by(types, at, |f| ends.of(types, f)) {
                     Some(Place::Itself) => {
-                        match read_from(types, at) {
+                        let from = read_from(types, at);
+                        if let Some(found) = found.as_deref_mut().filter(|_| body == 0) {
+                            if let Some(Step::Pointee(pointer)) = from {
+                                found.written.extend(folded_records(types, at, pointer));
+                            }
+                        }
+                        match from {
                             Some(step) => todo.push((body, on(step), Unheld::Within)),
                             None => bodies.meet(body, Met::Root(std::ptr::null_mut())),
                         }
@@ -1240,6 +1263,39 @@ unsafe fn walk(
 thread_local! {
     /// How many steps [`unheld`] took and how many bodies were read for their end on this thread.
     pub(crate) static UNHELD_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The records whose fields the dereference `at` of `pointer` steps through at once, the innermost
+/// first; none where it reads the whole of what `pointer` points at.
+///
+/// # Safety
+/// `at` must be a dereference from the store, and `pointer` its pointer.
+unsafe fn folded_records(types: &Core, at: DyadPtr, pointer: DyadPtr) -> Vec<DyadPtr> {
+    use super::{instance, meta, numtype};
+    let mut records = Vec::new();
+    let field = super::pointer::field_of(at);
+    let target = output_type(types, pointer);
+    if field.is_null() || !numtype::is_pointer_type(target) {
+        return records;
+    }
+    let mut ty = super::gate::under(numtype::gated_pointee_of(target));
+    let mut offset = super::pointer::deref_parts(at).2 as usize;
+    while meta::is_record_type(ty) {
+        records.push(ty);
+        let bindings = super::array::items(meta::record_field_bindings_of(ty));
+        if bindings.contains(&field) {
+            break;
+        }
+        // The fields lie in the order of their bytes, and an empty one holds no field.
+        let Some((step, byte)) = instance::field_offsets(ty).filter(|f| f.1 <= offset).last()
+        else {
+            break;
+        };
+        ty = super::gate::under(super::hole::type_in(step));
+        offset -= byte;
+    }
+    records.reverse();
+    records
 }
 
 /// What the place `at` is read from, where something else holds it: a field's value, an entry's
