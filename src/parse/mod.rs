@@ -296,6 +296,8 @@ struct Context<'a> {
     /// The lines that are `?` alone of the `( … )` cells closed in the line being read, decided
     /// as it closes, as `held_back` is.
     held_unknown: Vec<bodies::UnknownLine>,
+    /// What the argument lists of the line being read hold.
+    lists: in_use::Lists,
     /// Where `source` was written, which a report names a place in it by.
     origin: crate::report::Origin,
     /// The furthest place in `source` named so far, which the next is counted on from.
@@ -369,6 +371,7 @@ impl<'a> Context<'a> {
             program_value: None,
             held_back: Vec::new(),
             held_unknown: Vec::new(),
+            lists: in_use::Lists::default(),
             origin: crate::report::Origin::start(None),
             named_to: std::cell::Cell::new(crate::report::Mark::START),
             pairs: Pairs::new(source),

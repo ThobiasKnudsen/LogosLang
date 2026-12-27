@@ -192,7 +192,6 @@ impl<'a> Parser<'a> {
         hands: Hands,
         awaited: bool,
     ) {
-        let Some(caller) = self.hearing() else { return };
         let hands = match hands {
             // SAFETY: as this function's.
             Hands::Call(call) if unsafe { *(dyad::value(call) as *const DyadPtr) }.is_null() => {
@@ -200,6 +199,9 @@ impl<'a> Parser<'a> {
             }
             hands => hands,
         };
+        // SAFETY: as this function's.
+        unsafe { self.note_argument_calls(callee, hands) };
+        let Some(caller) = self.hearing() else { return };
         let Some(own) = self.unfinished.facts.get_mut(&caller) else { return };
         if !matches!(hands, Hands::Call(_)) && !own.moves_given.insert((callee, hands)) {
             return;
@@ -285,8 +287,10 @@ impl<'a> Parser<'a> {
         let moves = if read.moves.is_empty() {
             std::ptr::null_mut()
         } else {
-            let words: Vec<DyadPtr> = read.moves.iter().flat_map(|m| [m.root, m.ty]).collect();
-            crate::identities::array::build(self.rt.store, self.types.array_, &words)
+            let store = &mut *self.rt.store;
+            let words: Vec<DyadPtr> =
+                read.moves.iter().flat_map(|m| m.words(store, self.types)).collect();
+            crate::identities::array::build(store, self.types.array_, &words)
         };
         // SAFETY: as this function's.
         unsafe {
@@ -372,11 +376,12 @@ impl<'a> Parser<'a> {
 
     /// `f` does `facts`: whether any of them is new.
     fn take_in(&mut self, f: DyadPtr, facts: impl IntoIterator<Item = Fact>) -> bool {
-        // SAFETY: the root of a [`Moves`] is null or a binding dyad from the store. What lies in
-        // the frame of `f` ends with its call, and no caller holds it.
-        let ends_with_call = |p: &Self, fact: &Fact| matches!(fact, Fact::Moves(m) if unsafe { p.ends_with_call(f, m.root) });
-        let facts: Vec<Fact> =
-            facts.into_iter().filter(|fact| !ends_with_call(self, fact)).collect();
+        let tells = |p: &Self, fact: &Fact| match *fact {
+            // SAFETY: `f` is a function node, and a [`Moves`] holds dyads from the store.
+            Fact::Moves(moves) => unsafe { p.tells_callers(f, moves) },
+            _ => true,
+        };
+        let facts: Vec<Fact> = facts.into_iter().filter(|fact| tells(self, fact)).collect();
         let known = self.unfinished.moves(f).map_or(0, <[Moves]>::len);
         let learned = self.add_facts(f, facts);
         let Some(own) = self.unfinished.facts.get(&f) else { return learned };
@@ -420,13 +425,15 @@ impl<'a> Parser<'a> {
                 }
             }
             *slots.add(FN_UNKNOWN) = own.unknown;
-            let words = own.moves[moves..].iter().flat_map(|m| [m.root, m.ty]);
+            let new = own.moves[moves..].iter();
+            let words: Vec<DyadPtr> = new.flat_map(|m| m.words(store, self.types)).collect();
             let kept = slots.add(FN_MOVES);
-            if (*kept).is_null() && own.moves.len() > moves {
-                let words: Vec<DyadPtr> = words.collect();
+            if (*kept).is_null() && !words.is_empty() {
                 *kept = crate::identities::array::build(store, self.types.array_, &words);
             } else {
-                words.for_each(|word| crate::identities::array::push(store, *kept, word));
+                for word in words {
+                    crate::identities::array::push(store, *kept, word);
+                }
             }
             if new_effect != 0 {
                 *slots.add(FN_EFFECT) = self.effect_leaf(effect);

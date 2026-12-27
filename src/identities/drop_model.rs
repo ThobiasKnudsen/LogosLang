@@ -167,7 +167,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             p.note_block_move(field, at);
         }
         // SAFETY: as above.
-        let node = unsafe { build_move(p.store(), types, place) }.map_err(ParseError::Run)?;
+        let node = unsafe {
+            p.note_memory_left(place);
+            build_move(p.store(), types, place)
+        }
+        .map_err(ParseError::Run)?;
         tape.place(node);
         if let Some(ended) = ended {
             p.mark_dead(ended, node);

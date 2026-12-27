@@ -480,9 +480,8 @@ impl<'a> Parser<'a> {
             });
         }
         with.extend(args);
-        if self.takes_this(f) {
-            self.refuse_ended_under(f, name, left.start, &with)?;
-        }
+        let receives = self.takes_this(f);
+        self.refuse_ended(&in_use::Calls { callee: f, name, at: left.start, receives }, &with)?;
         if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }

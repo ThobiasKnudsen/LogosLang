@@ -852,6 +852,9 @@ impl<'a> Parser<'a> {
                 None => crate::identities::dyad_place::stable(self.rt.store, types, held),
             }
         };
+        if stood != held {
+            self.cx.lists.stands_for(stood, place);
+        }
         Ok(Some(stood))
     }
 

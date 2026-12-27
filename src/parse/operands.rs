@@ -2421,7 +2421,7 @@ impl<'a> Parser<'a> {
     /// function's [`EFFECT_UNSEEN`].
     pub(crate) fn note_unseen(&mut self) {
         self.note_effect_bits(EFFECT_UNSEEN);
-        self.note_fact(Fact::Moves(Moves::UNKNOWN));
+        self.note_moves(Moves::UNKNOWN);
     }
 
     fn note_effect_bits(&mut self, bits: u64) {
@@ -2443,7 +2443,7 @@ impl<'a> Parser<'a> {
         let bits = if through_place { EFFECT_RUNS | EFFECT_UNSEEN } else { fn_effect(callee) };
         self.note_effect_bits(bits);
         if through_place && !self.is_own_function_place(callee) {
-            self.note_fact(Fact::Moves(Moves::UNKNOWN));
+            self.note_moves(Moves::UNKNOWN);
         }
         let awaited = self.await_facts(callee, facts::EFFECT | facts::MOVES);
         self.note_moves_through(callee, hands, awaited);

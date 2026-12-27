@@ -6,7 +6,7 @@
 //! All diagnostic text lives here; nothing prints a raw node address.
 
 use crate::compile::CompileError;
-use crate::parse::{Ends, ParseError, ResolveError, SlotKind};
+use crate::parse::{Ends, EndsBy, ParseError, ResolveError, SlotKind};
 use crate::regex_trie::RegexTrieError;
 use crate::run::RunError;
 
@@ -858,43 +858,59 @@ pub fn parse_message(e: &ParseError) -> String {
             )
         }
         ParseError::EndsInUse(e) => {
-            let member = &e.member;
-            let function = match e.function.as_str() {
-                "" => format!("the function handed to `{member}`"),
-                name => format!("`{name}`"),
+            let called = &e.called;
+            let function = match (e.function.as_str(), e.by) {
+                (name, EndsBy::Argument) if name.is_empty() || name.contains('\n') => {
+                    "a later argument".into()
+                }
+                ("", _) => format!("the function handed to `{called}`"),
+                (name, _) => format!("`{name}`"),
             };
             let value = match &e.value {
                 Some(value) => format!("`{value}`"),
-                None => format!("the value `{member}` works on"),
+                None => format!("the value `{called}` works on"),
             };
-            let (place, value) = match &e.place {
+            let (place, kept) = match &e.place {
+                _ if e.itself => (value.clone(), "it".into()),
                 Some(place) => (format!("`{place}`"), value),
                 None => (format!("what holds {value}"), "it".into()),
             };
+            let in_use = match e.itself {
+                true => format!("while `{called}` uses it"),
+                false => format!("while {kept} is in use"),
+            };
+            let ends = if e.itself { "replace or free" } else { "grow" };
             let may = match e.does {
-                Ends::Grows => format!("{function} may grow {place} while {value} is in use"),
-                Ends::Replaces => {
-                    format!("{function} may replace or free {place} while {value} is in use")
-                }
+                Ends::Grows => format!("{function} may grow {place} {in_use}"),
+                Ends::Replaces => format!("{function} may replace or free {place} {in_use}"),
+                Ends::Inside => format!(
+                    "{function} may replace or free something {place} owns {in_use}"
+                ),
                 Ends::Unknown => format!(
-                    "what {function} does is not known here, and it may grow {place} while {value} \
-                     is in use"
+                    "what {function} does is not known here, and it may {ends} {place} {in_use}"
                 ),
                 Ends::Dyad => format!(
-                    "{function} ends a `dyad`, and the `free` of what that holds may grow {place} \
-                     while {value} is in use"
+                    "{function} ends a `dyad`, and the `free` of what that holds may {ends} \
+                     {place} {in_use}"
                 ),
             };
-            let it = if e.function.is_empty() { "it" } else { &function };
+            let it = if function.starts_with('`') { &function } else { "it" };
             let again = if e.kept_pointer { "take the pointer again and " } else { "" };
-            let instead = if e.handed && e.gives {
-                format!("call {it} first and keep what it gives, then {again}write")
-            } else if !e.handed && e.does == Ends::Dyad {
-                format!("call `{member}` on a value with a name of its own, then {again}write it back")
-            } else {
-                let first = if e.handed { format!("call {it}") } else { "do that".into() };
-                let again = if e.kept_pointer { ", and take the pointer again after that" } else { "" };
-                format!("{first} before `{member}` is called, or after it{again}")
+            let after = if e.kept_pointer { ", and take the pointer again after that" } else { "" };
+            let instead = match e.by {
+                EndsBy::Argument => format!(
+                    "run {it} on a line before and hand `{called}` what it gives{after}"
+                ),
+                EndsBy::Handed { kept: true } => {
+                    format!("call {it} first and keep what it gives, then {again}write")
+                }
+                EndsBy::Called if e.does == Ends::Dyad => format!(
+                    "call `{called}` on a value with a name of its own, then {again}write it back"
+                ),
+                EndsBy::Handed { .. } => {
+                    format!("call {it} before `{called}` is called, or after it{after}")
+                }
+                EndsBy::Called => format!("do that before `{called}` is called, or after it{after}"),
             };
             format!("{may}: {instead}")
         }

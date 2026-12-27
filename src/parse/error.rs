@@ -644,21 +644,34 @@ pub enum Ends {
     Unknown,
     /// It ends a `dyad`, and with it what only the run knows.
     Dyad,
+    /// It ends something the value itself owns.
+    Inside,
 }
 
-/// The call [`ParseError::EndsInUse`] refuses: the function that may end the memory, spelled, or
-/// empty for one no name holds; whether the call hands it to `member`, the function called, and
-/// whether it gives a value; whether a pointer kept on the path points into the memory; the place
-/// whose memory it ends and the value the call works on, each as written, where they are written as
-/// a path.
+/// Who ends the memory a value lies in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndsBy {
+    /// The function called.
+    Called,
+    /// A function the call hands it; `kept` where the program can keep what that one gives and
+    /// write it into the value.
+    Handed { kept: bool },
+    /// An argument the call takes after the value.
+    Argument,
+}
+
+/// The call of `called` [`ParseError::EndsInUse`] refuses: the function that may end the memory,
+/// spelled, or empty for one no name holds, or the argument that does; whether the place it ends is
+/// the value's own; whether a pointer kept on the path points into the memory; that place and the
+/// value the call uses, each as written, where they are written as a path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndsInUse {
     pub does: Ends,
+    pub itself: bool,
     pub function: String,
-    pub handed: bool,
-    pub gives: bool,
+    pub by: EndsBy,
     pub kept_pointer: bool,
-    pub member: String,
+    pub called: String,
     pub place: Option<String>,
     pub value: Option<String>,
 }

@@ -36474,6 +36474,209 @@ fn a_call_on_an_element_is_refused_where_a_dyad_may_end_meanwhile() {
     );
 }
 
+/// A value whose type fills `free`, so its name owns it, the functions that end one, and a value
+/// that is such a value's part: a field's, an element's, an entry's, a `dyad` name's.
+const ENDED: &str =
+    "bag := type ( n := pub mut i32, free := static pub fn () -> void ( n = 99 ) ), \
+     v := mut bag (4), w := mut bag (5), \
+     g := fn () -> i32 ( v = bag (7), 1 ), gw := fn () -> i32 ( w = bag (7), 1 ), \
+     k := fn (q := bag, n := i32) -> i32 ( q.n + n ), \
+     k2 := fn (n := i32, q := bag) -> i32 ( q.n + n ), \
+     k1 := fn (q := bag) -> i32 ( v = bag (7), q.n ), \
+     kf := fn (q := bag, h := fn () -> i32) -> i32 ( h().free(), q.n ), \
+     nd := type ( \
+         x := pub mut i32, \
+         xs := pub mut vec mut i32, \
+         ys := pub mut vec mut i32, \
+         free := static pub fn () -> void ( xs.free(), ys.free() ), \
+         put := static pub fn (h := fn () -> i32) -> void ( k := h(), x = k ) \
+     ), \
+     mk := fn (n := i32) -> nd ( \
+         t := mut nd, t.xs = vec mut i32 [n], t.ys = vec mut i32 [n], t.x = n, t \
+     ), \
+     r := mut nd, r = mk (1), a := mut vec mut nd [mk (1), mk (2)], p := &r, \
+     z1 := vec mut i32 [8], \
+     gr := fn () -> i32 ( r = mk (7), 5 ), gx := fn () -> i32 ( r.xs = z1, 5 ), \
+     ga := fn () -> i32 ( a[0] = mk (7), 5 ), \
+     kn := fn (q := nd, n := i32) -> i32 ( q.x + n ), \
+     kx := fn (q := vec mut i32, n := i32) -> i32 ( q[0] + n ), \
+     d := mut dyad ?, d = bag (1), gd := fn () -> i32 ( d = i64 5, 1 ), \
+     kd := fn (q := dyad ?, n := i32) -> i32 ( print «{q}», n ), \
+     m := mut hashmap i32 -> dyad, m.set(1, i64 3), gm := fn () -> i32 ( m.set(1, i64 7), 1 )";
+
+/// ›An element of a `vec` or an `array` is written where it lies‹ [[R239]]: a call is refused where
+/// something it runs may write anew the value it works on or was handed: a later argument, the
+/// function called, or one handed to it.
+#[test]
+fn a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value() {
+    for (body, says) in [
+        (
+            "k(v, g()).free()",
+            "error: `g()` may replace or free `v` while `k` uses it: \
+             run `g()` on a line before and hand `k` what it gives",
+        ),
+        (
+            "k1(v).free()",
+            "error: `k1` may replace or free `v` while `k1` uses it: \
+             do that before `k1` is called, or after it",
+        ),
+        (
+            "kf(v, g).free()",
+            "error: `g` may replace or free `v` while `kf` uses it: \
+             call `g` before `kf` is called, or after it",
+        ),
+        ("k(v, ( v = bag (7), 0 )).free()", "`( v = bag (7), 0 )` may replace or free `v`"),
+        ("k(w, k(v, gw())).free()", "`k(v, gw())` may replace or free `w` while `k` uses it"),
+        ("k((v), g()).free()", "`g()` may replace or free the value `k` works on"),
+        (
+            "c := v.n == 4, k((if c (v) else (w)), g()).free()",
+            "`g()` may replace or free the value `k` works on",
+        ),
+        // The value the callee works on.
+        (
+            "r.put(gr)",
+            "error: `gr` may replace or free `r` while `put` uses it: \
+             call `gr` first and keep what it gives, then write",
+        ),
+        ("p@.put(gr)", "`gr` may replace or free the value `put` works on while `put` uses it"),
+        ("a[0].put(ga)", "`ga` may replace or free `a[0]` while `put` uses it"),
+        // A field, an element, what a pointer points at, an entry and a `dyad` name, handed on.
+        ("kx(r.xs, gr()).free()", "`gr()` may replace or free `r` while `r.xs` is in use"),
+        ("kx(r.xs, gx()).free()", "`gx()` may replace or free `r.xs` while `kx` uses it"),
+        ("kn(a[0], ga()).free()", "`ga()` may replace or free `a[0]` while `kn` uses it"),
+        ("kn(p@, gr()).free()", "`gr()` may replace or free the value `kn` works on"),
+        ("kd(d, gd()).free()", "`gd()` may replace or free `d` while `kd` uses it"),
+        ("k(d, gd()).free()", "`gd()` may replace or free `d` while `k` uses it"),
+        ("kd(m[1], gm()).free()", "`gm()` ends a `dyad`, and the `free` of what that holds may"),
+        // An index known only when it runs may be this one.
+        (
+            "i := mut u64 1, h := fn (i := u64) -> i32 ( a[i] = mk (7), 5 ), kn(a[0], h(i)).free()",
+            "`h(i)` may replace or free `a[0]` while `kn` uses it",
+        ),
+    ] {
+        assert_refused_on_both_tiers(ENDED, says, &[body]);
+    }
+    // The value a `dyad` name holds, which the body of the call writes over: at the top level a
+    // whole number is handed on as a copy.
+    assert_refused_on_both_tiers(
+        "d := mut dyad ?, t := type ( x := pub mut i32, free := static pub fn () -> void ( x = 9 ) ), d = t (1), \
+         h := fn (q := t) -> void ( d = i64 5, print «{q.x}» )",
+        "may replace or free `d` while `h` uses it",
+        &["h(d)"],
+    );
+}
+
+/// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for the ways out it
+/// names and for what ends no value in use.
+#[test]
+fn a_call_on_a_value_runs_where_nothing_it_runs_ends_the_value() {
+    assert_runs_on_both_tiers(
+        ENDED,
+        &[
+            // The ways out.
+            ("x := g(), print «{k(v, x)}»", "8\n"),
+            ("g().free(), print «{kf(v, gw)}»", "7\n"),
+            ("x := gr(), r.x = x, print «{r.x} {r.xs[0]}»", "5 7\n"),
+            // The write comes before the value is taken, or after the call.
+            ("print «{k2(g(), v)}»", "8\n"),
+            (
+                "nx := fn (q := bag) -> bag ( bag (q.n + 1) ), v = nx(v), v = nx(v), print «{v.n}»",
+                "6\n",
+            ),
+            // A copy, another name, another field and another element.
+            ("u := v, print «{k(u, g())}»", "5\n"),
+            ("print «{k(v, gw())} {kf(v, gw)}»", "5 4\n"),
+            ("h := fn () -> i32 ( r.ys = z1, 1 ), print «{kx(r.xs, h())}»", "2\n"),
+            ("h := fn () -> i32 ( a[1] = mk (7), 1 ), print «{kn(a[0], h())}»", "2\n"),
+            // A pointer is no value that owns the place.
+            ("r = mk (7), print «{p@.x}»", "7\n"),
+            ("h := fn (q := @ mut nd, n := i32) -> i32 ( q@.x + n ), print «{h(p, gr())}»", "12\n"),
+        ],
+    );
+    // A value that owns nothing is written in its own bytes.
+    let plain = "pt := type ( x := pub mut i32, y := pub mut i32, \
+         put := static pub fn (h := fn () -> i32) -> void ( k := h(), x = k ) ), u := mut pt (1, 2), \
+         h := fn () -> i32 ( u = pt (3, 4), 5 ), sum := fn (q := pt, n := i32) -> i32 ( q.x + n )";
+    assert_runs_on_both_tiers(
+        plain,
+        &[("u.put(h), print «{u.x} {u.y}»", "5 4\n"), ("print «{sum(u, h())}»", "6\n")],
+    );
+}
+
+/// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for a function that
+/// calls one it was handed while it uses something inside its value or an argument: what the one
+/// handed in ends is asked where it is handed in.
+#[test]
+fn a_function_that_calls_one_it_was_handed_is_asked_where_that_one_is_handed_in() {
+    let defs = "each := fn (xs := vec vec i32, f := fn (q := vec i32) -> void) -> void ( \
+             i := mut u64 0, while (i < xs.size) ( f(xs[i]), i = i + 1 ) ), \
+         on := fn (xs := vec vec i32, f := fn (q := vec i32) -> void) -> void ( each(xs, f) ), \
+         least := fn (xs := vec vec i32, less := fn (a := vec i32, b := vec i32) -> bool) -> u64 ( \
+             j := mut u64 0, i := mut u64 1, \
+             while (i < xs.size) ( if (less(xs[i], xs[j])) ( j = i ), i = i + 1 ), j ), \
+         count := fn (xs := vec vec i32, f := fn () -> u64) -> u64 ( f() ), \
+         ls := type ( \
+             v := pub mut vec vec i32, \
+             free := static pub fn () -> void ( v.free() ), \
+             one := static pub fn (f := fn (q := vec i32) -> void) -> void ( f(v[0]) ), \
+             two := static pub fn (f := fn (q := vec i32) -> void) -> void ( one(f) ), \
+             all := static pub fn (f := fn (q := vec i32) -> void) -> void ( each(v, f) ), \
+             whole := static pub fn (f := fn (q := vec vec i32) -> void) -> void ( f(v) ), \
+             none := static pub fn (f := fn () -> u64) -> u64 ( f() ) ), \
+         four := fn (z := mut ls, f := fn (q := vec i32) -> void) -> void ( z.two(f) ), \
+         field := fn (z := mut ls, f := fn (q := vec vec i32) -> void) -> void ( f(z.v) ), \
+         i1 := vec i32 [2], i2 := vec i32 [1], i3 := vec i32 [3], \
+         xs := mut vec vec i32 [i1, i2], v0 := mut vec vec i32 [i1, i2], v9 := mut vec vec i32 [i3], \
+         l := mut ls (v0), show := fn (q := vec i32) -> void ( print «{q[0]}» ), \
+         first := fn (q := vec vec i32) -> void ( print «{q[0][0]}» ), \
+         less := fn (a := vec i32, b := vec i32) -> bool ( a[0] < b[0] ), \
+         grow := fn (q := vec i32) -> void ( xs.append(i3) ), \
+         grow_l := fn (q := vec i32) -> void ( l.v.append(i3) ), \
+         new_l := fn (q := vec vec i32) -> void ( l.v = v9 ), \
+         more := fn () -> u64 ( xs.append(i3), xs.size ), \
+         more_l := fn () -> u64 ( l.v.append(i3), l.v.size )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("each(xs, show), on(xs, show)", "2\n1\n2\n1\n"),
+            ("print «{least(xs, less)}»", "1\n"),
+            ("l.one(show), l.two(show), four(l, show)", "2\n2\n2\n"),
+            ("l.all(show), l.whole(first), field(l, first)", "2\n1\n2\n2\n"),
+            // Nothing inside the list is in use while the function handed in runs.
+            ("print «{count(xs, more)} {l.none(more_l)}»", "3 3\n"),
+            // Another list of the same type grows.
+            ("each(v9, grow), l.one(grow), print «{xs.size}»", "4\n"),
+        ],
+    );
+    let says = |f: &str, owner: &str, called: &str| {
+        format!(
+            "error: `{f}` may replace or free something `{owner}` owns while `{called}` uses it: \
+             call `{f}` before `{called}` is called, or after it"
+        )
+    };
+    for (body, f, owner, called) in [
+        ("each(xs, grow)", "grow", "xs", "each"),
+        ("on(xs, grow)", "grow", "xs", "on"),
+        ("l.one(grow_l)", "grow_l", "l", "one"),
+        ("l.two(grow_l)", "grow_l", "l", "two"),
+        ("l.all(grow_l)", "grow_l", "l", "all"),
+        ("four(l, grow_l)", "grow_l", "l", "four"),
+        ("l.whole(new_l)", "new_l", "l", "whole"),
+        ("field(l, new_l)", "new_l", "l", "field"),
+    ] {
+        assert_refused_on_both_tiers(defs, &says(f, owner, called), &[body]);
+    }
+    // A call that ends the element's list by a function the parse cannot look into.
+    assert_refused_on_both_tiers(
+        defs,
+        "what `h` does is not known here, and it may grow `q` while `q[0]` is in use",
+        &["e := fn (q := vec vec i32, f := fn (q := vec i32) -> void) -> void ( h := mut f, h(q[0]) ), \
+           e(xs, show)"],
+    );
+    // What the parse cannot look into is not asked about the value itself.
+    assert_runs_on_both_tiers(defs, &[("h := mut show, h(i1), h = show, h(i2)", "2\n1\n")]);
+}
+
 /// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`], for what leaves the element where
 /// it is.
 #[test]

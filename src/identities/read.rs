@@ -1063,10 +1063,26 @@ pub(crate) struct Holder {
     pub kept_pointer: bool,
 }
 
+/// The last step to a place. Two of one kind that differ never lead to one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LastStep {
+    /// To the field of this binding.
+    Field(DyadPtr),
+    /// To the element of this index in a block its pointer owns.
+    Element(i64),
+}
+
+impl LastStep {
+    pub(crate) fn is_apart(self, other: LastStep) -> bool {
+        self != other && std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+}
+
 /// What holds the memory a value lies in: [`holders`].
 #[derive(Default)]
 pub(crate) struct Holders {
-    /// Each place that does, from the innermost pointer that owns that memory outwards.
+    /// Each place that does, outwards: from the value itself where it owns memory, else from the
+    /// innermost place that does.
     pub within: Vec<Holder>,
     /// Whether the path goes through a pointer that a place keeps and that only borrows.
     pub kept_pointer: bool,
@@ -1074,6 +1090,8 @@ pub(crate) struct Holders {
     pub roots: Vec<DyadPtr>,
     /// The type of each place written on the path, from the value itself out to the name.
     pub written: Vec<DyadPtr>,
+    /// The last step to the value itself, where it is known here.
+    pub last: Option<LastStep>,
 }
 
 impl Holders {
@@ -1101,7 +1119,64 @@ impl Holders {
 pub(crate) unsafe fn holders(ends: &mut Ends, types: &Core, node: DyadPtr) -> Holders {
     let mut found = Holders::default();
     walk(ends, types, node, Some(&mut found));
+    found.last = last_step(ends, types, node);
     found
+}
+
+/// The last step to the place `node`; `None` where the place is reached another way, or its index
+/// is known only when it runs.
+///
+/// # Safety
+/// As `place_of`.
+unsafe fn last_step(ends: &mut Ends, types: &Core, node: DyadPtr) -> Option<LastStep> {
+    use super::{binary, drop_model, pointer, tape, this};
+    let mut at = types.through(super::scope::value_node(types, node));
+    let lies_in = |at| {
+        super::by_copy::handed_where_it_lies(types, at)
+            .or_else(|| pointer::lent_where_it_lies(types, at))
+            .or_else(|| this::reads_into(types, at).filter(|_| dyad::ty(at) == types.this.block))
+    };
+    while let Some(place) = lies_in(at) {
+        at = types.through(place);
+    }
+    let (at, call) = match place_by(types, at, |f| ends.of(types, f))? {
+        Place::Itself => (at, None),
+        Place::Call(call) => (types.through(call.end.tail), Some(call)),
+    };
+    // A union's members lie in one place.
+    if super::slots::is_member_step(types, at) {
+        return None;
+    }
+    let field = match this::field_step(types, at) {
+        Some((_, field)) => field,
+        None if dyad::ty(at) == types.deref_ => pointer::field_of(at),
+        None => return None,
+    };
+    if !field.is_null() {
+        return Some(LastStep::Field(field));
+    }
+    if !pointer::is_cell(types, at) {
+        return None;
+    }
+    // The place of a call that ends in a dereference is reached by a call that gives its address.
+    let mut pointer = pointer::deref_parts(at).0;
+    let mut call = call;
+    if let Some((node, callee)) = called(types, pointer) {
+        let found = call_end(node, callee, |f| ends.of(types, f))?;
+        pointer = found.end.tail;
+        call = Some(found);
+    }
+    let (pointer, index) = binary::step_parts(types, pointer)?;
+    if !drop_model::is_owning_place(types, pointer) {
+        return None;
+    }
+    let handed = call.and_then(|call| call.handed_to(types, types.through(index)));
+    let given = match handed {
+        Some(Step::Node(given)) => given,
+        _ => index,
+    };
+    let ty = super::gate::under(output_type(types, index));
+    tape::constant_of(types, types.through(given), ty).map(LastStep::Element)
 }
 
 /// Where the borrowed `pointer` points, where the line that made it says so: what `&` lent, or
@@ -1146,7 +1221,9 @@ unsafe fn walk(
         at: HashMap::new(),
         unread: false,
     };
-    let start = At { step: Step::Node(node), owned: found.is_some().then_some(false) };
+    let owns =
+        || super::drop_model::holds_by_address(types, super::gate::under(output_type(types, node)));
+    let start = At { step: Step::Node(node), owned: found.is_some().then(owns) };
     let mut todo = vec![(0, start, Unheld::Value)];
     while let Some((body, At { step, owned }, end)) = todo.pop() {
         #[cfg(test)]
@@ -1218,7 +1295,13 @@ unsafe fn walk(
                         let from = read_from(types, at);
                         if let Some(found) = found.as_deref_mut().filter(|_| body == 0) {
                             if let Some(Step::Pointee(pointer)) = from {
-                                found.written.extend(folded_records(types, at, pointer));
+                                for record in folded_records(types, at, pointer) {
+                                    if owned == Some(true) {
+                                        bodies.meet(body, Met::Holder(record));
+                                        found.take(&mut bodies.all[0]);
+                                    }
+                                    found.written.push(record);
+                                }
                             }
                         }
                         match from {
@@ -1230,8 +1313,11 @@ unsafe fn walk(
                     Some(Place::Call(call)) => (call, Step::Node(call.end.tail)),
                     None => {
                         let lies_in = owned.and_then(|_| goes_on_in(types, at));
-                        if let Some(place) = super::dyad_place::reached_place(types, at).or(lies_in)
-                        {
+                        if let Some(place) = super::dyad_place::reached_place(types, at) {
+                            // The end of a `dyad` ends the node it holds, whatever that owns.
+                            let at = At { step: Step::Node(place), owned: owned.map(|_| true) };
+                            todo.push((body, at, Unheld::Within));
+                        } else if let Some(place) = lies_in {
                             todo.push((body, on(Step::Node(place)), Unheld::Within));
                         } else if super::drop_model::only_borrows(types, at) {
                             bodies.meet(body, Met::Root(std::ptr::null_mut()));
