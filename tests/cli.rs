@@ -39476,6 +39476,20 @@ fn a_write_that_displaces_a_value_runs_its_path_once() {
     );
 }
 
+#[test]
+fn a_union_written_in_the_free_of_its_own_member_ends_that_member() {
+    assert_bodies_run_on_any_heap(
+        "bag := type ( n := pub mut i32, free := static pub fn () -> void ( \
+             print «freed {n}», \
+             if n > 1 ( \
+                 u := type union ( i := mut i32, b := mut bag ), x := mut u, \
+                 x.b = bag (n - 1), x.i = 3, print «{x.i}» \
+             ) \
+         ) )",
+        &[(true, "d := bag (3), print «{d.n}»", "3\nfreed 3\nfreed 2\nfreed 1\n3\n3\n")],
+    );
+}
+
 /// What the `free` of a displaced value wrote into the place is displaced too, and ends before the
 /// write (›`=` sits beside `:=`, and returns nothing‹ [[R277]]).
 #[test]
