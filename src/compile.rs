@@ -13,6 +13,7 @@ use cranelift_codegen::ir::{
     types, AbiParam, Block, Endianness, InstBuilder, MemFlagsData, StackSlot, StackSlotData,
     StackSlotKind, Value,
 };
+use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -1485,7 +1486,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
 
     /// Copy `width` bytes from `src` to `dst`.
     pub(crate) fn copy_bytes(&mut self, dst: Value, src: Value, width: usize) {
-        emit_copy(self.builder, self.flags, dst, src, width);
+        emit_copy(self.builder, self.module.target_config(), self.flags, dst, src, width);
     }
 
     /// Write `width` zero bytes `offset` past `dst`.
@@ -2593,6 +2594,7 @@ unsafe fn build_pass(
     let types = rt.types();
     let mut module = JITModule::new(host_builder(&[]).map_err(cl)?);
     let ptr_ty = module.isa().pointer_type();
+    let config = module.target_config();
     let mut ctx = module.make_context();
     // The one compiled signature, `(context, argv, argc) -> i64` (`crate::run::MachineFn`).
     ctx.func.signature.params.push(AbiParam::new(ptr_ty));
@@ -2696,7 +2698,7 @@ unsafe fn build_pass(
                 let slot = frame_slot.expect("parameters occupy the frame, so a frame slot exists");
                 let dst = builder.ins().stack_addr(ptr_ty, slot, off as i32);
                 let src = builder.ins().iadd_imm(argv, i64::from(at));
-                emit_copy(&mut builder, MemFlagsData::new(), dst, src, width);
+                emit_copy(&mut builder, config, MemFlagsData::new(), dst, src, width);
                 continue;
             }
             let v = builder.ins().load(types::I64, MemFlagsData::new(), argv, at);
@@ -2715,7 +2717,8 @@ unsafe fn build_pass(
             } else {
                 let dst = builder.ins().stack_addr(ptr_ty, slot, off as i32);
                 let src = builder.ins().iadd_imm(argv, i64::from(at));
-                emit_copy(&mut builder, MemFlagsData::new(), dst, src, s.own.min(size_of::<i64>()));
+                let width = s.own.min(size_of::<i64>());
+                emit_copy(&mut builder, config, MemFlagsData::new(), dst, src, width);
             }
         }
 
@@ -2757,7 +2760,7 @@ unsafe fn build_pass(
         // copied into the caller's slot; a `-> void` body ran for effect and returns unit.
         let ret64 = match (ret_dest, ret) {
             (Some((dest, width)), _) => {
-                emit_copy(&mut builder, MemFlagsData::new(), dest, value, width);
+                emit_copy(&mut builder, config, MemFlagsData::new(), dest, value, width);
                 dest
             }
             (None, Some(nt)) => widen_to_i64(&mut builder, value, nt),
@@ -2813,16 +2816,28 @@ pub(crate) fn narrow_from_i64(b: &mut FunctionBuilder, v: Value, nt: NumType) ->
     }
 }
 
-/// `width` bytes from `src` to `dst`, widest loads first, no alignment assumed.
+/// The most pieces [`emit_copy`] holds in registers: more would spill, which costs more than a
+/// call of `memmove`.
+const PIECES_HELD: usize = 14;
+
+/// `width` bytes from `src` to `dst`, no alignment assumed. The two may share bytes, so every
+/// load comes before the first store.
 pub(crate) fn emit_copy(
     b: &mut FunctionBuilder,
+    config: TargetFrontendConfig,
     flags: MemFlagsData,
     dst: Value,
     src: Value,
     width: usize,
 ) {
-    for (ty, at) in pieces(width) {
-        let v = b.ins().load(ty, flags, src, at as i32);
+    if pieces(width).nth(PIECES_HELD).is_some() {
+        let size = b.ins().iconst(config.pointer_type(), width as i64);
+        b.call_memmove(config, dst, src, size);
+        return;
+    }
+    let held: Vec<_> =
+        pieces(width).map(|(ty, at)| (b.ins().load(ty, flags, src, at as i32), at)).collect();
+    for (v, at) in held {
         b.ins().store(flags, v, dst, at as i32);
     }
 }
