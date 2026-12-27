@@ -37528,6 +37528,43 @@ fn a_dyad_element_handed_on_is_a_whole_copy() {
     assert_runs_on_any_heap(&cases);
 }
 
+/// A `dyad` that a function writes through its address is ended there, and one it appends to a list
+/// it was handed ends no name (›A `static` function writes the value it is called on, and respects
+/// `mut`‹ [[R239]]).
+#[test]
+fn a_dyad_written_through_its_address_is_ended() {
+    let defs = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( n = 99 ) ), \
+         n7 := dyad (bag (7)), d := mut dyad (bag (4)), e := mut dyad (bag (5)), p := &d, \
+         ds := mut vec dyad [], ds.append(n7), \
+         wr := fn (p := @ mut own @dyad) -> i32 ( p@ = n7, 1 ), \
+         we := fn () -> i32 ( e = n7, 1 ), \
+         app := fn (l := mut vec dyad) -> i32 ( l.append(n7), l.append(n7), 1 ), \
+         k := fn (q := dyad, n := i32) -> i32 ( print «{q.n}», n )";
+    for (value, call, place) in [
+        ("d", "wr(&d)", "`d`"),
+        ("d", "wr(p)", "`d`"),
+        ("p@", "wr(&d)", "the value `k` works on"),
+        ("p@", "wr(p)", "the value `k` works on"),
+    ] {
+        assert_refused_on_both_tiers(
+            defs,
+            &format!("`{call}` may replace or free {place} while `k` uses it"),
+            &[&format!("print «{{k({value}, {call})}}»")],
+        );
+    }
+    let mut cases = Vec::new();
+    for (body, want) in [
+        ("n := wr(&d), print «{k(d, n)}»", "7\n1\n"),
+        ("print «{k(p@, we())}»", "4\n1\n"),
+        ("print «{k(d, app(ds))}»", "4\n1\n"),
+        ("print «{k(ds[0], app(ds))}»", "7\n1\n"),
+    ] {
+        cases.push((format!("{defs}, {body}"), want));
+        cases.push((format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()"), want));
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
 /// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for a value that
 /// lies in memory another value owns, and for one the pass reads a copy of.
 #[test]

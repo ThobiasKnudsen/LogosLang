@@ -31,9 +31,10 @@ impl Moves {
     pub(super) const UNKNOWN: Moves =
         Moves { root: std::ptr::null_mut(), ty: std::ptr::null_mut(), last: None };
 
-    /// Any memory: what the end of a `dyad` does, by the type of what it holds at run.
+    /// Any memory: what the end of a `dyad` does, by the type of what it holds at run. `free` is
+    /// the type of no place, so a write over a `dyad` that a pointer leads to is told from it.
     pub(super) fn of_dyad(types: &Core) -> Moves {
-        Moves { ty: types.dyad_, ..Moves::UNKNOWN }
+        Moves { ty: types.free_, ..Moves::UNKNOWN }
     }
 
     /// No memory: the function calls one it was handed while it uses something inside what its
@@ -992,7 +993,7 @@ impl<'a> Parser<'a> {
                 !is_open(types, root)
                     && crate::identities::gate::under(types.type_of(root)) == moves.ty
             });
-        if (of_value && apart || of_name) && !holds_its_own(types, moves.ty) {
+        if of_name || of_value && apart && !holds_its_own(types, moves.ty) {
             return None;
         }
         let holds = |ty| within.iter().any(|held| held.ty == ty);
