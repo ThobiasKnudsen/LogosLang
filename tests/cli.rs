@@ -33178,6 +33178,7 @@ fn the_address_of_a_dyad_and_of_a_place_that_holds_one_are_two_types() {
         ),
         (true, "print «{is_scope(here.scope)}»", "true\n"),
         (true, "s := here.scope, print «{in_scope(s@)}»", "true\n"),
+        (true, "s := here.scope, print «{s@.:type}»", "type\n"),
         (true, "d := dyad (i32 5), print «{five(&d)}»", "5\n"),
         (true, "v := mut vec dyad [], v.append(i32 5), print «{five(v.ptr)}»", "5\n"),
         (false, "a := (alloc 1 of dyad (i32 5)).value, print «{five(a)}», free a", "5\n"),
@@ -33240,6 +33241,18 @@ fn what_an_address_of_a_dyad_points_at_is_not_ended_through_it() {
     assert_runs_on_any_heap(&[(
         "s := here.scope, d := dyad s@, d.free(), print «{s@:type == scope}»".into(),
         "true\n",
+    )]);
+}
+
+/// An `@dyad` that holds nothing is not read through, though `== ?` asks nothing of the dyad.
+#[test]
+fn an_empty_address_of_a_dyad_is_not_read_through() {
+    assert_stops(&[(
+        "g := fn (a := @ @dyad) -> bool ( a@@ == ? ), COMPILED \
+         a := (alloc 1 of (@dyad) ?).value, print «{g(a)}»",
+        &["g"],
+        "",
+        "this pointer holds nothing yet",
     )]);
 }
 
@@ -33326,6 +33339,10 @@ fn a_pointer_type_names_the_owner_it_points_at() {
             "5\n",
         ),
         (format!("{owner}, p := mut @ own @i32 ?, p = &a, print «{{p@@}}»"), "5\n"),
+        (
+            "t := type @i32, f := fn () -> own t ( (alloc 1 of i32 5).value ), a := f(), print «{a@}»".into(),
+            "5\n",
+        ),
         (
             "T := type @ own @dyad, U := type @ (own @dyad), print «{T == U} {T == @dyad}»".into(),
             "true false\n",

@@ -500,8 +500,7 @@ pub(crate) unsafe fn is_cell(types: &Core, place: DyadPtr) -> bool {
 pub(crate) unsafe fn gated_place_type(types: &Core, name: DyadPtr, place: DyadPtr) -> DyadPtr {
     let plain = super::read::output_type(types, place);
     let gated = super::gate::marked_type(types, if name.is_null() { place } else { name });
-    let under = super::gate::under(gated);
-    if under == plain || plain == types.dyad_ && is_dyad_place_type(types, under) {
+    if super::gate::under(gated) == plain {
         gated
     } else {
         plain

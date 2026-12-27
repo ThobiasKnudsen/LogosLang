@@ -1216,6 +1216,16 @@ mod tests {
         assert_carried(source, &programs);
     }
 
+    /// A dyad that nothing but an `@dyad` reaches is carried whole with that address (›A start's
+    /// addresses are found by one walk from the root; each holder's type places what it holds‹
+    /// [[R404]]).
+    #[test]
+    fn a_dyad_is_carried_with_the_address_that_reaches_it() {
+        let source = "mk := fn () -> @dyad ( here.scope ), at := pub static mk()";
+        let programs = [("at@:type == scope", "true"), ("at.back@:type == scope", "true")];
+        assert_carried(source, &programs);
+    }
+
     /// A node written into a `vec`'s cell or a record's field while the start is read is carried
     /// with the place that holds it, after the name it was written from has ended.
     #[test]

@@ -2424,9 +2424,7 @@ impl<'a> Parser<'a> {
         self.check_capture(node)?;
         self.hear_address(place);
         let types = self.types;
-        let store = &mut *self.rt.store;
-        let pointer = crate::identities::pointer::place_type(store, types, pointee)
-            .and_then(|t| crate::identities::pointer::make_pointer_type(store, types, t))
+        let pointer = crate::identities::pointer::make_pointer_type(self.rt.store, types, pointee)
             .map_err(ParseError::Run)?;
         let union = self.fallible_of(pointer, at)?;
         crate::identities::slots::gives_address(node, union);
