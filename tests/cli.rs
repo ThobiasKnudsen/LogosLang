@@ -27576,7 +27576,7 @@ fn a_default_that_cannot_run_again_is_refused() {
             "g := fn () -> i32! ( 3 ), t := type ( x := pub i32 (try g()) ), 0",
             "a field's default may not leave with `try`, a raise or `return` yet",
         ),
-        ("t := type ( x := pub dyad i32 5 ), 0", "a field's default may not be a `dyad` yet"),
+        ("t := type ( x := pub dyad i32 5 ), 0", "a field's default may not be a `dyad` yet: the type would give the field the size of the value"),
     ]);
     // A name of the default's own block ends with the block, each time it runs.
     assert_runs_in_every_scope(

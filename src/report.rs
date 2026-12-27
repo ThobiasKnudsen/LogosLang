@@ -469,9 +469,9 @@ pub fn parse_message(e: &ParseError) -> String {
                      in the function that makes the value, which may give no error"
                         .into()
                 }
-                Unfit::SharesNode => {
-                    "a field's default may not be a `dyad` yet: every value of the type would hold \
-                     the one node it gives"
+                Unfit::OfDyad => {
+                    "a field's default may not be a `dyad` yet: the type would give the field the \
+                     size of the value the `dyad` holds, not a `dyad`'s own"
                         .into()
                 }
                 Unfit::Unseen => {

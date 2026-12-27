@@ -1854,7 +1854,7 @@ impl<'a> Parser<'a> {
         default::outside(types, held).map_err(unfit)?;
         // stand-in for #794
         if gate::under(ty) == types.dyad_ {
-            return Err(unfit(crate::parse::Unfit::SharesNode));
+            return Err(unfit(crate::parse::Unfit::OfDyad));
         }
         Ok((ty, copy::taken(self.rt.store, types, held).map_err(ParseError::Run)?))
     }

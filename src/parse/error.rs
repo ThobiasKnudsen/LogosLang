@@ -628,8 +628,8 @@ pub enum Unfit {
     OfCall(String),
     /// It moves or frees this name.
     Ends(String),
-    /// It gives a `dyad`, whose node every value would hold.
-    SharesNode,
+    /// It gives a `dyad`, which the type's parse reads through to what the node holds.
+    OfDyad,
     /// It leaves the function that makes the value: a `try`, or a `return`.
     Leaves,
     /// It runs code the parser cannot see into.
