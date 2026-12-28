@@ -637,8 +637,12 @@ pub enum Unfit {
     TypeAtRun,
     /// It leaves the function that makes the value: a `try`, or a `return`.
     Leaves,
-    /// The pass ran a part of it, or read a place in it, as it was parsed.
-    ReadNow,
+    /// It gives this field of a type with a `run` or a `parse` of its own something to own, and
+    /// each read of the field gives it again.
+    EachRead(String),
+    /// Only its run gives its type, which is the field's: the field's name, and its line with a type
+    /// written before the default.
+    TypedByRun { field: String, typed: String },
 }
 
 /// The `size_bytes` a parse writes, and the bytes a place of the type needs.

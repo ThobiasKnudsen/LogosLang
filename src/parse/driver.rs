@@ -793,7 +793,11 @@ impl<'a> Parser<'a> {
         discovery: bool,
     ) -> Result<(), ParseError> {
         let parts = self.gated_type_parts(id);
-        let construct: ConstructFn = if self.holds_type_body(parts.0, tape) {
+        let builds_type = parts.0 == self.types.type_ && self.own_bracket(tape).is_some();
+        let field = builds_type && self.names_field_type();
+        // In a body that runs later, the type is built at each reach, whichever parse `type` has
+        // (›A `type (…)` inside a body is built again only where its key is new‹ [[R297]]).
+        let construct: ConstructFn = if builds_type && self.deferred() && !field {
             |p, former, tape| p.hold_type(former, tape)
         } else {
             construct
@@ -814,8 +818,15 @@ impl<'a> Parser<'a> {
         let start = if held.is_ok() && outermost { self.ctor_start(tape) } else { None };
         let at = tape.at(0).map(|c| c.start);
         let outer = self.rt.store.swap_copies(Some(Vec::new()));
-        let built =
-            held.and_then(|()| self.construct_cell(construct, id, parts, logos, tape, discovery));
+        let built = held.and_then(|()| {
+            let mut build =
+                |p: &mut Self| p.construct_cell(construct, id, parts, logos, tape, discovery);
+            if field {
+                self.read_field_type(build)
+            } else {
+                build(self)
+            }
+        });
         let copies = self.rt.store.swap_copies(outer).unwrap_or_default();
         let built = built.and_then(|()| self.check_copies(copies, at));
         tape.segment.running -= 1;
@@ -867,6 +878,7 @@ impl<'a> Parser<'a> {
         // callee, an operator, a keyword alike.
         let name = tape.at(0).map_or(std::ptr::null_mut(), |c| c.binding(self.types));
         self.note_outer_read(name);
+        let read_now = self.cx.open.last().and_then(|open| open.read_now);
         let was = std::mem::replace(&mut self.cx.discovering, discovery);
         let reader = std::mem::replace(&mut self.cx.reader, built_as);
         let asked = self.asked_of_each(construct, id, tape).transpose();
@@ -965,6 +977,7 @@ impl<'a> Parser<'a> {
             if gave && !ran {
                 self.reads_built_box(tape)?;
             }
+            self.leave_field_type(tape, &cell, read_now);
             // A value a gate word read whole has had its turn, and so has a type held as a value.
             // SAFETY: a constructed cell's dyad is null or a node from the store.
             let gated =
@@ -1062,13 +1075,6 @@ impl<'a> Parser<'a> {
     fn is_type_body(&self, tape: &ParsingTape, k: isize, id: DyadPtr) -> bool {
         id == self.types.open_
             && tape.at(k - 1).is_some_and(|word| self.cell_identity(word) == self.types.type_)
-    }
-
-    /// Whether the cell at the center, built as `id`, is `type` with its body right of it in a body
-    /// that runs later, which holds it to build at each reach, whichever parse `type` has (›A
-    /// `type (…)` inside a body is built again only where its key is new‹ [[R297]]).
-    fn holds_type_body(&self, id: DyadPtr, tape: &ParsingTape) -> bool {
-        id == self.types.type_ && self.cx.runtime_depth > 0 && self.own_bracket(tape).is_some()
     }
 
     /// The `( … )` held right of the center, as `type`'s body is a bracket that is the word's own
@@ -1252,7 +1258,7 @@ impl<'a> Parser<'a> {
     /// value, or when its scope or the call that takes it runs. A loop's condition runs on every
     /// pass instead.
     pub(super) fn pend_line(&mut self, item: DyadPtr) {
-        if self.cx.runtime_depth == 0 && !self.cx.each_pass {
+        if !self.deferred() && !self.cx.each_pass {
             let open = self.cx.open.last_mut().expect("the root scope is open");
             open.unrun.push(UnrunLine::new(item, open.lines));
         }
@@ -1299,7 +1305,7 @@ impl<'a> Parser<'a> {
             // A call for a type runs where it is built, so what stands before it runs first.
             // SAFETY: `id` is the resolved callee.
             if self.in_pass_order() && unsafe { self.returns_type(id) } {
-                self.run_lines_first(tape, cell.start)?;
+                self.run_first(tape, cell.start)?;
             }
             // SAFETY: `id` is the resolved callee and `args` reduced dyads.
             let node = unsafe { build(self, id, &args) }?;
@@ -1637,7 +1643,7 @@ impl<'a> Parser<'a> {
         // The window is cut off from its line, so what stands before it runs first here, where
         // a parse written in Logos over the window would need it to: stand-in for #670.
         let mut ran_before = None;
-        if self.cx.each_value.is_none() && self.is_logos_ctor(self.gated_type_parts(id).0) {
+        if self.is_logos_ctor(self.gated_type_parts(id).0) {
             let from = tape.at(*window.start()).map_or(self.cx.pos, |c| c.start);
             if let super::operands::Before::Ran = self.ran_first(tape, from)? {
                 ran_before = Some(from);
@@ -1697,12 +1703,7 @@ impl<'a> Parser<'a> {
         // A constructor runs now, by nature, so what stands before it runs first, but its left
         // operand, which it reads as written (›How a Logos constructor builds its node‹ [[R362]]).
         let from = tape.at(-1).or(tape.at(0)).map_or(self.cx.pos, |c| c.start);
-        // SAFETY: `f` is a `fn` node, the caller's contract.
-        if unsafe { super::mint_key::reads_what_stays(self.types, f) } {
-            self.run_lines_first(tape, from)?;
-        } else {
-            self.run_first(tape, from)?;
-        }
+        self.run_first(tape, from)?;
         let word = tape.at(0).and_then(|c| self.word_at(c));
         // Its run is a call here: a use of every outer name its body reads.
         if let Err(e) = self.check_reads_now(f) {

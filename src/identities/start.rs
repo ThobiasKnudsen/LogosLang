@@ -305,9 +305,8 @@ unsafe fn parts_of(starts: &Starts, types: &Core, t: DyadPtr) -> Vec<Part> {
         let given = match &start.first {
             First::Nothing | First::EmptyMap => false,
             First::Default(_) => true,
-            &First::Node(node) => defaults(node)
-                .zip(array::items(meta::record_field_bindings_of(node)))
-                .any(|(default, &b)| !default.is_null() && copy::field_needs_owner(types, b)),
+            // No default of a node owns anything ([`owned_by_a_node`]).
+            First::Node(_) => false,
             First::Record { parts, .. } => parts.iter().any(|p| p.owns),
         };
         Part {
@@ -330,6 +329,21 @@ pub(crate) fn on_shared_bytes(parts: &[Part]) -> impl Iterator<Item = (usize, us
         let after = by_byte[i + 1..].iter().copied().take_while(|&k| parts[k].byte < end);
         after.map(|next| (first, next)).collect::<Vec<_>>()
     })
+}
+
+/// The binding of the first field of `t`, a type whose values are nodes, whose default gives it
+/// something to own: stand-in for #1077.
+///
+/// # Safety
+/// As [`over_an_owner`].
+pub(crate) unsafe fn owned_by_a_node(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
+    if this::is_plain(t) {
+        return None;
+    }
+    let mut fields = defaults(t).zip(array::items(meta::record_field_bindings_of(t)));
+    // SAFETY: a record keeps a binding for each field.
+    let owns = |b| unsafe { copy::field_needs_owner(types, b) };
+    fields.find(|&(default, &b)| !default.is_null() && owns(b)).map(|(_, &b)| b)
 }
 
 /// The first field of the record type `t` that each new value writes over what an earlier line's

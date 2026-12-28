@@ -1528,7 +1528,7 @@ impl<'a> Parser<'a> {
             let outer = self.cx.field_hole.replace(list);
             // A field's value runs for each new value of the type (›Two muts, and the storage
             // partition‹ [[R129]]), a `static` one once, here.
-            let each = self.cx.each_value;
+            let (each, from) = (self.cx.each_value, self.cx.pos);
             if relaxed && !self.static_ahead() {
                 self.cx.each_value.get_or_insert(self.cx.open.len());
             }
@@ -1536,7 +1536,12 @@ impl<'a> Parser<'a> {
                 if relaxed { self.read_body_line(binding) } else { self.read_field_value(binding) };
             self.cx.each_value = each;
             self.cx.field_hole = outer;
-            let mut settled = settled?;
+            let mut settled = match settled {
+                Err(ParseError::WaitsForRun(_)) if relaxed => {
+                    return Err(self.typed_by_run(name, start, from));
+                }
+                settled => settled?,
+            };
             if let Some(kind @ (SlotKind::ParseRank | SlotKind::Associativity)) = slot {
                 settled = self.slot_value(kind, settled, start)?;
             }
@@ -1579,9 +1584,9 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 unsafe { crate::identities::hole::type_in(value) }
             } else if relaxed {
-                if self.cx.open.last().is_some_and(|open| open.read_now == Some(open.lines)) {
-                    let now = Box::new(crate::parse::Unfit::ReadNow);
-                    return Err(self.fail_at(cell.start, ParseError::DefaultUnfit(now)));
+                // SAFETY: `value` is a reduced dyad just parsed.
+                if unsafe { crate::identities::dyad_place::known_only_at_run(self.types, value) } {
+                    return Err(self.typed_by_run(name, start, from));
                 }
                 // SAFETY: `value` is a reduced dyad just parsed.
                 let given = unsafe { self.field_default(self.types.through(value)) };
@@ -1824,6 +1829,51 @@ impl<'a> Parser<'a> {
         settled
     }
 
+    /// The refusal of the line of the field `name`, written at `start`, its value after `from`,
+    /// where only a run of the default gives the field's type: every value of a type has one
+    /// layout (›Two muts, and the storage partition‹ [[R129]]).
+    fn typed_by_run(&mut self, name: &str, start: usize, from: usize) -> ParseError {
+        self.cx.pos = from;
+        self.skip_whitespace();
+        let from = self.cx.pos;
+        let words = match self.skip_to_type().and_then(|at| self.skip_line().map(|()| at)) {
+            Ok(at) => at,
+            Err(e) => return e,
+        };
+        let source = self.cx.source;
+        let default = source[words..self.cx.pos].trim();
+        // A type takes one value, so only a bracket around one expression stands as it is written.
+        let mut depth = 0;
+        let one_value = default.char_indices().all(|(i, c)| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            (depth > 0 || i + 1 == default.len()) && !(c == ',' && depth == 1)
+        });
+        let default = match default {
+            _ if default.contains('\n') => "(( … ))".to_string(),
+            _ if one_value && default.starts_with('(') => default.to_string(),
+            _ => format!("({default})"),
+        };
+        let typed = format!("{} i32 {default}", source[start..words].trim_end());
+        let unfit = crate::parse::Unfit::TypedByRun { field: name.to_string(), typed };
+        self.fail_at(from, ParseError::DefaultUnfit(Box::new(unfit)))
+    }
+
+    /// Where a field's type stands on its line, the value at the cursor: past its gate words and
+    /// each `offset N`, whose `N` ends at the first space outside a bracket.
+    fn skip_to_type(&mut self) -> Result<usize, ParseError> {
+        loop {
+            let words = self.gates_ahead().1;
+            self.cx.pos = words;
+            if self.next_identity() != Some(self.types.offset) {
+                return Ok(words);
+            }
+            self.skip_word()?;
+            self.skip_whitespace();
+            let spaced = |p: &Self| p.cx.source[p.cx.pos..].starts_with(char::is_whitespace);
+            while self.skip_word()? && !spaced(self) {}
+        }
+    }
+
     /// The type of a field whose line writes the value `held` for the field to start as,
     /// `size := u64 0`, and its default: `held` gives the type, and each new value runs the
     /// default for its own field, which takes what it gives as `x := held` would (›Two muts, and
@@ -1838,23 +1888,21 @@ impl<'a> Parser<'a> {
     /// `held` must be a reduced dyad from the store, read through its gates and its name.
     unsafe fn field_default(&mut self, held: DyadPtr) -> Result<(DyadPtr, DyadPtr), ParseError> {
         use crate::identities::read::{carry_of, value_type};
-        use crate::identities::{by_copy, copy, default, gate, is_type_value};
+        use crate::identities::{by_copy, copy, default, is_type_value};
         let types = self.types;
         let unfit = |why| ParseError::DefaultUnfit(Box::new(why));
-        let read = if self.is_dyad_place(held) { self.read_each_value(held)? } else { None };
-        let held = by_copy::unnamed(self.rt.store, types, read.unwrap_or(held))
-            .map_err(ParseError::Run)?;
+        let held = by_copy::unnamed(self.rt.store, types, held).map_err(ParseError::Run)?;
         let ty = value_type(types, held)?;
         if carry_of(types, ty).is_none() {
             return Err(ParseError::DefaultUnheld);
         }
         default::outside(&self.rt.store.starts, types, held).map_err(unfit)?;
         // stand-in for #794
-        if gate::under(ty) == types.dyad_ {
+        if ty == types.dyad_ {
             return Err(unfit(crate::parse::Unfit::OfDyad));
         }
         // stand-in for #885
-        if gate::under(ty) == types.type_ && !is_type_value(types, held) {
+        if ty == types.type_ && !is_type_value(types, held) {
             return Err(unfit(crate::parse::Unfit::TypeAtRun));
         }
         Ok((ty, copy::taken(self.rt.store, types, held).map_err(ParseError::Run)?))
@@ -2255,10 +2303,13 @@ impl<'a> Parser<'a> {
     }
 
     /// Refuses the type `node`, whose fields the lines of `bindings` declare, where a new value
-    /// of it would lose what one of them owns ([`crate::identities::start::over_an_owner`]).
+    /// of it would lose what one of them owns ([`crate::identities::start::over_an_owner`]), or
+    /// each read of one would make what nothing frees
+    /// ([`crate::identities::start::owned_by_a_node`]).
     ///
     /// # Errors
-    /// `StartOverOwner`, at the line of the field written over it.
+    /// `StartOverOwner`, at the line of the field written over it, or `DefaultUnfit`, at the line of
+    /// that field.
     ///
     /// # Safety
     /// `node` must be a type node carrying its record, laid out.
@@ -2269,14 +2320,22 @@ impl<'a> Parser<'a> {
     ) -> Result<(), ParseError> {
         use crate::identities::start;
         let lost = start::over_an_owner(&self.rt.store.starts, self.types, node);
+        let refused = lost
+            .map(|(under, over)| {
+                let names = Box::new((Binding::spelling(under), Binding::spelling(over)));
+                (over, ParseError::StartOverOwner(names))
+            })
+            .or_else(|| {
+                let field = start::owned_by_a_node(self.types, node)?;
+                let why = crate::parse::Unfit::EachRead(Binding::spelling(field));
+                Some((field, ParseError::DefaultUnfit(Box::new(why))))
+            });
         let mut line = None;
         for binding in bindings {
             let spot = self.field_spots.remove(binding);
-            line = line.or(spot.filter(|_| lost.is_some_and(|(_, over)| over == *binding)));
+            line = line.or(spot.filter(|_| refused.as_ref().is_some_and(|(at, _)| at == binding)));
         }
-        let Some((under, over)) = lost else { return Ok(()) };
-        let names = Box::new((Binding::spelling(under), Binding::spelling(over)));
-        let error = ParseError::StartOverOwner(names);
+        let Some((_, error)) = refused else { return Ok(()) };
         Err(match line {
             Some(line) => self.fail_at_spot(&line, error),
             None => error,
@@ -2323,17 +2382,20 @@ impl<'a> Parser<'a> {
         // The body's declarations are pending until its close: a type is
         // comptime and its members are stored at the definition. Everything
         // before the body runs first, and a failure among its lines is the body's.
-        let outer = self.drain_lines_before();
+        let outer = self.drain();
         let functions = self.fn_order.len();
         self.cx.open.push(OpenScope::default());
         let saved_depth = std::mem::replace(&mut self.cx.runtime_depth, 0);
+        let each_value = self.cx.each_value.take();
         let (mut fields, mut bindings) = (Vec::new(), Vec::new());
-        let read = outer.and_then(|()| {
+        let read = outer.and_then(|_| {
             self.field_lines(FieldList::TypeBody, field_scope, &mut fields, &mut bindings)
         });
         let read = read.and_then(|()| self.drain_body());
         self.cx.runtime_depth = saved_depth;
+        self.cx.each_value = each_value;
         let mut body = self.cx.open.pop().expect("pushed above");
+        self.note_read_in(&body);
         // What the pass ran early in a line of the body that nothing runs ends with the line the
         // type stands in.
         let around = self.cx.open.last_mut().expect("a type body is read inside an open scope");

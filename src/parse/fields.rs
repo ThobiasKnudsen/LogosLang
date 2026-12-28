@@ -485,7 +485,7 @@ impl<'a> Parser<'a> {
             self.refuse_ended_under(f, name, left.start, &with)?;
         }
         if self.in_pass_order() && self.returns_type(f) {
-            self.run_lines_first(tape, left.start)?;
+            self.run_first(tape, left.start)?;
         }
         // The call's result is no member: the path was the member's own.
         self.cx.member_path.clear();
@@ -906,7 +906,7 @@ impl<'a> Parser<'a> {
                 return Ok(Some((found, 0)));
             };
             if self.in_pass_order() && self.returns_type(callee) {
-                self.run_lines_first(tape, left.start)?;
+                self.run_first(tape, left.start)?;
             }
             let applied = self.construct_applied(callee, found, member, bracket)?;
             let Some(applied) = applied else { return Ok(Some((found, 0))) };
@@ -1763,14 +1763,6 @@ impl<'a> Parser<'a> {
         };
         let read = self.read_operand(left)?;
         let (lhs, root) = (self.settled_dyad(read), left.binding(self.types));
-        if self.cx.each_value.is_some() && self.in_pass_order() {
-            let place = left.value(self.types);
-            // SAFETY: `place` is a reduced dyad off the tape.
-            let finds_held = finds && unsafe { self.is_dyad_place(self.types.through(place)) };
-            if finds_held || self.box_changes_between_values(place) {
-                self.note_read_now();
-            }
-        }
         // The member is read by its spelling at the offset it was lexed at, so a
         // keyword there (`:type`, `.error`) reads as a name and never wakes.
         self.cx.member_asleep = true;
@@ -2282,7 +2274,7 @@ impl<'a> Parser<'a> {
         *(dyad::value(callee) as *const DyadPtr).add(FN_OUTPUT) == self.types.type_
     }
 
-    /// The call of `f` over `args` runs on the pass and the result bits are the produced type
+    /// The call runs on the pass and the result bits are the produced type
     /// node's address (DESIGN ›Build and run are one self-directing pass‹); an error the call
     /// raised, an `abort` it ran, a mint it failed to build, or a parse it ran refused, is its
     /// own; any other run failure or a non-type result is `NonComptimeTypeCall`.
@@ -2291,11 +2283,7 @@ impl<'a> Parser<'a> {
     /// `call` must be a reduced call node from the store.
     pub(super) unsafe fn eval_type_call(&mut self, call: DyadPtr) -> Result<DyadPtr, ParseError> {
         // What stands before the call runs first, so the call reads committed state.
-        if self.cx.each_value.is_some() {
-            self.drain_lines_before()?;
-        } else {
-            self.drain()?;
-        }
+        self.drain()?;
         let bits = self.run_on_pass(call).map_err(|e| match e {
             crate::run::RunError::Parse(refused) | crate::run::RunError::OnTape(refused) => {
                 *refused

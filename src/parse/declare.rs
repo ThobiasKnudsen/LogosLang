@@ -265,20 +265,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The bindings a write into what `node` reads must be granted by: the name it starts at, but
-    /// for the value a body is about, which has none, then each field.
-    ///
-    /// # Safety
-    /// `node` must be a reduced dyad from the store.
-    pub(super) unsafe fn path_to(&self, node: DyadPtr) -> Vec<DyadPtr> {
-        let (root, mut path) = self.fields_to(node);
-        let about = self.cx.definitions.iter().any(|d| d.this_param == root);
-        if !root.is_null() && dyad::ty(root) == self.types.binding_ && !about {
-            path.insert(0, root);
-        }
-        path
-    }
-
     /// What the fields `node` is read through start at, and those fields' bindings in order.
     ///
     /// # Safety
@@ -309,7 +295,7 @@ impl<'a> Parser<'a> {
             || crate::identities::gate::name_has(self.types, root, self.types.mut_)
     }
 
-    pub(super) fn check_gates(&self, path: &[DyadPtr]) -> Result<(), ParseError> {
+    fn check_gates(&self, path: &[DyadPtr]) -> Result<(), ParseError> {
         // The body writes its own result, and a member of a `T!` one, which no caller may, but
         // not its tag (›A scope's value is what it evaluates to, and `return` is an optional early
         // exit from the enclosing function‹ [[R207]]); what lies inside grants as it does anywhere.
@@ -433,7 +419,7 @@ impl<'a> Parser<'a> {
         let name =
             crate::identities::string::build_text(self.rt.store, self.types.string_, spelling);
         let mut rec = Binding::new(identity, scope, name);
-        rec.unmade = self.cx.runtime_depth > 0 && !self.in_fn_body();
+        rec.unmade = self.deferred() && !self.in_fn_body();
         Binding::alloc(self.rt.store, self.types.binding_, rec)
     }
 
@@ -1767,7 +1753,7 @@ impl<'a> Parser<'a> {
         if !gives_type {
             return Ok(None);
         }
-        let t = self.type_needed_now(value)?;
+        let t = self.type_known_now(value)?;
         self.valueless_place(t).map(Some)
     }
 

@@ -322,23 +322,6 @@ pub(crate) unsafe fn same_whenever_run(store: &mut Store, types: &Core, f: DyadP
     against.is_none()
 }
 
-/// Whether no name the body of `f` reads outside it can change, itself or through a function it
-/// calls, whose names its list holds too. What `type_mint` keeps counts as such: one key finds one
-/// mint, whenever it is asked for (›Every type is minted by its contents through `type_mint`; the
-/// name that holds a `type ( … )` gives it its identity‹ [[R383]]).
-///
-/// # Safety
-/// `f` must be a `fn` node from the store.
-pub(super) unsafe fn reads_what_stays(types: &Core, f: DyadPtr) -> bool {
-    let mint = types.type_mint.get();
-    // SAFETY: `type_mint` is a type, once read.
-    let keeper = mint.is_read().then(|| unsafe { meta::body_of(mint.identity) });
-    // SAFETY: a function's lists hold binding dyads from the store.
-    fn_outer(f).iter().chain(fn_statics(f)).all(|&name| unsafe {
-        !can_change(types, name) || keeper == Some(Binding::read(name).scope)
-    })
-}
-
 /// Whether the function or the name `asked` is kept as [`SameRun::Same`].
 fn same_kept(store: &Store, asked: DyadPtr) -> bool {
     matches!(store.same_run.get(&asked), Some(SameRun::Same))

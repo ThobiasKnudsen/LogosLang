@@ -245,7 +245,7 @@ impl<'a> Parser<'a> {
     /// pass runs only as far as it must, in order, and never twice‹ [[R288]]). Where something
     /// before it cannot run first, nothing does, and the read refuses.
     pub(super) fn cut_at(&mut self, tape: &mut ParsingTape, at: usize) -> Result<(), ParseError> {
-        if !self.runs_line_first() || self.cx.each_value.is_some() {
+        if !self.runs_line_first() {
             return Ok(());
         }
         let Some(k) = self.cx.cuts.iter().position(|&c| c == at) else { return Ok(()) };
@@ -510,7 +510,7 @@ impl<'a> Parser<'a> {
     /// Whether a part of a segment parsed here can wait for the run: inside a body, where the
     /// program's run reaches the line later.
     pub(super) fn waits_here(&self) -> bool {
-        self.cx.runtime_depth > 0
+        self.deferred()
     }
 
     /// Whether `cell` gives a type the pass does not know: a node whose output is a type and
@@ -557,20 +557,65 @@ impl<'a> Parser<'a> {
     /// Whether `next`, after a type known only at run, uses it, so that what follows needs it
     /// while it is parsed (›A type known only when the program runs still works; what needs it
     /// is parsed when its line runs‹ [[R377]]).
-    pub(super) fn used_after(&self, prev: Option<DyadPtr>, next: Option<(DyadPtr, usize)>) -> bool {
+    fn used_after(&self, prev: Option<DyadPtr>, next: Option<(DyadPtr, usize)>) -> bool {
         next.is_some_and(|(n, _)| {
             self.boundary_of(n).is_none() && !self.is_closer(n) && self.uses_type(n)
         }) && !self.takes_the_place(prev, next)
     }
 
-    /// Whether the token after the cursor takes the type before it, as in `T v` and `T ?`, not a
-    /// member of it.
-    pub(super) fn type_used_next(&mut self) -> bool {
-        let at = self.cx.pos;
-        let next = self.next_identity().filter(|&n| n != self.types.dot_);
-        let used = self.used_after(None, next.map(|n| (n, self.cx.pos)));
-        self.cx.pos = at;
-        used
+    /// Whether what stands at `at`, with `next` after it, gives the type of a field or a part of
+    /// it, on a line that may declare one ([`Self::on_field_line`]): `next` is no operator that
+    /// takes it, as `==` and `.` do, but the value after it or the end of the line, and everything
+    /// before it goes into the same type, as in `mut vec T` and `hashmap i32 -> T`.
+    pub(super) fn is_field_type(
+        &self,
+        tape: &ParsingTape,
+        at: usize,
+        next: Option<DyadPtr>,
+    ) -> bool {
+        if !self.on_field_line() {
+            return false;
+        }
+        let taken = next.is_none_or(|n| {
+            n == self.types.unknown || self.is_opener(n) || !self.is_left_reader(n)
+        });
+        taken && self.leads_to_type(tape, at)
+    }
+
+    /// Whether each cell of `tape` before `at` is a gate word, a word that takes a type to its
+    /// right, or what such a word takes first, the `32` of `offset 32 T`.
+    fn leads_to_type(&self, tape: &ParsingTape, at: usize) -> bool {
+        let mut takes = false;
+        tape.iter().map(|(_, c)| c).filter(|c| c.start < at).all(|c| {
+            let word = self.cell_identity(c);
+            if !c.constructed && self.is_gate_word(word) {
+                return true;
+            }
+            let taken = std::mem::replace(&mut takes, !c.constructed && self.takes_type(word));
+            taken || takes
+        })
+    }
+
+    /// Whether the word `id` takes a type to its right: a word written for the parse alone, as
+    /// `offset`, `@` and `->` are, or a type whose calls give one, as `vec` is.
+    fn takes_type(&self, id: DyadPtr) -> bool {
+        self.is_delimiter(id)
+            // SAFETY: a word's identity is a resolved dyad from the store.
+            || unsafe { crate::identities::meta::is_record_type(id) }
+                // SAFETY: as above, a record type.
+                && unsafe { self.output_field(id) }.is_some()
+    }
+
+    /// The identity after the cell at the center of `tape`, built or still to be read, and where
+    /// it is written; nothing is consumed.
+    pub(super) fn next_after(&mut self, tape: &ParsingTape) -> Option<(DyadPtr, usize)> {
+        let end = self.cx.pos;
+        let next = match tape.at(1) {
+            Some(c) => Some((self.cell_identity(c), c.start)),
+            None => self.next_identity().map(|n| (n, self.cx.pos)),
+        };
+        self.cx.pos = end;
+        next
     }
 
     /// A segment at its end, a built node that gives a type known only at run standing before a

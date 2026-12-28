@@ -259,6 +259,9 @@ pub(super) struct OpenScope {
     /// The last line the pass ran, or ran or read a part of, for what the parse of the line being
     /// parsed needed, where another run of it may give or do something else.
     pub(super) read_now: Option<usize>,
+    /// The pass read the type a line of the scope gives the name it declares: no part of what the
+    /// name's value is made by, but of the line the scope stands in.
+    typed_now: bool,
     /// The nodes standing for values with an end of their own that the pass ran early in the
     /// line being parsed, or in a scope closed inside it: the line takes them when it closes,
     /// and what nothing took ends where it ends or faults.
@@ -1231,7 +1234,8 @@ impl<'a> Parser<'a> {
         let claims = self.opens_value(tape);
         let pending = self.take_pending_binding();
         let frontier = std::mem::replace(&mut self.cx.pos, literal.start);
-        let head = self.parse_fn_head(if claims { pending } else { std::ptr::null_mut() });
+        let declared = if claims { pending } else { std::ptr::null_mut() };
+        let head = self.read_field_type(|p| p.parse_fn_head(declared));
         if !claims {
             self.restore_pending_binding(pending);
         }
@@ -1448,7 +1452,6 @@ impl<'a> Parser<'a> {
             named_to: std::cell::Cell::new(named_to),
             macros,
             held: owner.held,
-            each_value: owner.each_value,
             building_at_read: owner.building_at_read.clone(),
             ..Context::nested(owner, source, ScopeStack::new())
         };
@@ -1602,7 +1605,7 @@ impl<'a> Parser<'a> {
             // waits for the run (›`fn` is not a primitive: a function is a type in this same
             // shape‹ [[R199]]).
             self.operand_dyad(out)
-                .and_then(|d| self.type_needed_now(d))
+                .and_then(|d| self.type_known_now(d))
                 .map_err(|e| self.fail_at(result_at, e.refused_now()))?
         };
         let source = self.cx.source;
@@ -3126,10 +3129,10 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         // Each uncommitted literal argument commits to its parameter's declared type.
         let types = self.types;
-        let written = args.clone();
         // SAFETY: `callee` and `args` are reduced dyads from the store.
         unsafe {
             use crate::identities::drop_model::{build_hold, param_holds, teardown_of, Teardown};
+            let written = args.clone();
             crate::identities::commit_call_args(self.rt.store, types, callee, &mut args)?;
             for (i, arg) in args.iter_mut().enumerate() {
                 // What the argument lands as, a new node a `dyad ?` parameter takes a value
@@ -3179,18 +3182,23 @@ impl<'a> Parser<'a> {
             self.check_call_reads(callee)?;
             // SAFETY: as above.
             unsafe { self.note_call_effect(callee, Hands::Call(call)) };
-            // A call that waits for the run gives a type value then.
-            if !self.runs_in_pass(&args) {
+            // A call that waits for the run gives a type value then, and so does one in a field's
+            // default that may give another type for the next value (›Two muts, and the storage
+            // partition‹ [[R129]]).
+            let each_value = self.cx.each_value.is_some();
+            // SAFETY: as above, a function.
+            let again = each_value
+                && !unsafe { super::same_whenever_run(self.rt.store, self.types, callee) };
+            if again || !self.runs_in_pass(&args) {
                 return Ok(call);
             }
             // SAFETY: `callee` is a reduced dyad.
             unsafe { self.refuse_unwritten(callee, &args) }?;
-            // SAFETY: as above.
-            if !unsafe { self.type_call_runs(callee, &written) } {
-                return Ok(call);
-            }
             // SAFETY: `call` was just built over reduced dyads.
-            unsafe { self.eval_type_call(call) }
+            unsafe {
+                self.note_run_now(call);
+                self.eval_type_call(call)
+            }
         } else {
             Ok(call)
         }
@@ -3714,18 +3722,7 @@ impl<'a> Parser<'a> {
         let own_unknown = (unknown.iter().chain(&self.cx.held_unknown))
             .any(|u| u.scope == scope || exprs.contains(&u.scope));
         self.cx.held_unknown.extend(unknown);
-        // SAFETY: a line is a reduced dyad from the store, and a callee a resolved one.
-        let gives_type = unsafe {
-            match closed.arguments {
-                Some(callee) => callee.is_some_and(|callee| self.returns_type(callee)),
-                None => tail.is_some_and(|(line, _)| {
-                    let value = line.value(self.types);
-                    crate::identities::is_type_value(self.types, value) || self.runs_for_type(value)
-                }),
-            }
-        };
-        let gives_type = gives_type && (self.cx.each_value.is_none() || self.type_used_next());
-        self.hand_on_notes(&mut closed, gives_type);
+        self.hand_on_notes(&mut closed);
         if closed.arguments.is_some() {
             self.hand_on_address_holds(&mut closed);
         }
@@ -3823,12 +3820,9 @@ impl<'a> Parser<'a> {
 
     /// `closed`, a scope just closed inside the line being parsed: what it runs when that line
     /// runs, and the values the pass ran early in it, go to the scope open around it, and a
-    /// `return` inside it stands in that scope's line from here. What the pass read in it is no
-    /// part of that line where it `gives_type`, a type known now.
-    pub(super) fn hand_on_notes(&mut self, closed: &mut OpenScope, gives_type: bool) {
-        if closed.read_now.is_some() && !gives_type {
-            self.note_read_now();
-        }
+    /// `return` inside it stands in that scope's line from here.
+    pub(super) fn hand_on_notes(&mut self, closed: &mut OpenScope) {
+        self.note_read_in(closed);
         if let Some(open) = self.cx.open.last_mut() {
             open.runs.append(&mut closed.runs);
             open.runs.append(&mut closed.closed_runs);
@@ -4038,7 +4032,42 @@ impl<'a> Parser<'a> {
     /// Where the pass runs each line once it has parsed it: the top level, or a held line
     /// parsed when it runs, outside every deferred body.
     pub(crate) fn in_pass_order(&self) -> bool {
-        self.cx.feed.as_ref().is_none_or(|f| f.in_run_order) && self.cx.runtime_depth == 0
+        self.cx.feed.as_ref().is_none_or(|f| f.in_run_order) && !self.deferred()
+    }
+
+    /// Whether what is being parsed runs later than the pass, or again: a body inside a function,
+    /// a loop or a branch, and the line of a field's default, which runs for each new value as a
+    /// function's body runs for each call (›Two muts, and the storage partition‹ [[R129]]).
+    pub(super) fn deferred(&self) -> bool {
+        self.cx.runtime_depth > 0 || self.cx.each_value.is_some()
+    }
+
+    /// Whether what is being parsed is a field's default outside its brackets, where a type may be
+    /// the field's: every value of the type has one layout, so the pass gives that type, once, at
+    /// the type's line.
+    pub(super) fn names_field_type(&self) -> bool {
+        self.cx.runtime_depth == 0 && self.cx.each_value == Some(self.cx.open.len())
+    }
+
+    /// Whether what is being parsed stands outside the brackets of a line that may declare a
+    /// field: a field's default ([`Self::names_field_type`]), or the value of a name declared in a
+    /// `( … )` the pass reads, of which a word may make a type.
+    pub(super) fn on_field_line(&self) -> bool {
+        if self.cx.each_value.is_some() || self.cx.runtime_depth > 0 {
+            return self.names_field_type();
+        }
+        self.cx.open.last().is_some_and(|open| open.cell)
+    }
+
+    /// `read`, by the pass where [`Self::names_field_type`] says that it reads a field's type.
+    pub(super) fn read_field_type<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.names_field_type() {
+            return read(self);
+        }
+        let each_value = self.cx.each_value.take();
+        let given = read(self);
+        self.cx.each_value = each_value;
+        given
     }
 
     /// Whether what stands on the line before a point where the parse needs a value runs there:
@@ -4064,13 +4093,9 @@ impl<'a> Parser<'a> {
     /// nothing here. A `static` initializer asks for the pass where the parse would not need it
     /// ([`Self::parse_in_pass`]).
     pub(super) fn runs_in_pass(&self, reads: &[DyadPtr]) -> bool {
-        self.cx.runtime_depth == 0 || self.reads_known(reads)
-    }
-
-    /// Whether everything in `reads` is known while the program is parsed.
-    pub(super) fn reads_known(&self, reads: &[DyadPtr]) -> bool {
-        // SAFETY: each read is a reduced dyad from the store.
-        reads.iter().all(|&r| unsafe { crate::identities::is_comptime_arg(self.types, r) })
+        !self.deferred()
+            // SAFETY: each read is a reduced dyad from the store.
+            || reads.iter().all(|&r| unsafe { crate::identities::is_comptime_arg(self.types, r) })
     }
 
     /// Whether `line` declares a name over a value that gives the same whenever it runs, and does
@@ -4079,16 +4104,74 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `line` must be a reduced dyad from the store.
     unsafe fn declares_same(&self, line: DyadPtr) -> bool {
-        use crate::identities::{declare, default};
         dyad::ty(line) == self.types.declare_
-            && default::outside(&self.rt.store.starts, self.types, declare::rhs_of(line))
-                .is_ok_and(|outside| outside.reached.is_empty() && !outside.does)
+            && self.gives_same(crate::identities::declare::rhs_of(line))
+    }
+
+    /// Whether `node` gives the same whenever it runs, and does nothing else.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    unsafe fn gives_same(&self, node: DyadPtr) -> bool {
+        crate::identities::default::outside(&self.rt.store.starts, self.types, node)
+            .is_ok_and(|outside| outside.reached.is_empty() && !outside.does)
+    }
+
+    /// The pass runs `node`, a part of the line being parsed, for the type it gives.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    pub(super) unsafe fn note_run_now(&mut self, node: DyadPtr) {
+        if self.cx.open.iter().any(|open| open.cell) && !self.gives_same(node) {
+            self.note_read_now();
+        }
     }
 
     /// The pass ran a part of the line being parsed, or read a place in it.
     pub(super) fn note_read_now(&mut self) {
         let open = self.cx.open.last_mut().expect("a line is read in an open scope");
         open.read_now = Some(open.lines);
+    }
+
+    /// What the pass read and ran in `closed`, a scope just closed inside the line being parsed, is a
+    /// part of that line.
+    pub(super) fn note_read_in(&mut self, closed: &OpenScope) {
+        if closed.read_now.is_some() || closed.typed_now {
+            self.note_read_now();
+        }
+    }
+
+    /// The pass read a type that another read may give another: the type of the name the line being
+    /// parsed declares where `named`, or a part of its value.
+    pub(super) fn note_type_read(&mut self, named: bool) {
+        if named {
+            self.cx.open.last_mut().expect("a line is read in an open scope").typed_now = true;
+        } else {
+            self.note_read_now();
+        }
+    }
+
+    /// What the pass read to build `cell`, at the center of `tape`, is no part of the default of the
+    /// field whose type it gives ([`Self::is_field_type`]); `read_now` is what its scope noted
+    /// before.
+    pub(super) fn leave_field_type(
+        &mut self,
+        tape: &ParsingTape,
+        cell: &Cell,
+        read_now: Option<usize>,
+    ) {
+        if self.cx.open.last().is_none_or(|open| !open.cell || open.read_now == read_now) {
+            return;
+        }
+        // SAFETY: a constructed cell holds null or a node from the store.
+        let known = unsafe {
+            crate::identities::type_identity_of(self.types, self.cell_identity(cell)).is_some()
+        };
+        let next = self.next_after(tape).map(|(next, _)| next);
+        if known && self.is_field_type(tape, cell.start, next) {
+            self.cx.open.last_mut().expect("seen above").read_now = read_now;
+            self.note_type_read(true);
+        }
     }
 
     /// `parse`, a part the author asks the pass to run once where it is written, a `static`
@@ -4100,6 +4183,7 @@ impl<'a> Parser<'a> {
         parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
         let depth = std::mem::replace(&mut self.cx.runtime_depth, 0);
+        let each_value = self.cx.each_value.take();
         let held = self.cx.held_unknown.len();
         let parsed = self.made_once(|p| {
             let parsed = parse(p)?;
@@ -4107,6 +4191,7 @@ impl<'a> Parser<'a> {
             p.unknown_as_code(cells).map(|()| parsed)
         });
         self.cx.runtime_depth = depth;
+        self.cx.each_value = each_value;
         parsed
     }
 
@@ -4192,19 +4277,9 @@ impl<'a> Parser<'a> {
     /// the scopes open inside it (›A scope's value is what it evaluates to, and `return` is an
     /// optional early exit from the enclosing function‹ [[R207]]).
     pub fn drain(&mut self) -> Result<Option<(DyadPtr, i64)>, ParseError> {
-        self.drain_below(self.cx.open.len())
-    }
-
-    /// [`Self::drain`] for a point that reads no value of its line: while a field's line is read,
-    /// whose value runs for each new value of the type, only the lines before that line run (›Two
-    /// muts, and the storage partition‹ [[R129]]).
-    pub(super) fn drain_lines_before(&mut self) -> Result<(), ParseError> {
-        self.drain_below(self.cx.each_value.unwrap_or(self.cx.open.len())).map(|_| ())
-    }
-
-    /// [`Self::drain`] over the `depth` outermost open scopes.
-    fn drain_below(&mut self, depth: usize) -> Result<Option<(DyadPtr, i64)>, ParseError> {
-        let lists: Vec<_> = self.cx.open[..depth]
+        let lists: Vec<_> = self
+            .cx
+            .open
             .iter_mut()
             .map(|s| {
                 s.closed_runs.clear();

@@ -480,12 +480,16 @@ pub fn parse_message(e: &ParseError) -> String {
                      program runs: each new value would hold the type `T` is now"
                         .into()
                 }
-                Unfit::ReadNow => {
-                    "a field's default runs for each new value, but a part of this one had to run \
-                     now, to give a type or for a `static`: write that part on a line before the \
-                     type, or its type before it, as in `i32 d`"
-                        .into()
-                }
+                Unfit::EachRead(field) => format!(
+                    "a field's default may not give a value that must be freed yet in a type with \
+                     a `run` or a `parse` of its own: each read of `{field}` would make a new \
+                     one, and nothing would free them"
+                ),
+                Unfit::TypedByRun { field, typed } => format!(
+                    "the type of `{field}` is needed here, where every value of the type gets its \
+                     layout, but only a run of the default gives it, and the default runs for each \
+                     new value: write its type before it, such as the `i32` in `{typed}`"
+                ),
             }
         }
         ParseError::NameNeedsType => {
