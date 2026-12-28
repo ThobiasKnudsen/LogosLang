@@ -53,6 +53,10 @@ pub struct DyadPlaceIds {
     /// starts at: `binding_` at a name's own line, `parsing_tape` at a node the pass read off the
     /// tape, null anywhere else.
     pub reached: DyadPtr,
+    /// `[pointer, op, output_type]`: the dyad whose address the `@dyad` `pointer` gives, as a
+    /// `dyad` ([`build_pointed`]).
+    pub pointed: DyadPtr,
+    pub pointed_leaf: DyadPtr,
 }
 
 /// No spelling: the landing in a `dyad ?` place builds the new node, a read of a `dyad` value
@@ -119,6 +123,17 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
     let reached = cx.store.alloc_head(cx.type_, record);
     cx.placings.insert(reached, place_reached);
     cx.placings.insert(copy, place_copy);
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        Assoc::Left,
+        &["pointer", "op", "output_type"],
+        &["pointer"],
+    );
+    let pointed = cx.store.alloc_head(cx.type_, record);
+    cx.lower.insert(pointed, lower_pointed);
+    let pointed_leaf = callable::mint_native(cx.store, cs.callable, run_pointed, cs.seed_native);
     DyadPlaceIds {
         new_node,
         new_node_leaf,
@@ -129,7 +144,41 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         copy,
         copy_leaf,
         reached,
+        pointed,
+        pointed_leaf,
     }
+}
+
+/// `pointer@` of an `@dyad`: the dyad whose address `pointer` gives when the line runs, as a
+/// `dyad`. It is no place, since what lies at that address is the dyad and no place that holds one
+/// (›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]).
+pub(crate) fn build_pointed(store: &mut Store, types: &Core, pointer: DyadPtr) -> DyadPtr {
+    let ids = types.dyad_place;
+    store.alloc_words(ids.pointed, &[pointer, ids.pointed_leaf, types.dyad_])
+}
+
+/// The pointer `node` reads a dyad through, where it is [`build_pointed`]'s; `None` for any other
+/// node.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn pointed_through(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (dyad::ty(node) == types.dyad_place.pointed).then(|| *(dyad::value(node) as *const DyadPtr))
+}
+
+fn run_pointed(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is a node from `build_pointed`.
+    let held = unsafe { rt.run(*(dyad::value(node) as *const DyadPtr)) }?;
+    if held == 0 {
+        return Err(RunError::NullPointer);
+    }
+    Ok(held)
+}
+
+fn lower_pointed(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as `run_pointed`.
+    let held = unsafe { lw.lower(*(dyad::value(node) as *const DyadPtr)) }?;
+    lw.guard_non_null(held, cranelift_codegen::ir::types::I64, |_| Ok(held))
 }
 
 /// `node`, a node a path reached, as it stands where the path is written: read, it gives the node
@@ -279,10 +328,10 @@ pub(crate) unsafe fn node_stood_for(types: &Core, value: DyadPtr) -> Option<Dyad
     super::declare::bound_node(types, start)
 }
 
-/// The node an `@dyad` value stands for when the parse knows it, every mark seen through: an
-/// address no `=` writes, or a name `root` no `=` can move, followed through its declaring line
-/// to the right side as written (DESIGN ›The dyad's read surface‹: a binding gets you a dyad or a
-/// node).
+/// The node an `@dyad` value, or the `@` of one, stands for when the parse knows it, every mark
+/// seen through: an address no `=` writes, or a name `root` no `=` can move, followed through its
+/// declaring line to the right side as written (DESIGN ›The dyad's read surface‹: a binding gets
+/// you a dyad or a node).
 ///
 /// # Safety
 /// `value` must be a dyad from the store; `root` null or a binding dyad.
@@ -300,6 +349,10 @@ pub(crate) unsafe fn known_node(types: &Core, value: DyadPtr, root: DyadPtr) -> 
         let rhs = gate::value_under(declare::rhs_of(start));
         let next = if dyad::ty(rhs) == types.binding_ { rhs } else { std::ptr::null_mut() };
         return known_node(types, types.through(rhs), next);
+    }
+    if let Some(pointer) = pointed_through(types, value) {
+        let name = if dyad::ty(pointer) == types.binding_ { pointer } else { std::ptr::null_mut() };
+        return known_node(types, types.through(pointer), name);
     }
     let stored = dyad::value(value);
     if stored.is_null()
@@ -416,16 +469,18 @@ unsafe fn stands_for_node(types: &Core, value: DyadPtr) -> bool {
     node_stood_for(types, value).is_some() || reaches_at_run(types, value)
 }
 
-/// Whether `value` gives the address of a node only its run reaches: one off the tape a parse runs
-/// on, or the element of an array of nodes at an index known only then, every mark seen through:
-/// stand-in for #970.
+/// Whether `value` gives the address of a node only its run reaches, every mark seen through: one a
+/// pointer points at ([`build_pointed`]), or, a stand-in for #970, one off the tape a parse runs on
+/// or the element of an array of nodes at an index known only then.
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
 unsafe fn reaches_at_run(types: &Core, value: DyadPtr) -> bool {
     let value = super::gate::value_under(value);
     !value.is_null()
-        && (super::array::is_element_read(types, value) || super::tape::is_line_read(types, value))
+        && (pointed_through(types, value).is_some()
+            || super::array::is_element_read(types, value)
+            || super::tape::is_line_read(types, value))
 }
 
 /// Who ends what a `dyad ?` place takes (›Holding is decided at the binding site, parameters

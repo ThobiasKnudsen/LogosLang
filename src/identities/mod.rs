@@ -1389,7 +1389,10 @@ unsafe fn land_leaf(
         _ => false,
     };
     if !fits {
-        return Err(ParseError::TypeMismatch);
+        let of_place = place == read::Read::Pointer(types.dyad_)
+            && numtype::is_pointer_type(from)
+            && pointer::is_dyad_place_type(types, gate::under(numtype::gated_pointee_of(from)));
+        return Err(if of_place { ParseError::PlaceOfDyad } else { ParseError::TypeMismatch });
     }
     // Landed, the value is the place's type's, so a gate a gate word gave it has had its say:
     // `f64 lossy (x)` of an `f64` is a plain `f64`.

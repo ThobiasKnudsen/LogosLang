@@ -126,7 +126,7 @@ struct Flags {
     member_path: Vec<DyadPtr>,
     member_reached: (DyadPtr, Reached),
     field_hole: Option<super::types::FieldList>,
-    result_type: bool,
+    type_position: bool,
     each_pass: bool,
     each_pass_read: bool,
     pending_binding: DyadPtr,
@@ -720,7 +720,7 @@ impl<'a> Parser<'a> {
                 member_path: cx.member_path.clone(),
                 member_reached: cx.member_reached,
                 field_hole: cx.field_hole,
-                result_type: cx.result_type,
+                type_position: cx.type_position,
                 each_pass: cx.each_pass,
                 each_pass_read: cx.each_pass_read,
                 pending_binding: cx.pending_binding,
@@ -785,7 +785,7 @@ impl<'a> Parser<'a> {
         cx.member_path = std::mem::take(&mut f.member_path);
         cx.member_reached = f.member_reached;
         cx.field_hole = f.field_hole;
-        cx.result_type = f.result_type;
+        cx.type_position = f.type_position;
         cx.each_pass = f.each_pass;
         cx.each_pass_read = f.each_pass_read;
         cx.pending_binding = f.pending_binding;

@@ -361,7 +361,7 @@ impl<'a> Walk<'a> {
             meta::CONVENTION_TAG => self.node_word(v),
             // stand-in for identities/dyad.logos.
             meta::DYAD_TAG => self.node_word(v),
-            ADDR_TAG => self.pointer(v, numtype::pointee_of(t), owns_block(types, t)),
+            ADDR_TAG => self.pointer(v, t),
             meta::ARRAY_TAG => self.array(v),
             meta::CALLABLE_TAG => self.callable(v),
             _ => Err(format!("the node at {at:#x} is of a kind the walk reads no layout of")),
@@ -538,12 +538,17 @@ impl<'a> Walk<'a> {
         self.node_word(v + callable::CONVENTION_OFF)
     }
 
-    /// The word at `at` addresses a `pointee`, or is null; where `owns`, outside the arena it
-    /// addresses a block `alloc` made.
+    /// The word at `at`, of the pointer type `t`, addresses a place of what `t` points at, a dyad
+    /// where that is `dyad`, or is null; where `t` owns, outside the arena it addresses a block
+    /// `alloc` made.
     ///
     /// # Safety
-    /// `at` must be valid for eight bytes.
-    unsafe fn pointer(&mut self, at: usize, pointee: DyadPtr, owns: bool) -> Result<(), String> {
+    /// `at` must be valid for eight bytes, and `t` a pointer type node of the store.
+    unsafe fn pointer(&mut self, at: usize, t: DyadPtr) -> Result<(), String> {
+        let pointee = numtype::pointee_of(t);
+        if pointee == self.types.dyad_ {
+            return self.node_word(at);
+        }
         let v = word(at);
         if v == 0 {
             return self.data(at, WORD);
@@ -553,7 +558,7 @@ impl<'a> Walk<'a> {
             self.todo.push(Step::Place(pointee, v));
             return Ok(());
         }
-        if !owns {
+        if !owns_block(self.types, t) {
             return Err(stray(at, v));
         }
         self.site(at)?;
@@ -621,12 +626,12 @@ impl<'a> Walk<'a> {
             return Ok(());
         }
         match read::place_layout(types, t) {
-            Some((Read::Container(_), _)) if owns_node(types, t) => self.owned_node(at),
+            Some(_) if owns_node(types, t) => self.owned_node(at),
             Some((Read::Container(_), _)) => self.node_word(at),
             Some((Read::Scalar(_), n)) => self.data(at, n),
             // stand-in for identities/rational_number.logos.
             Some((Read::Rational, n)) => self.data(at, n),
-            Some((Read::Pointer(pointee), _)) => self.pointer(at, pointee, owns_block(types, t)),
+            Some((Read::Pointer(_), _)) => self.pointer(at, t),
             Some((Read::Aggregate, _)) => {
                 for (field, byte) in instance::field_offsets(t) {
                     let ty = crate::identities::hole::type_in(field);

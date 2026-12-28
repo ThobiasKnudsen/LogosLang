@@ -425,7 +425,7 @@ impl<'a> Parser<'a> {
             return Err(ParseError::CategoryAlone(Box::new(name)));
         }
         if !self.consume_token(self.types.dot_) {
-            if !self.finds_right_side(tape) || self.reads_result_type() {
+            if !self.finds_right_side(tape) || self.in_type_position() {
                 return Ok(self.error_value_type(tape));
             }
             self.cx.pos = word;

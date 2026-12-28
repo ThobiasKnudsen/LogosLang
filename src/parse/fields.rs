@@ -2324,6 +2324,9 @@ impl<'a> Parser<'a> {
             return Err(ParseError::UnsupportedOperands);
         }
         let types = self.types;
+        if pointee == types.dyad_ {
+            return Ok(crate::identities::dyad_place::build_pointed(self.rt.store, types, lhs));
+        }
         Ok(crate::identities::pointer::build_deref(self.rt.store, types, lhs, pointee, 0))
     }
 
@@ -2527,7 +2530,10 @@ impl<'a> Parser<'a> {
         // own: `@ mut @ i32` is a pointer to a writable `@i32` (›A pointer points at a gated type:
         // `&a` of a `mut i32` is `@ mut i32`, and `mut` before a pointer gates the pointer
         // itself‹ [[R382]]).
-        self.build_right_side(tape)?;
+        let was = std::mem::replace(&mut self.cx.type_position, true);
+        let built = self.build_right_side(tape);
+        self.cx.type_position = was;
+        built?;
         let Some(cell) = tape.at(1).copied() else {
             return Err(ParseError::UnsupportedOperands);
         };

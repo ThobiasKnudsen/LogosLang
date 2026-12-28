@@ -278,9 +278,9 @@ struct Context<'a> {
     /// and whose places are none of the body's own text: where each `macro` around it stands, with
     /// the text it stands in, the outermost first.
     around: Vec<(usize, types::Reading<'a>)>,
-    /// While a function's signature reads the `T` of `-> T`, built included: `own` there marks
-    /// the result.
-    result_type: bool,
+    /// While the read in hand is a type, built included: the `T` of `-> T` or of `@T`. `own`
+    /// there marks that type.
+    type_position: bool,
     /// Every held name a `move` or `free` ended, with the index of the open scope that held
     /// it: an `if` reads which of its arms ended which.
     ended_log: Vec<(DyadPtr, usize)>,
@@ -369,7 +369,7 @@ impl<'a> Context<'a> {
             macros: 0,
             placed: None,
             around: Vec::new(),
-            result_type: false,
+            type_position: false,
             ended_log: Vec::new(),
             dropping: 0,
             next_block: bodies::BlockValue::Used,
@@ -601,9 +601,9 @@ impl<'a> Parser<'a> {
         self.types
     }
 
-    /// Whether the read in hand is a function's result type, the `T` of `-> T`.
-    pub(crate) fn reads_result_type(&self) -> bool {
-        self.cx.result_type
+    /// Whether the read in hand is a type: the `T` of `-> T` or of `@T`.
+    pub(crate) fn in_type_position(&self) -> bool {
+        self.cx.type_position
     }
 
     /// The REPL parses each line with a fresh `Parser` over one persistent
