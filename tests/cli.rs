@@ -24078,7 +24078,7 @@ fn a_value_beside_an_arm_that_waits_is_made_on_every_path_whatever_reads_it() {
         ("e catch ( mk(t 12) )", [(5, false), (12, true)]),
         ("e catch ( at(&o, t 12)@ )", [(5, false), (7, false)]),
         ("e catch ( e catch ( mk(t 12) ) )", [(5, false), (12, true)]),
-        ("if i == 3 ( o ) else ( e catch ( mk(t 12) ) )", [(5, false), (12, true)]),
+        ("if i == 1 ( o ) else ( e catch ( mk(t 12) ) )", [(7, false), (12, true)]),
         ("e catch ( if i == 3 ( o ) else ( mk(t 12) ) )", [(5, false), (12, true)]),
     ];
     // Each reader of the value `J`, how many values it ends, and what it adds to its number.
@@ -24144,6 +24144,37 @@ fn a_value_beside_an_arm_that_waits_is_made_on_every_path_whatever_reads_it() {
     ] {
         assert_runs_on_any_heap(&[(src, &printed(want))]);
     }
+    // Two lines of one block give its value: the `catch` makes it, and the other line lends `o`.
+    let h = |body: &str| {
+        format!(
+            "{defs}, h := fn (i := i32) -> i32 ( e := load(i), k(( {body} )) ), \
+             print «{{h(1)}}», print «{{h(2)}}», print «{{h(3)}}»"
+        )
+    };
+    assert_runs_on_any_heap(&[
+        (
+            h("j := i, if i == 3 ( o ), e catch ( mk(t 12) )"),
+            &printed("made 7|made 5|freed 5|freed 5|5|made 12|freed 12|12|freed 7|7|freed 7"),
+        ),
+        (
+            h("if i == 3 ( e catch ( mk(t 12) ) ), o"),
+            &printed("made 7|made 5|freed 7|freed 5|7|freed 7|7|made 12|freed 12|12|freed 7"),
+        ),
+    ]);
+    // A `dyad` has no copy: beside one a call makes the arm runs, beside one a name holds it does not.
+    let dyads = |over: &str| {
+        format!(
+            "{defs}, dm := fn (n := i32) -> dyad ( mk(n) ), \
+             dl := fn (n := i32) -> dyad! ( if n > 1 ( error.big «too» ), mk(5) ), \
+             h := fn (i := i32) -> void ( {over} catch ( dm(t 12) ) ).n}}» ), h(1), h(2)"
+        )
+    };
+    assert_runs_on_any_heap(&[(
+        dyads("print «{( dl(i)"),
+        &printed("made 7|made 5|5|freed 5|made 12|12|freed 12|freed 7"),
+    )]);
+    let held = dyads("e := dl(i), print «{( e");
+    assert_refused(&[(&held, "make a value in every arm, or borrow in every arm")]);
 }
 
 /// An arm that waits for its type lands in the pointer a `catch` over a held `(own @T)!` lends, so
