@@ -1770,7 +1770,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `node` must be a reduced dyad this parser built into its store.
     unsafe fn ran_value(&mut self, at: usize, node: DyadPtr) -> Result<DyadPtr, ParseError> {
-        use crate::identities::drop_model::{handed_ends, teardown_of, teardown_of_type, Teardown};
+        use crate::identities::drop_model::{teardown_of, teardown_of_type, Teardown};
         use crate::identities::read::{self, place_layout, Read};
         use crate::identities::{dyad_place, gate, ran, type_value};
         let types = self.types;
@@ -1794,13 +1794,13 @@ impl<'a> Parser<'a> {
                 .map_err(|e| self.fail_at(at, e));
         }
         let out = read::value_type(types, node).map_err(|e| self.fail_at(at, e))?;
+        let ends = teardown_of(types, node) != Teardown::Nothing;
         let layout = place_layout(types, out).map(|(r, _)| r);
         let place = self.reads_a_place(node);
         if out == types.dyad_
             || out == types.type_
             || (place && matches!(layout, Some(Read::Container(_))))
         {
-            let made = handed_ends(types, node).map_err(|e| self.fail_at(at, e))? == Some(true);
             let held = self.run_on_pass(node).map_err(ParseError::Run)? as usize as DyadPtr;
             if place && (held.is_null() || ends_where_it_lives(types, dyad::ty(held))) {
                 return Ok(node);
@@ -1812,7 +1812,7 @@ impl<'a> Parser<'a> {
                 return Ok(held);
             }
             let stood = dyad_place::stable(self.rt.store, types, held);
-            if stood == held || !made {
+            if stood == held || !ends {
                 return Ok(stood);
             }
             dyad_place::release(&mut self.rt, held as i64);
@@ -1827,7 +1827,6 @@ impl<'a> Parser<'a> {
                 _ => Ok(stood),
             };
         }
-        let ends = teardown_of(types, node) != Teardown::Nothing;
         let marked = gate::marked_type(types, node);
         let given = if gate::is_node(marked) && gate::under(marked) == out { marked } else { out };
         let carry = read::carry_of(types, out);

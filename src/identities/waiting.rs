@@ -24,8 +24,8 @@ use crate::Core;
 #[derive(Debug, Clone, Copy)]
 pub struct WaitingIds {
     /// `[text, cells, scope, frames, into, op, output_type, own]`: `into` is the type the line's
-    /// value lands in, null for a line whose value nothing takes; `own` the `own` word where it
-    /// lands in a new node, a `dyad`.
+    /// value lands in, null for a line whose value nothing takes; `own` the `own` word where
+    /// `into` says the value is made for whoever takes it.
     pub line: DyadPtr,
     pub line_leaf: DyadPtr,
 }
@@ -106,8 +106,9 @@ pub(crate) fn build_line(
     store.alloc_words(types.waiting.line, &ops)
 }
 
-/// The line `node` gives a value of `into`, which its parse at run lands there: in a new node
-/// for a `dyad`, which is made for whoever takes it.
+/// The line `node` gives a value of `into`, which its parse at run lands there as a function's
+/// last value lands in its result, one it only borrows as its copy (›A last value moves out‹
+/// [[R66]]).
 ///
 /// # Safety
 /// `node` must be a node from [`build_line`] that has not run.
@@ -115,7 +116,8 @@ pub(crate) unsafe fn set_into(types: &Core, node: DyadPtr, into: DyadPtr) {
     let ops = dyad::value(node) as *mut DyadPtr;
     *ops.add(INTO) = into;
     *ops.add(LINE_OUTPUT) = into;
-    *ops.add(OWN) = if into == types.dyad_ { types.own_ } else { std::ptr::null_mut() };
+    let own = super::drop_model::made_for_taker(types, into);
+    *ops.add(OWN) = if own { types.own_ } else { std::ptr::null_mut() };
 }
 
 /// Where `value` ends in a line held for the run, itself, a block's last line or an `if`'s arm,
