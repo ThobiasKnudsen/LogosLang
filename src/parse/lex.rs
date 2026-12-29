@@ -969,11 +969,8 @@ impl<'a> Parser<'a> {
             };
             let addr = match at.storage.map(|place| (place.frame, place.offset)) {
                 Some((Frame::Root, off)) if !deferred || kept_type() => self.rt.store.arena_at(off),
-                // On the line of a field's default, only what the call never writes again is read.
                 Some((Frame::Call(_), _))
-                    if self.cx.runtime_depth == 0
-                        && (!deferred || kept_type())
-                        && self.is_live_call_slot(at) =>
+                    if (!deferred || kept_type()) && self.is_live_call_slot(at) =>
                 {
                     match self.rt.place_addr(id) {
                         Some(addr) => addr,
@@ -1391,13 +1388,6 @@ impl<'a> Parser<'a> {
         Ok(closer)
     }
 
-    /// The line at the cursor, read past up to its `,` or closer as [`Self::skip_bracket`] reads a
-    /// bracket.
-    pub(super) fn skip_line(&mut self) -> Result<(), ParseError> {
-        while self.skip_word()? {}
-        Ok(())
-    }
-
     /// The token at the cursor, read past with its bracket if it opens one; `false` at the end of
     /// a line.
     pub(super) fn skip_word(&mut self) -> Result<bool, ParseError> {
@@ -1413,6 +1403,21 @@ impl<'a> Parser<'a> {
             self.skip_bracket(id)?;
         }
         Ok(true)
+    }
+
+    /// The words from the cursor to the end of a line, each bracket as its opener and no comment
+    /// among them; `None` for a spelling no identity has.
+    pub(super) fn words_left(&mut self) -> Result<Vec<Option<DyadPtr>>, ParseError> {
+        let mut words = Vec::new();
+        loop {
+            let word = self.next_identity();
+            if !self.skip_word()? {
+                return Ok(words);
+            }
+            if word != Some(self.types.hash_) {
+                words.push(word);
+            }
+        }
     }
 
     /// The token at `at` as a walk keeps it.

@@ -491,12 +491,12 @@ pub fn parse_message(e: &ParseError) -> String {
                      a `run` or a `parse` of its own: each read of `{field}` would make a new \
                      one, and nothing would free them"
                 ),
-                Unfit::TypedByRun { field, typed } => format!(
+                Unfit::TypedByRun { field, line, default } => format!(
                     "the type of `{field}` is needed here, where every value of the type gets its \
                      layout, but only a run of the default gives it, and the default runs for each \
-                     new value: write a number's type before it, as in `{typed}`; for a value of \
-                     another type `T`, call a function that gives it, as in \
-                     `make := fn () -> T ( … )`"
+                     new value: write its type `T` first, as in `{line} T {default}`; for a `T` with \
+                     fields, give the value from a function, as in `make := fn () -> T ( … )` and \
+                     `{line} make()`"
                 ),
             }
         }

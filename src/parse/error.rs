@@ -643,9 +643,9 @@ pub enum Unfit {
     /// It gives this field of a type with a `run` or a `parse` of its own something to own, and
     /// each read of the field gives it again.
     EachRead(String),
-    /// Only its run gives its type, which is the field's: the field's name, and its line with a type
-    /// written before the default.
-    TypedByRun { field: String, typed: String },
+    /// Only its run gives its type, which is the field's: the field's name, its line as far as a
+    /// type would stand, and the default as it stands after one.
+    TypedByRun { field: String, line: String, default: String },
 }
 
 /// The `size_bytes` a parse writes, and the bytes a place of the type needs.

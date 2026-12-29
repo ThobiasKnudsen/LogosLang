@@ -11,7 +11,6 @@
 //! on each pass.
 
 use super::fields::Scanned;
-use super::typed_part::Part;
 use super::*;
 use crate::identities::meta::prec;
 use crate::identities::read::{read_kind, Read};
@@ -34,6 +33,14 @@ struct Found {
 pub(super) struct Kept {
     cells: Vec<Cell>,
     prose: Vec<DyadPtr>,
+}
+
+/// The type written first on the line of a field's default ([`Parser::written_first`]): which cells
+/// of the line it is, where its text ends, and the type.
+struct WrittenType {
+    cells: std::ops::Range<usize>,
+    after: usize,
+    gives: DyadPtr,
 }
 
 /// A line held for the run, as [`Parser::hold_text`] left it: every cell of its text, lexed
@@ -107,9 +114,10 @@ impl HeldLine {
 
 /// The parse where the outermost constructor on a segment's tape in a body starts
 /// ([`Parser::ctor_start`]), the tape's cells kept at a checkpoint: the constructor's cell, the
-/// depths of what a constructor pushes, and what it sets while it reads.
+/// cursor, the depths of what a constructor pushes, and what it sets while it reads.
 pub(super) struct CtorStart {
     own: usize,
+    pos: usize,
     reach: [usize; 18],
     line: [usize; 9],
     lex_mode: Option<super::driver::RightSide>,
@@ -589,7 +597,7 @@ impl<'a> Parser<'a> {
         let mut takes = false;
         tape.iter().map(|(_, c)| c).filter(|c| c.start < at).all(|c| {
             let word = self.cell_identity(c);
-            if !c.constructed && self.is_gate_word(word) {
+            if self.is_comment_cell(c) || !c.constructed && self.is_gate_word(word) {
                 return true;
             }
             let taken = std::mem::replace(&mut takes, !c.constructed && self.takes_type(word));
@@ -599,7 +607,7 @@ impl<'a> Parser<'a> {
 
     /// Whether the word `id` takes a type to its right: a word written for the parse alone, as
     /// `offset`, `@` and `->` are, or a type whose calls give one, as `vec` is.
-    pub(super) fn takes_type(&self, id: DyadPtr) -> bool {
+    fn takes_type(&self, id: DyadPtr) -> bool {
         self.is_delimiter(id)
             // SAFETY: a word's identity is a resolved dyad from the store.
             || unsafe { crate::identities::meta::is_record_type(id) }
@@ -632,27 +640,25 @@ impl<'a> Parser<'a> {
         let (mut two_back, mut one_back) = (None, None);
         let mut at = tape.handle_after(None);
         let waits = loop {
-            let Some(n) = at else { return Ok(false) };
+            let Some(n) = at else { break false };
             let id = |h| self.cell_identity(tape.cell_of(h));
-            if let Some((h, true)) = one_back {
-                if self.used_after(two_back.map(id), Some((id(n), tape.cell_of(n).start))) {
-                    break tape.cell_of(h).start;
-                }
+            if one_back.is_some_and(|(_, gives)| gives)
+                && self.used_after(two_back.map(id), Some((id(n), tape.cell_of(n).start)))
+            {
+                break true;
             }
             let gives = tape.may_give_type(n, |c| self.may_give_type_at_run(c));
             two_back = one_back.map(|(h, _)| h);
             one_back = Some((n, gives));
             at = tape.handle_after(Some(n));
         };
+        if !waits {
+            return Ok(false);
+        }
         if tape.segment.part {
             return Err(ParseError::WaitsForRun(None));
         }
-        let cells = tape.cells();
-        let own = cells.iter().position(|c| c.start == waits).expect("it stands on the tape");
-        if let Some(part) = self.typed_part(tape, &cells, own, Some(end))? {
-            self.hold_part(tape, part, part.end)?;
-            return Ok(true);
-        }
+        let cells = tape.iter().map(|(_, c)| *c).collect();
         self.hold_segment(tape, (cells, 0), end, None)?;
         Ok(true)
     }
@@ -682,15 +688,8 @@ impl<'a> Parser<'a> {
             self.cx.pos = cell.start;
             return Err(ParseError::WaitsForRun(None));
         }
-        let mut cells = tape.cells();
-        cells.push(*cell);
-        let own = cells.len() - 1;
-        if let Some(part) = self.typed_part(tape, &cells, own, None)? {
-            self.hold_part(tape, part, cell.start)?;
-            return Ok(true);
-        }
-        cells.pop();
-        self.hold_segment(tape, (cells, 0), cell.start, None)?;
+        let kept = tape.iter().map(|(_, c)| *c).collect();
+        self.hold_segment(tape, (kept, 0), cell.start, None)?;
         Ok(true)
     }
 
@@ -717,6 +716,7 @@ impl<'a> Parser<'a> {
         tape.checkpoint();
         Some(CtorStart {
             own,
+            pos: cx.pos,
             reach: self.ctor_reach(),
             line: open.line_reach(),
             lex_mode: cx.lex_mode,
@@ -788,6 +788,7 @@ impl<'a> Parser<'a> {
         open.runs.truncate(before.runs);
         let f = &mut before.flags;
         let cx = &mut self.cx;
+        cx.pos = before.pos;
         cx.discovering = f.discovering;
         cx.reader = f.reader;
         cx.member_asleep = f.member_asleep;
@@ -836,13 +837,6 @@ impl<'a> Parser<'a> {
         tape.back_to_checkpoint();
         let mut kept = tape.cells();
         let own = tape.iter().position(|(n, _)| n == before.own).expect("its cell stood then");
-        if place.is_none() {
-            if let Some(part) = self.typed_part(tape, &kept, own, tape.segment.ends_at)? {
-                let built_there = !discovery && tape.sealed;
-                let cut = if built_there { part.end } else { kept[own].start };
-                return self.hold_part(tape, part, cut);
-            }
-        }
         let mut cut = match tape.segment.ends_at {
             Some(end) if !discovery && tape.sealed => end,
             _ => {
@@ -857,93 +851,31 @@ impl<'a> Parser<'a> {
             kept.retain(|c| c.end() <= place.start || c.start >= place.end());
             kept.insert(at.min(kept.len()), *place);
         } else {
-            cut = self.read_again_from(&mut kept, cut);
+            // A `dyad` name, a bracket not built yet, or a part held for the run, a group's line
+            // or a part of this segment held alone, that ends what was kept is read again from the
+            // held text where the line runs, so it is read as one lexed there is: the parse of the
+            // node it holds then included, what its line runs before a bracket run first, and the
+            // gates a group's line gives.
+            let types = self.types;
+            // SAFETY: a lexed cell's identity, and a built cell's node, are dyads from the store.
+            let read_again = |c: &Cell| unsafe {
+                if c.held.is_some() {
+                    true
+                } else if c.constructed {
+                    crate::dyad::ty(c.value(types)) == types.waiting.line
+                } else {
+                    crate::identities::read::read_kind(types, c.identity(types))
+                        == crate::identities::read::Read::Container(types.dyad_)
+                }
+            };
+            while let Some(last) = kept.last().filter(|c| read_again(c)) {
+                cut = last.start;
+                kept.pop();
+            }
         }
         let left = &kept[..own.min(kept.len())];
         let stay = self.built_after(left, tape.cell_of(before.own), reached);
         self.hold_segment(tape, (kept, stay), cut, place.map(|p| *p))
-    }
-
-    /// `cut`, moved back over the cells that end `kept` and are read again from the held text where
-    /// the line runs, which leave `kept`: a `dyad` name, a bracket not built yet, or a part held
-    /// for the run, a group's line or a part of this segment held alone. So each is read as one
-    /// lexed there is: the parse of the node it holds then included, what its line runs before a
-    /// bracket run first, and the gates a group's line gives.
-    fn read_again_from(&self, kept: &mut Vec<Cell>, mut cut: usize) -> usize {
-        let types = self.types;
-        // SAFETY: a lexed cell's identity, and a built cell's node, are dyads from the store.
-        let read_again = |c: &Cell| unsafe {
-            if c.held.is_some() {
-                true
-            } else if c.constructed {
-                crate::dyad::ty(c.value(types)) == types.waiting.line
-            } else {
-                crate::identities::read::read_kind(types, c.identity(types))
-                    == crate::identities::read::Read::Container(types.dyad_)
-            }
-        };
-        while let Some(last) = kept.last().filter(|c| read_again(c)) {
-            cut = last.start;
-            kept.pop();
-        }
-        cut
-    }
-
-    /// `part` of the segment on `tape`, held alone for the run from `cut`, the cells of it before
-    /// `cut` kept as [`Self::hold_segment`] keeps them, and read at the type it gives, as `T (…)`
-    /// reads a `dyad`: the rest of the segment is lexed and built around it here.
-    fn hold_part(
-        &mut self,
-        tape: &mut ParsingTape,
-        part: Part,
-        cut: usize,
-    ) -> Result<(), ParseError> {
-        let types = self.types;
-        let Part { start, end, gives } = part;
-        let mut cells = tape.cells();
-        cells.retain(|c| (start..cut).contains(&c.start));
-        let cut = self.read_again_from(&mut cells, cut);
-        self.cx.pos = cut;
-        self.refuse_held_words(end, 0)?;
-        let open = self.cx.open.last_mut().expect("a segment is read in an open scope");
-        open.runs.retain(|&s| !(start..end).contains(&s));
-        self.check_kept(&cells)?;
-        let kept = Kept { cells, prose: Vec::new() };
-        let line = self.hold_text(start, end, cut, kept, None, false)?.value(types);
-        // SAFETY: `line` is the held line just built, which has not run; `gives` is a type node,
-        // and the source outlives the parse.
-        let mut held = unsafe {
-            crate::identities::waiting::set_into(types, line, gives);
-            Cell::lexed(line, self.cx.source, start, end - start)
-        };
-        // A value whose type has a `parse` reads what stands after it, as a call's result does.
-        held.constructed = !self.wakes(line, true);
-        tape.hold_between(start, end, held);
-        let lexed = tape.last().filter(|c| c.start >= end);
-        self.cx.pos = match tape.segment.ends_at.filter(|_| tape.sealed) {
-            Some(at) => at,
-            None => lexed.map_or(end, |c| c.held.unwrap_or(c.end())),
-        };
-        // The type of a field runs where it stands, and reads the value after it with its parse.
-        let gave = self.run_type_where_built(tape, false)?;
-        if gave.is_some_and(|gave| self.wakes(gave, true)) {
-            tape.set_constructed(0, false);
-        }
-        Ok(())
-    }
-
-    /// `kept`, what a held line lexed and built before its cut: what was not built there is built
-    /// when the line runs, so a name in it is read here as a use of it, and it holds no word the
-    /// run cannot check where it is written.
-    fn check_kept(&mut self, kept: &[Cell]) -> Result<(), ParseError> {
-        for cell in kept.iter().filter(|c| !c.constructed) {
-            if cell.is_fresh(self.types) {
-                self.as_operand(*cell)?;
-            }
-            self.cx.pos = cell.start;
-            self.refuse_held_words(cell.end(), 0)?;
-        }
-        Ok(())
     }
 
     /// How many of `before`, the cells kept before `own`, the constructor that waits, stand
@@ -986,6 +918,15 @@ impl<'a> Parser<'a> {
             None => self.segment_end(tape.segment.last_lexed.unwrap_or(from))?,
         };
         let end = from + self.cx.source[from..boundary].trim_end().len();
+        let first = if self.names_field_type() { self.written_first(tape)? } else { None };
+        let (kept, stay, cut) = match &first {
+            // The type is read once, where it is written, so no run reads its words again.
+            Some(ty) if kept.len() < ty.cells.end => {
+                (tape.cells()[..ty.cells.end].to_vec(), ty.cells.start, ty.after)
+            }
+            Some(ty) => (kept, ty.cells.start, cut),
+            None => (kept, stay, cut),
+        };
         let lifted = self.cx.open.last().is_some_and(|o| o.prose_mark() != mark);
         // SAFETY: a built cell holds a reduced dyad from the store.
         let holds = |c: &Cell| unsafe {
@@ -1025,7 +966,15 @@ impl<'a> Parser<'a> {
             kept.retain(|c| c.start >= after);
             (start, cut) = (after, cut.max(after));
         }
-        self.check_kept(&kept)?;
+        // What was lexed and not built is built when the line runs: a name in it is read here as
+        // a use of it, and it holds no word the run cannot check where it is written.
+        for cell in kept.iter().filter(|c| !c.constructed) {
+            if cell.is_fresh(types) {
+                self.as_operand(*cell)?;
+            }
+            self.cx.pos = cell.start;
+            self.refuse_held_words(cell.end(), 0)?;
+        }
         let kept = Kept { cells: kept, prose };
         let lays_out = value && hole;
         let mut held = self.hold_text(start, end, cut, kept, place, lays_out)?;
@@ -1033,16 +982,55 @@ impl<'a> Parser<'a> {
             let line = held.value(types);
             // SAFETY: `held` holds the line `hold_text` just built, which has not run.
             let gated = unsafe {
-                crate::identities::waiting::set_into(types, line, types.dyad_);
+                let into = first.map_or(types.dyad_, |ty| ty.gives);
+                crate::identities::waiting::set_into(types, line, into);
                 crate::identities::gate::give(self.rt.store, types, gates, line)
             };
             held.set_node(gated.map_err(|e| self.fail_at(from, e))?);
         }
         (held.start, held.len) = (from, end - from);
-        tape.hold_between(if alone { from } else { 0 }, boundary, held);
+        tape.hold_from(if alone { from } else { 0 }, held);
         tape.segment.held_to = Some(boundary);
         self.cx.pos = boundary;
         Ok(())
+    }
+
+    /// The type written first on the line of a field's default on `tape`, which waits: the line
+    /// gives a value of it (›Two muts, and the storage partition‹ [[R129]]). `None` where no type
+    /// stands first, or where a comparison or a word that binds looser takes what the type makes of
+    /// the value after it, or any word does after the bracket of a type that takes one.
+    fn written_first(&mut self, tape: &ParsingTape) -> Result<Option<WrittenType>, ParseError> {
+        let types = self.types;
+        let cells = tape.cells();
+        // SAFETY: a cell's identity is null or a dyad from the store.
+        let holds = |c: &Cell| unsafe {
+            crate::identities::type_identity_of(types, self.cell_identity(c)).is_some_and(|t| {
+                t != types.type_ && crate::identities::read::carry_of(types, t).is_some()
+            })
+        };
+        let ends = |c: &Cell| holds(c) && self.leads_to_type(tape, c.start);
+        let Some(last) = cells.iter().rposition(ends) else { return Ok(None) };
+        let mut first = 0;
+        while !cells[first].constructed || self.is_comment_cell(&cells[first]) {
+            first += match self.cell_identity(&cells[first]) {
+                w if w == types.offset => 2,
+                w if self.is_gate_word(w) || cells[first].constructed => 1,
+                _ => break,
+            };
+        }
+        let gives = self.construct_cells(cells[first..=last].to_vec())?;
+        // SAFETY: `gives` is a reduced dyad from the store.
+        let gives = unsafe { crate::identities::type_identity_of(types, gives) }.unwrap_or(gives);
+        let after = cells.get(last + 1).map_or(self.cx.pos, |c| c.start);
+        self.cx.pos = after;
+        let words = self.words_left()?;
+        let looser =
+            |&w: &DyadPtr| self.is_left_reader(w) && self.precedence_of_cell(w) <= prec::COMPARE;
+        let bracket = self.precedence_of_cell(gives) == prec::APPLY;
+        if words.iter().flatten().any(looser) || bracket && words.len() > 1 {
+            return Ok(None);
+        }
+        Ok(Some(WrittenType { cells: first..last + 1, after, gives }))
     }
 
     /// Where the segment ends, read on from its word at `from`: at its `,`, the closer that
@@ -1500,11 +1488,11 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
     pub(super) unsafe fn held_lays_out(&self, node: DyadPtr) -> Option<bool> {
-        if node.is_null() || !crate::identities::waiting::typed_by_run(self.types, node) {
+        if node.is_null() || crate::dyad::ty(node) != self.types.waiting.line {
             return None;
         }
-        let (_, line, _, _, _) = crate::identities::waiting::line_parts(node);
-        Some((*line).lays_out)
+        let (_, line, _, _, into) = crate::identities::waiting::line_parts(node);
+        (into.is_null() || into == self.types.dyad_).then(|| (*line).lays_out)
     }
 
     /// Marks `node`, a line held for the run that is a `:=`'s whole right side, so what it gives

@@ -121,9 +121,9 @@ pub(crate) unsafe fn set_into(types: &Core, node: DyadPtr, into: DyadPtr) {
 }
 
 /// Where `value` ends in a line held for the run, itself, a block's last line or an `if`'s arm,
-/// that line lands its value in `into` when it runs, unless its type is written, as a call's is:
-/// it gives that one. Whether such a line gives a value is known only when it runs, so where a
-/// value is needed the line that ends the block gives it. Whether one lands in `into`.
+/// that line lands its value in `into` when it runs. Whether such a line gives a value is known
+/// only when it runs, so where a value is needed the line that ends the block gives it. A line
+/// that gives a value of a known type gives no `dyad`. Whether there was one.
 ///
 /// # Safety
 /// `value` must be null or a reduced dyad from the store, parsed just now; `into` a type node.
@@ -133,10 +133,10 @@ pub(crate) unsafe fn lands_in(types: &Core, value: DyadPtr, into: DyadPtr) -> bo
     }
     let ty = dyad::ty(value);
     if ty == types.waiting.line {
-        if typed_by_run(types, value) {
+        if into != types.dyad_ || line_parts(value).4.is_null() {
             set_into(types, value, into);
         }
-        return lands_as(types, value, into);
+        return true;
     }
     if ty == types.scope {
         let lands = last_line(types, value).is_some_and(|line| lands_in(types, line, into));
@@ -150,22 +150,6 @@ pub(crate) unsafe fn lands_in(types: &Core, value: DyadPtr, into: DyadPtr) -> bo
         return lands_in(types, *then, into) | lands_in(types, *els, into);
     }
     false
-}
-
-/// Whether `node` is a line held for the run whose type only that run gives.
-///
-/// # Safety
-/// `node` must be a valid dyad from the store.
-pub(crate) unsafe fn typed_by_run(types: &Core, node: DyadPtr) -> bool {
-    lands_as(types, node, std::ptr::null_mut()) || lands_as(types, node, types.dyad_)
-}
-
-/// Whether `node` is a line held for the run that lands its value in `into`.
-///
-/// # Safety
-/// `node` must be a valid dyad from the store.
-pub(crate) unsafe fn lands_as(types: &Core, node: DyadPtr, into: DyadPtr) -> bool {
-    dyad::ty(node) == types.waiting.line && line_parts(node).4 == into
 }
 
 /// The line of the block `scope` that [`lands_in`] lands: its last line that is not prose.

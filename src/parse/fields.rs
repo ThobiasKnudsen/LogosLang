@@ -1790,6 +1790,7 @@ impl<'a> Parser<'a> {
             Some(c) => (!c.constructed).then(|| self.cell_identity(c)),
             None => self.next_identity(),
         };
+        let follows = next;
         let (writes, dotted) = (
             !finds && plain && next == Some(self.types.assign),
             plain && next == Some(self.types.dot_),
@@ -1853,15 +1854,21 @@ impl<'a> Parser<'a> {
         }
         self.cx.member_root = named;
         self.cx.member_path.clear();
+        let names_type = finds && self.is_field_type(tape, left.start, follows);
         // A member of a `dyad` value is the member of the node it holds, `:type` included, and a
         // record a `dyad` place holds is reached through the place each time the line runs, so
         // it is written in place (›A `dyad ?` place is transparent: a placeholder for a new node
         // of any type‹ [[R293]]). A place read through to nothing stands as `lhs`.
-        let read = self.read_through_value(tape, -1, place).and_then(|read| {
-            let read = self.held_node(place, read)?;
+        let mut through = |p: &mut Self| {
+            let read = p.read_through_value(tape, -1, place)?;
+            let read = p.held_node(place, read)?;
             // SAFETY: `place` is a reduced dyad off the tape, and a `read` other than it a node.
-            Ok(read.map_or(lhs, |read| unsafe { self.through_place(place, read) }))
-        });
+            Ok(read.map_or(lhs, |read| unsafe { p.through_place(place, read) }))
+        };
+        let read = match names_type {
+            true => self.read_field_type(through),
+            false => through(self),
+        };
         // SAFETY: the value read through is a reduced dyad off the tape or a node.
         let read = read.and_then(|read| unsafe {
             // `type` and `gives` find a tape node's type, which is the cell's, never the node's.

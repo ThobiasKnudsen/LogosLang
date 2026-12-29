@@ -1836,30 +1836,36 @@ impl<'a> Parser<'a> {
         self.cx.pos = from;
         self.skip_whitespace();
         let from = self.cx.pos;
-        let words = match self.skip_to_type().and_then(|at| self.skip_line().map(|()| at)) {
-            Ok(at) => at,
+        let read = self.skip_to_type().and_then(|at| Ok((at, self.words_left()?)));
+        let (at, words) = match read {
+            Ok(read) => read,
             Err(e) => return e,
         };
-        let end = std::mem::replace(&mut self.cx.pos, words);
-        if self.next_identity() == Some(self.types.type_) {
-            let unfit = crate::parse::Unfit::TypeAtRun;
-            return self.fail_at(from, ParseError::DefaultUnfit(Box::new(unfit)));
-        }
         let source = self.cx.source;
-        let default = source[words..end].trim();
-        // A type takes one value, so only a bracket around one expression stands as it is written.
-        let mut depth = 0;
-        let one_value = default.char_indices().all(|(i, c)| {
-            depth += i32::from(c == '(') - i32::from(c == ')');
-            (depth > 0 || i + 1 == default.len()) && !(c == ',' && depth == 1)
-        });
+        let default = source[at..self.cx.pos].trim();
+        // A type reads the words after it that bind as tightly as it does.
+        let looser = |&w: &DyadPtr| {
+            use crate::identities::meta::prec::ONE_RANK;
+            self.ctor_of(w).is_some() && self.precedence_of_cell(w) < ONE_RANK
+        };
+        // A type reads each `,` of the bracket after it as one before a further value.
+        let lines = default.starts_with('(') && default.contains(',');
         let default = match default {
             _ if default.contains('\n') => "(( … ))".to_string(),
-            _ if one_value && default.starts_with('(') => default.to_string(),
-            _ => format!("({default})"),
+            _ if lines || words.iter().flatten().any(looser) => format!("({default})"),
+            _ => default.to_string(),
         };
-        let typed = format!("{} i32 {default}", source[start..words].trim_end());
-        let unfit = crate::parse::Unfit::TypedByRun { field: name.to_string(), typed };
+        let unfit = match words.first() {
+            // stand-in for #794
+            Some(&Some(w)) if w == self.types.dyad_ => crate::parse::Unfit::OfDyad,
+            // stand-in for #885
+            Some(&Some(w)) if w == self.types.type_ => crate::parse::Unfit::TypeAtRun,
+            _ => crate::parse::Unfit::TypedByRun {
+                field: name.to_string(),
+                line: source[start..at].trim_end().to_string(),
+                default,
+            },
+        };
         self.fail_at(from, ParseError::DefaultUnfit(Box::new(unfit)))
     }
 

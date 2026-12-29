@@ -2601,7 +2601,7 @@ impl<'a> Parser<'a> {
             let held = waiting::lands_in(types, arm, held_into);
             self.cx.open.last_mut().expect("a line is read in an open scope").settles |= held;
             flow::rewrite_given(types, &mut arm, &mut |leaf| {
-                if waiting::lands_as(types, leaf, held_into) {
+                if dyad::ty(leaf) == types.waiting.line {
                     return Ok(leaf);
                 }
                 crate::identities::land(store, types, leaf, ty)
