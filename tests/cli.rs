@@ -28379,6 +28379,7 @@ fn a_name_a_default_reads_is_alive_where_a_value_is_made() {
         "i32 (( q := type ( y := pub i32 ), v := q (a[0]), v.y ))",
         // A call the pass has built before what waits.
         "i32 (g() + d)",
+        "i32 lossy (d + g())",
     ];
     for default in own {
         let defs = format!("{m}, t := type ( x := pub {default} )");
@@ -28441,12 +28442,17 @@ fn a_default_that_cannot_run_again_is_refused() {
     let ends = "move or free of a name declared outside this loop or function body, or this field's default: \
                 the next pass, call or value would find it dead";
     let of_call = "a field's default runs for each new value, also after the call that makes `n` has ended, so it may not use `n`";
+    let of_given = "also after the call that makes `h` has ended, so it may not use `h`";
     let type_now =
         "a field's default may not be `type T` yet where `T` is known only when the program runs";
     assert_refused(&[
         ("a := mut vec mut i32 [1], t := type ( x := pub ( a.free(), i32 1 ) ), 0", ends),
         (
             "a := mut vec mut i32 [1], t := type ( x := pub mut (move a), free := static pub fn () -> void ( x.free() ) ), 0",
+            ends,
+        ),
+        (
+            "a := mut vec mut i32 [1], t := type ( x := move a, free := static pub fn () -> void ( x.free() ) ), 0",
             ends,
         ),
         // The member's line runs each time the default makes the type it is written in.
@@ -28456,6 +28462,10 @@ fn a_default_that_cannot_run_again_is_refused() {
         ),
         ("f := fn (n := i32) -> type ( type ( x := pub i32 n ) ), f(4)", of_call),
         ("f := fn (n := i32) -> type ( type ( x := pub i32 (n + 1) ) ), f(4)", of_call),
+        (
+            "g := fn () -> i32 ( 3 ), f := fn (h := fn () -> i32) -> type ( type ( x := pub i32 h() ) ), f(g)",
+            of_given,
+        ),
         (
             "p := fn () -> dyad ( i32 3 ), f := fn (n := i32) -> type ( \
              type ( x := pub ( i := mut i32 0, while i < p() + n ( i = i + 1 ), i ) ) ), f(4)",
@@ -35772,6 +35782,19 @@ fn a_type_s_place_and_changing_reads_find_its_mint() {
             format!("{arr}, print «{{arr(i32) == arr(i32)}} {{arr(i32) == arr(f64)}}»"),
             "true false\n",
         ),
+        // The effect is that of a default the line's value starts with.
+        (
+            "w := type ( n := pub i32 (( print «bump», 5 )) ), \
+             for 0..2 ( t := type ( g := static w ), print «iter» )"
+                .into(),
+            "bump\niter\nbump\niter\n",
+        ),
+        (
+            "gives := fn () -> dyad ( print «bump», i32 5 ), w := type ( n := pub i32 lossy (gives()) ), \
+             for 0..2 ( t := type ( g := static w ), print «iter» )"
+                .into(),
+            "bump\niter\nbump\niter\n",
+        ),
     ];
     for compile in [false, true] {
         let tier = |f: &str| if compile { format!("{f}.compile(), ") } else { String::new() };
@@ -38733,7 +38756,12 @@ fn a_default_is_answered_for_as_the_same_line_in_the_function_that_makes_the_val
          has := type ( n := pub mut i32, m := static pub fn () -> i32 ( grow() ) ), \
          d := mut dyad i32 5, held := dyad (has (1)), yes := mut true, \
          call := fn (f := fn () -> i32) -> i32 ( f() ), \
-         mkv := fn () -> vec mut nd ( vec mut nd [mut nd (4)] )"
+         mkv := fn () -> vec mut nd ( vec mut nd [mut nd (4)] ), \
+         word := type ( lhs := pub i32, output_type := static pub type i32, \
+         run := static pub fn () -> output_type ( grow() + lhs ), parse_rank := static pub 60, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = word, \
+         tape[0].lhs = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+         reads := type ( m := pub i32 (( k := i32 4, q := fn () -> i32 ( k + 1 ), q() )) )"
     );
     // `line` run by `g` itself, and for a field of the value `g` makes.
     let both = |line: &str, of: &str| {
@@ -38752,9 +38780,9 @@ fn a_default_is_answered_for_as_the_same_line_in_the_function_that_makes_the_val
         // The end of a name declared by its type, wherever its scope stands.
         ("( k := mut bag, k.n = 1, i32 5 )", "a[0]", grows),
         ("( for i in 0..1 ( k := mut bag, k.n = i ), i32 5 )", "a[0]", grows),
-        ("( if yes ( k := mut bag, k.n = 1 ), i32 5 )", "a[0]", grows),
         ("( k := mut holds, k.m = 1, i32 5 )", "a[0]", grows),
         ("( k := mut u, k.i = 4, i32 5 )", "a[0]", grows),
+        ("( k := dyad (bag (1)), i32 5 )", "a[0]", grows),
         // What a write ends or runs.
         ("( y.i = 4, i32 5 )", "a[0]", grows),
         ("( s.x = 4, i32 5 )", "a[0]", grows),
@@ -38765,8 +38793,10 @@ fn a_default_is_answered_for_as_the_same_line_in_the_function_that_makes_the_val
         // A function handed on, however the call reaches it, and what only the run knows.
         ("call((if yes ( grow ) else ( five )))", "a[0]", grows),
         ("( k := mut five, k = grow, k() )", "a[0]", grows),
+        ("i32 (word 4)", "a[0]", grows),
         ("i32 held.m()", "a[0]", unknown),
         ("i32 lossy d", "a[0]", unknown),
+        ("( k := type ( z := pub i32 ), i32 5 )", "a[0]", unknown),
     ] {
         for (defs, body) in both(line, of) {
             assert_refused_on_both_tiers(&defs, says, &[&body]);
@@ -38779,6 +38809,9 @@ fn a_default_is_answered_for_as_the_same_line_in_the_function_that_makes_the_val
         "( to_b@.v = mkv(), i32 5 )",
         "( k := mkv(), i32 5 )",
         "call((if yes ( five ) else ( five )))",
+        "( k := mut five, k() )",
+        // Names of a default's own, which only a function written in it reads.
+        "( k := reads, i32 (k.m) )",
     ] {
         for (defs, body) in both(line, "a[0]") {
             assert_runs_on_both_tiers(&defs, &[(&format!("{body}, print «{{a[0].x}}»"), "5\n")]);

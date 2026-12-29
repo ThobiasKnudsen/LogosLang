@@ -154,9 +154,7 @@ impl Asked<'_> {
         } else if ty == types.for_ {
             self.outside.own.insert(for_mod::counter_of(node));
         } else if ty == types.declare_ {
-            let name = declare::binding_of(node);
-            self.outside.own.insert(name);
-            self.ask_written(name, declare::rhs_of(node));
+            self.outside.own.insert(declare::binding_of(node));
         } else if let Some((place, ended)) = drop_model::memory_ended(types, node) {
             self.note(Use::Ends(place, ended));
             if mint::origin(ty) == types.assign {
