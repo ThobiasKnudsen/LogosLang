@@ -1641,6 +1641,8 @@ impl<'a> Parser<'a> {
         let at = (binding, hole::type_in(field), instance::field_byte(binding));
         let of = (ty, member as u64);
         let built = crate::identities::slots::build_field(self.rt.store, types, lhs, of, slots, at);
+        // SAFETY: a slot is null or a function from the store.
+        unsafe { self.note_call_effect(slots[0], Hands::Unknown) };
         built.map(Some).map_err(ParseError::Run)
     }
 
@@ -1914,8 +1916,14 @@ impl<'a> Parser<'a> {
                 let mut selected = Vec::new();
                 crate::identities::union::select_along(self.types, node, &mut selected);
                 selected.extend(crate::identities::slots::writes_along(self.types, node));
+                for &union in &selected {
+                    self.refuse_ended_address(union, left.start)?;
+                }
                 for union in selected {
                     self.note_memory_ended(union);
+                }
+                for write in crate::identities::slots::written_by(self.types, node) {
+                    self.note_call_effect(write, Hands::Unknown);
                 }
             }
         }
@@ -2155,11 +2163,17 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the bracket at `tape`'s center is a `[` right after a value, which reads an element
-    /// of it as it is lexed, as a call reads its arguments; a fresh spelling to its left is a
-    /// member name after `.`, never a value.
+    /// of it as it is lexed, as a call reads its arguments.
     pub(super) fn reads_element(&self, tape: &ParsingTape) -> bool {
         let square = tape.at(0).is_some_and(|c| self.cell_identity(c) == self.types.open_sq_);
-        square && tape.at(-1).is_some_and(|l| !l.is_fresh(self.types) && self.is_operand_cell(l))
+        square && self.indexed_cell(tape).is_some_and(|left| self.is_operand_cell(left))
+    }
+
+    /// The cell a `[` at `tape`'s center indexes: none after a member's name, whose index the
+    /// member's own read asks, nor after a spelling nothing has declared.
+    fn indexed_cell<'t>(&self, tape: &'t ParsingTape) -> Option<&'t Cell> {
+        let member = tape.at(-2).is_some_and(|c| c.reads_member(self.types));
+        tape.at(-1).filter(|left| !member && !left.is_fresh(self.types))
     }
 
     /// `[` is `(` in square brackets: the interior parsed as any bracket's,
@@ -2173,7 +2187,7 @@ impl<'a> Parser<'a> {
         let (scope, key) = self.parse_block(true, LinesEnd::Closer)?;
         let key = key.value(self.types);
         self.take_closer(self.types.open_sq_)?;
-        if let Some(left) = tape.at(-1).filter(|left| !left.is_fresh(self.types)) {
+        if let Some(left) = self.indexed_cell(tape) {
             // SAFETY: a cell's value and `key` are reduced dyads from the store.
             unsafe { self.refuse_ended_by_index(left.value(self.types), key, left.start) }?;
         }
@@ -2655,9 +2669,7 @@ impl<'a> Parser<'a> {
         let Some((nstart, nlen)) = member else {
             return Err(ParseError::ExpectedField);
         };
-        let dotted = self.cell_at(tape, 2)?.is_some_and(|c| {
-            !c.constructed && self.types.reads_member(Some(self.cell_identity(&c)))
-        });
+        let dotted = self.cell_at(tape, 2)?.is_some_and(|c| c.reads_member(self.types));
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.
         let from = left.reached;

@@ -293,6 +293,12 @@ impl Cell {
             && unsafe { dyad::ty(self.dyad) } == types.unknown_name
     }
 
+    /// Whether the spelling right after the cell is a member's name, read against what stands to
+    /// the cell's left and never as a name in scope.
+    pub fn reads_member(&self, types: &Core) -> bool {
+        !self.constructed && types.reads_member(Some(self.identity(types)))
+    }
+
     /// The finished group `(` leaves, which the identity to its left may
     /// claim; a *named* scope value is a binding, so `f s` is no call.
     pub fn is_bracket(&self) -> bool {

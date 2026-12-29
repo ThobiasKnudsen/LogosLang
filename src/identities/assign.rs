@@ -270,6 +270,7 @@ fn write_into(
     // SAFETY: `target` is the reduced dyad of the cell to the left; `node` the write just built
     // over it.
     unsafe {
+        p.refuse_ended_address(target, place.start)?;
         if let Some(free) = super::drop_model::displaced_free(p, target)? {
             displace(p.store(), types, node, free);
         }
@@ -618,15 +619,17 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         let Some(carry) = carry_of(lw.types(), super::read::output_type(lw.types(), lhs)) else {
             return Err(CompileError::Internal("a store node's place moves whole"));
         };
-        let v = lower_take(lw, carry, rhs)?;
-        // A frame's word may live in a register the place was promoted to, which has no address.
-        if let (Carry::Word(nt), true) = (carry, lw.types().is_storage(lhs)) {
-            lw.write_place(lhs, nt.cranelift_type(), v)?;
-            return Ok(v);
-        }
-        super::pointer::lower_at_place(lw, lhs, handed_type(carry), |s, dest| {
-            lower_put(s, carry, dest, 0, v);
-            Ok(v)
+        super::drop_model::lower_store_over(lw, carry, rhs, |lw, v| {
+            // A frame's word may live in a register the place was promoted to, which has no
+            // address.
+            if let (Carry::Word(nt), true) = (carry, lw.types().is_storage(lhs)) {
+                lw.write_place(lhs, nt.cranelift_type(), v)?;
+                return Ok(v);
+            }
+            super::pointer::lower_at_place(lw, lhs, handed_type(carry), |s, dest| {
+                lower_put(s, carry, dest, 0, v);
+                Ok(v)
+            })
         })
     }
 }

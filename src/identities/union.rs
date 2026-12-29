@@ -55,6 +55,23 @@ pub(crate) enum Access {
     /// holding none, so the union's end frees nothing and the member is its taker's (›A last
     /// value moves out‹ [[R66]]).
     Take = 2,
+    /// [`Access::Write`] into a union that may hold another member whose end runs something, which
+    /// may move the union.
+    Displace = 3,
+}
+
+impl Access {
+    /// How a write enters a value of the type `union`.
+    ///
+    /// # Safety
+    /// `union` must be a union type from the store.
+    unsafe fn write_into(types: &Core, union: DyadPtr) -> Self {
+        use super::drop_model::{teardown_of_type, Teardown};
+        match teardown_of_type(types, union) {
+            Teardown::Nothing => Access::Write,
+            _ => Access::Displace,
+        }
+    }
 }
 
 /// The tag's width in a value.
@@ -423,7 +440,11 @@ pub(crate) unsafe fn build_member(
     let tag = tag_of(store, types, union, member);
     let member_type = hole::type_in(member);
     let ends = teardown_of_type(types, member_type) != Teardown::Nothing;
-    let access = if access == Access::Take && !ends { Access::Read } else { access };
+    let access = match access {
+        Access::Take if !ends => Access::Read,
+        Access::Write => Access::write_into(types, union),
+        access => access,
+    };
     let u64_ty = types.numtypes[NumType::U64 as usize];
     let word = store.alloc_blob(u64_ty, &(access as u64).to_ne_bytes());
     if member_type == types.void_ {
@@ -462,7 +483,8 @@ pub(crate) unsafe fn select_along(types: &Core, node: DyadPtr, selected: &mut Ve
             at = pointer::address_place(types, base).unwrap_or(base);
             let word = dyad::value(*(dyad::value(room) as *const DyadPtr).add(3)) as *mut u64;
             if std::ptr::read_unaligned(word) == Access::Read as u64 {
-                std::ptr::write_unaligned(word, Access::Write as u64);
+                let write = Access::write_into(types, member_parts(room).0);
+                std::ptr::write_unaligned(word, write as u64);
             }
             if !selected.contains(&at) {
                 selected.push(at);
@@ -583,7 +605,8 @@ unsafe fn member_parts(node: DyadPtr) -> (DyadPtr, u64, Access) {
     let access = match std::ptr::read_unaligned(dyad::value(*ops.add(3)) as *const u64) {
         0 => Access::Read,
         1 => Access::Write,
-        _ => Access::Take,
+        2 => Access::Take,
+        _ => Access::Displace,
     };
     (*ops.add(1), tag_in(node), access)
 }
@@ -621,22 +644,42 @@ unsafe fn tag_at(at: *const u8) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
-/// The room of the union value at `at`, for the member `node` reads: its tag set by a write,
-/// which ends the member held before it and empties the room, checked by every other use, and
+/// Ends the member the union value at `at` holds, where `node` writes another: the union holds none
+/// from then on, as a name's place is empty while the value it held ends. Whether that ran a
+/// `free` body, which may have moved or written the union.
+///
+/// # Safety
+/// As [`enter`].
+unsafe fn leave(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<bool, RunError> {
+    let (union, tag, _) = member_parts(node);
+    if at.is_null() {
+        return Err(RunError::NullPointer);
+    }
+    if tag_at(at) == tag || held(at).is_none() {
+        return Ok(false);
+    }
+    let size = meta::size_bytes_of(union) as usize;
+    // Words of the widest alignment a member asks.
+    let mut left = vec![0u128; size.div_ceil(size_of::<u128>())];
+    std::ptr::copy_nonoverlapping(at, left.as_mut_ptr().cast(), size);
+    std::ptr::write_bytes(at, 0, size);
+    super::drop_model::end_of_type(rt, union, left.as_mut_ptr() as i64)
+}
+
+/// The room of the union value at `at`, for the member `node` reads: emptied and its tag set by a
+/// write, once [`leave`] ended the member held before it, the tag checked by every other use, and
 /// set to hold none by a take. The one step both tiers take.
 ///
 /// # Safety
 /// `node` must be a member node from [`build_member`], `at` the address of a value of its union.
-unsafe fn enter(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<i64, RunError> {
+unsafe fn enter(node: DyadPtr, at: *mut u8) -> Result<i64, RunError> {
     let (union, tag, access) = member_parts(node);
     if at.is_null() {
         return Err(RunError::NullPointer);
     }
-    if access == Access::Write {
+    if matches!(access, Access::Write | Access::Displace) {
         if tag_at(at) != tag {
-            super::drop_model::end_of_type(rt, union, at as i64)?;
-            let room = meta::size_bytes_of(union) as usize - TAG_BYTES;
-            std::ptr::write_bytes(at.add(TAG_BYTES), 0, room);
+            std::ptr::write_bytes(at, 0, meta::size_bytes_of(union) as usize);
             std::ptr::copy_nonoverlapping(tag.to_le_bytes().as_ptr(), at, TAG_BYTES);
         }
     } else if tag_at(at) != tag {
@@ -654,8 +697,19 @@ unsafe fn enter(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<i64, Run
 fn run_member(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a member node, whose base runs to the address of a value of its union.
     unsafe {
-        let at = rt.run(base_in(node))?;
-        enter(rt, node, at as usize as *mut u8)
+        let base = base_in(node);
+        if member_parts(node).2 != Access::Displace {
+            let at = rt.run(base)?;
+            return enter(node, at as usize as *mut u8);
+        }
+        let path = rt.run_path(base)?;
+        let path = rt.run_once(path)?;
+        loop {
+            let at = rt.with_ahead(path.clone(), |rt| rt.run(base))? as usize as *mut u8;
+            if !leave(rt, node, at)? {
+                return enter(node, at);
+            }
+        }
     }
 }
 
@@ -701,17 +755,36 @@ unsafe extern "C" fn compiled_holds(ctx: *mut crate::run::Context, node: DyadPtr
 fn lower_member(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run_member`].
     unsafe {
-        let at = lw.lower(base_in(node))?;
-        let node = lw.node_addr(node);
-        lw.call_seed(compiled_enter as *const () as usize, &[node, at])
+        let base = base_in(node);
+        let step = lw.node_addr(node);
+        if member_parts(node).2 != Access::Displace {
+            let at = lw.lower(base)?;
+            return lw.call_seed(compiled_enter as *const () as usize, &[step, at]);
+        }
+        let path = lw.lower_path(base)?;
+        let path = lw.lower_once(path)?;
+        let mut found = None;
+        lw.repeat(|lw| {
+            let at = lw.with_ahead(&path, |lw| lw.lower(base))?;
+            found = Some(at);
+            lw.call_seed(compiled_leave as *const () as usize, &[step, at])
+        })?;
+        let at = found.ok_or(CompileError::Internal("the union was not found"))?;
+        lw.call_seed(compiled_enter as *const () as usize, &[step, at])
     }
+}
+
+/// # Safety
+/// As [`compiled_enter`].
+unsafe extern "C" fn compiled_leave(ctx: *mut crate::run::Context, node: DyadPtr, at: i64) -> i64 {
+    crate::run::interpret_step(ctx, |rt| leave(rt, node, at as usize as *mut u8).map(i64::from))
 }
 
 /// # Safety
 /// Called only by compiled code, with its context, a member node `lower_member` baked and the
 /// address of a value of its union.
 unsafe extern "C" fn compiled_enter(ctx: *mut crate::run::Context, node: DyadPtr, at: i64) -> i64 {
-    crate::run::interpret_step(ctx, |rt| enter(rt, node, at as usize as *mut u8))
+    crate::run::interpret_step(ctx, |_| enter(node, at as usize as *mut u8))
 }
 
 /// # Safety

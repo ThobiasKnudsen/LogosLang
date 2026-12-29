@@ -661,13 +661,15 @@ pub enum EndsBy {
     Handed { kept: bool },
     /// An argument the call takes after the value.
     Argument,
+    /// A `free` that a write runs.
+    Write,
 }
 
-/// The call of `called` [`ParseError::EndsInUse`] refuses: the function that may end the memory,
-/// spelled, or empty for one no name holds, or the argument that does; whether the place it ends is
-/// the value's own; whether the value is the one `called` works on; whether a pointer kept on the
-/// path points into the memory; that place and the value the call uses, each as written, where they
-/// are written as a path.
+/// The call of `called`, or the write, [`ParseError::EndsInUse`] refuses: the function that may
+/// end the memory, spelled, or empty for one no name holds, or the argument that does; whether the
+/// place it ends is the value's own; whether the value is the one `called` works on; whether a
+/// pointer kept on the path points into the memory; that place and the value the call uses, each as
+/// written, where they are written as a path. Of a write, only what its `free` does is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndsInUse {
     pub does: Ends,

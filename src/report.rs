@@ -864,6 +864,26 @@ pub fn parse_message(e: &ParseError) -> String {
                  `{read}` is dead here: it was moved or freed above"
             )
         }
+        ParseError::EndsInUse(e) if e.by == EndsBy::Write => {
+            let may = match e.does {
+                Ends::Grows => "the `free` this write runs may grow what holds the place it writes",
+                Ends::Replaces | Ends::Inside => {
+                    "the `free` this write runs may replace or free what holds the place it writes"
+                }
+                Ends::Unknown => {
+                    "what the `free` this write runs does is not known here, and it may grow what \
+                     holds the place it writes"
+                }
+                Ends::Dyad => {
+                    "this write ends a `dyad`, and the `free` of what that holds may grow what holds \
+                     the place it writes"
+                }
+            };
+            format!(
+                "{may}, which the path finds once, by an address it takes or a call that does more \
+                 than find it: write the place by a path that only finds it, as `xs[i]` does"
+            )
+        }
         ParseError::EndsInUse(e) => {
             let called = &e.called;
             let function = match (e.function.as_str(), e.by) {
@@ -918,7 +938,9 @@ pub fn parse_message(e: &ParseError) -> String {
                 EndsBy::Handed { .. } => {
                     format!("call {it} before `{called}` is called, or after it{after}")
                 }
-                EndsBy::Called => format!("do that before `{called}` is called, or after it{after}"),
+                EndsBy::Called | EndsBy::Write => {
+                    format!("do that before `{called}` is called, or after it{after}")
+                }
             };
             format!("{may}: {instead}")
         }
