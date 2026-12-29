@@ -479,8 +479,7 @@ pub(crate) unsafe fn select_along(types: &Core, node: DyadPtr, selected: &mut Ve
             if dyad::ty(room) != types.union.member {
                 return;
             }
-            let base = base_in(room);
-            at = pointer::address_place(types, base).unwrap_or(base);
+            at = entered(types, room);
             let word = dyad::value(*(dyad::value(room) as *const DyadPtr).add(3)) as *mut u64;
             if std::ptr::read_unaligned(word) == Access::Read as u64 {
                 let write = Access::write_into(types, member_parts(room).0);
@@ -495,6 +494,26 @@ pub(crate) unsafe fn select_along(types: &Core, node: DyadPtr, selected: &mut Ve
             return;
         }
     }
+}
+
+/// The union a write through the member node `node` ends what it holds of; `None` for a member read
+/// or taken, and for any other node.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn selected_in(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (dyad::ty(node) == types.union.member
+        && matches!(member_parts(node).2, Access::Write | Access::Displace))
+    .then(|| entered(types, node))
+}
+
+/// The union value the member node `room` reaches a member of, by its place where it has one.
+///
+/// # Safety
+/// `room` must be a member node from [`build_member`].
+unsafe fn entered(types: &Core, room: DyadPtr) -> DyadPtr {
+    let base = base_in(room);
+    pointer::address_place(types, base).unwrap_or(base)
 }
 
 /// The place whose member the dereference `node` reaches, where it reads a member of a named

@@ -467,10 +467,6 @@ pub fn parse_message(e: &ParseError) -> String {
                     "a field's default runs for each new value, also after the call that makes \
                      `{name}` has ended, so it may not use `{name}`"
                 ),
-                Unfit::Ends(name) => format!(
-                    "a field's default runs for each new value, so it may not move or free \
-                     `{name}`: the next value would find it dead"
-                ),
                 Unfit::Leaves => {
                     "a field's default may not leave with `try`, a raise or `return` yet: it runs \
                      in the function that makes the value, which may give no error"
@@ -1139,8 +1135,8 @@ pub fn parse_message(e: &ParseError) -> String {
              whole into a place, as a number, a string, a record or a pointer does"
         ),
         ParseError::MoveOfOuterName => {
-            "move or free of a name declared outside this loop or function body: \
-             the next pass or call would find it dead; move or free it outside, \
+            "move or free of a name declared outside this loop or function body, or this field's \
+             default: the next pass, call or value would find it dead; move or free it outside, \
              or hand it in as a parameter"
                 .into()
         }

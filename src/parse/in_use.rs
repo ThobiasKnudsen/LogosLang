@@ -234,12 +234,19 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `place` must be a reduced dyad from the store.
     pub(crate) unsafe fn note_memory_ended(&mut self, place: DyadPtr) {
+        self.note_ended_in(place, crate::identities::read::output_type(self.types, place));
+    }
+
+    /// [`Self::note_memory_ended`] of the place of type `ty` that is `within` or reached from it.
+    ///
+    /// # Safety
+    /// `within` must be a reduced dyad from the store, and `ty` null or a type node.
+    pub(super) unsafe fn note_ended_in(&mut self, within: DyadPtr, ty: DyadPtr) {
         if self.hearing().is_none() {
             return;
         }
-        let ty = crate::identities::read::output_type(self.types, place);
         let ty = crate::identities::gate::under(ty);
-        let roots = self.holders_of(place).roots;
+        let roots = self.holders_of(within).roots;
         self.note_facts(roots.into_iter().map(|root| Fact::Moves(Moves { root, ty })));
         self.note_end(drop_model::teardown_of_type(self.types, ty));
     }
@@ -299,14 +306,16 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether `place` is a place of the innermost open function's own that holds a function: what
-    /// is written into it is noted there, and what a caller hands on, by the caller.
+    /// Whether `place` is a place of the innermost open function's own, or of the code that runs
+    /// there now, that holds a function: what is written into it is noted there, and what a caller
+    /// hands on, by the caller.
     ///
     /// # Safety
     /// `place` must be a dyad from the store.
     pub(super) unsafe fn is_own_function_place(&self, place: DyadPtr) -> bool {
         crate::identities::fn_mod::place_signature(self.types, place).is_some()
-            && self.hearing().is_some_and(|f| self.lies_in_frame(f, place))
+            && (self.made_there.contains(&place)
+                || self.hearing().is_some_and(|f| self.lies_in_frame(f, place)))
     }
 
     /// Each value `value` may hand on, a function where the parse knows it.

@@ -3137,20 +3137,11 @@ impl<'a> Parser<'a> {
         callee: DyadPtr,
         args: &[DyadPtr],
     ) -> Result<(), ParseError> {
-        use crate::identities::{array, fn_mod, hole, meta};
-        let Some((input, _)) = fn_mod::call_parts(self.types, callee) else {
-            return Ok(());
-        };
-        let names = array::items(meta::record_field_bindings_of(input));
-        for (k, (&param, &arg)) in
-            array::items(meta::record_fields_of(input)).iter().zip(args).enumerate()
-        {
-            if fn_mod::signature_under(self.types, hole::type_in(param)).is_some() {
-                let name = names.get(k).map_or(String::new(), |&b| Binding::spelling(b));
-                self.refuse_needs_value(arg, &name)?;
-                self.check_call_reads(self.types.through(arg))?;
-                self.note_handed_moves(arg);
-            }
+        for (param, arg) in crate::identities::fn_mod::handed(self.types, callee, args) {
+            let name = param.map_or(String::new(), |b| Binding::spelling(b));
+            self.refuse_needs_value(arg, &name)?;
+            self.check_call_reads(self.types.through(arg))?;
+            self.note_handed_moves(arg);
         }
         Ok(())
     }
@@ -3253,13 +3244,16 @@ impl<'a> Parser<'a> {
     /// and push it; the link is set before anything inside is parsed, so a
     /// constructor running inside walks up over settled structure.
     pub(super) fn open_scope(&mut self) -> DyadPtr {
+        if self.names_field_type() {
+            return self.open_fenced_scope();
+        }
         // SAFETY: the parser opens only scope nodes from the store, and its hole is never the
         // innermost.
         unsafe { self.cx.scopes.open_new(self.rt.store, self.types.scope) }
     }
 
     /// As [`Self::open_scope`], for a scope whose lines run again or later: a function's
-    /// parameter scope, which its body reopens, or a loop's.
+    /// parameter scope, which its body reopens, a loop's, or the brackets of a field's default.
     pub(super) fn open_fenced_scope(&mut self) -> DyadPtr {
         self.cx.scopes.open_fenced(self.rt.store, self.types.scope)
     }
@@ -4014,18 +4008,13 @@ impl<'a> Parser<'a> {
     /// `value` was just made, a copy too. Its end calls the `free` bodies the end's walk gives, so
     /// making it uses every outer name they read (›A call is a use of every outer name the callee's
     /// body reads‹ [[R71]]). What a `dyad` holds is known only at run, so its end checks nothing
-    /// here. What a bracket gives, its lines made, and a name they read may have ended with it.
+    /// here.
     pub(super) fn check_end_reads(&mut self, value: DyadPtr) -> Result<(), ParseError> {
-        use crate::identities::drop_model::teardown_of;
-        let types = self.types;
-        // SAFETY: `value` is null or a reduced dyad from the store.
-        let bracket = !value.is_null()
-            && unsafe { dyad::ty(crate::binding::maker(types, value)) } == types.scope;
-        if value.is_null() || bracket {
+        if value.is_null() {
             return Ok(());
         }
-        // SAFETY: `value` is a reduced dyad from the store and the teardown is its own.
-        unsafe { self.check_end(teardown_of(types, value)) }
+        // SAFETY: `value` is a reduced dyad from the store.
+        unsafe { self.check_end(crate::identities::drop_model::made_end(self.types, value)) }
     }
 
     /// The code being read makes a value or a place that `teardown` ends.
@@ -4184,7 +4173,7 @@ impl<'a> Parser<'a> {
     /// `node` must be a reduced dyad from the store.
     unsafe fn gives_same(&self, node: DyadPtr) -> bool {
         crate::identities::default::outside(&self.rt.store.starts, self.types, node)
-            .is_ok_and(|outside| outside.reached.is_empty() && !outside.does)
+            .is_ok_and(|outside| outside.uses.is_empty())
     }
 
     /// The pass runs `node`, a part of the line being parsed, for the type it gives.

@@ -2350,7 +2350,8 @@ impl<'a> Parser<'a> {
     /// Whether a `move` or `free` here of `binding`, which `scope` holds, ends a name declared
     /// outside the loop or function body around it, so the next pass or call would find it dead:
     /// a name of a scope opened before that body, or a file's name, whose place the file keeps
-    /// for the run however an `import` in the body set it there: stand-in for #692.
+    /// for the run however an `import` in the body set it there: stand-in for #692. A field's
+    /// default runs again for each new value, so any name but its own is such a name.
     ///
     /// # Safety
     /// `scope` must be null or a scope node from the store.
@@ -2358,7 +2359,8 @@ impl<'a> Parser<'a> {
         // SAFETY: the caller's contract; the parser opens only scope nodes from the store, and
         // its hole is never the innermost.
         unsafe {
-            self.cx.scopes.crosses_fence(scope)
+            self.names_field_type()
+                || self.cx.scopes.crosses_fence(scope)
                 || self.imports.is_file_name(self.types, binding) && self.cx.scopes.in_fence()
         }
     }
@@ -2420,6 +2422,9 @@ impl<'a> Parser<'a> {
     fn take_facts(&mut self, callee: DyadPtr, names: impl Iterator<Item = DyadPtr>, facts: u8) {
         let mut given = Vec::new();
         for name in names {
+            if self.made_there.contains(&name) {
+                continue;
+            }
             let (outer, owner) = self.read_of(name);
             self.note_own_name(owner, name);
             if outer {
@@ -2541,24 +2546,10 @@ impl<'a> Parser<'a> {
     /// `callee` must be null or a dyad from the store.
     pub(crate) unsafe fn check_call_reads(&mut self, callee: DyadPtr) -> Result<(), ParseError> {
         // SAFETY: as this function's.
-        unsafe { self.check_call_reads_but(callee, &HashSet::new()) }
-    }
-
-    /// [`Self::check_call_reads`] of a call that code read elsewhere makes here, `own` being the
-    /// names that code makes when it runs: a function written in it may read them.
-    ///
-    /// # Safety
-    /// `callee` must be null or a dyad from the store.
-    unsafe fn check_call_reads_but(
-        &mut self,
-        callee: DyadPtr,
-        own: &HashSet<DyadPtr>,
-    ) -> Result<(), ParseError> {
-        // SAFETY: as this function's.
-        let (reads, unknown) = unsafe { self.checked_reads(callee, own) }?;
+        let (reads, unknown) = unsafe { self.checked_reads(callee) }?;
         // A line that runs now has not reached a `?` read later, and does not run again.
         let facts = if self.runs_now() { facts::NAMES } else { facts::READS };
-        self.take_facts(callee, reads.iter().copied().filter(|name| !own.contains(name)), facts);
+        self.take_facts(callee, reads.iter().copied(), facts);
         if !unknown.is_null() {
             // SAFETY: a function's `FN_UNKNOWN`, and what a place keeps of one, is an
             // `unwritten` node.
@@ -2700,7 +2691,7 @@ impl<'a> Parser<'a> {
                 (dyad::ty(written) == types.binding_).then(|| Binding::spelling(written).into())
             };
             // SAFETY: a leaf is a dyad from the store.
-            let (own, first) = unsafe { self.checked_reads(leaf, &HashSet::new()) }?;
+            let (own, first) = unsafe { self.checked_reads(leaf) }?;
             if unknown.is_null() {
                 unknown = first;
             }
@@ -2783,26 +2774,24 @@ impl<'a> Parser<'a> {
     /// `f` must be null or a dyad from the store.
     pub(crate) unsafe fn check_reads_now(&mut self, f: DyadPtr) -> Result<(), ParseError> {
         // SAFETY: as this function's.
-        unsafe { self.checked_reads(f, &HashSet::new()) }?;
+        unsafe { self.checked_reads(f) }?;
         // SAFETY: as this function's.
         unsafe { self.refuse_unwritten(f, &[]) }
     }
 
     /// The outer names `callee`'s body reads, each checked as a bare use here would be, with the
     /// first `?` written in place of code a call of it may reach; through each place it is or
-    /// its body reads, every name that may reach a call through that place is checked too. A name
-    /// of `made` is made by the code that calls it, so nothing here is asked of it.
+    /// its body reads, every name that may reach a call through that place is checked too.
     ///
     /// # Safety
     /// `callee` must be null or a dyad from the store.
     unsafe fn checked_reads<'l>(
         &self,
         callee: DyadPtr,
-        made: &HashSet<DyadPtr>,
     ) -> Result<(&'l [DyadPtr], DyadPtr), ParseError> {
         // SAFETY: as this function's.
         let (own, mut unknown) = unsafe { Self::own_reads(callee) };
-        let outer = || own.iter().filter(|&name| !made.contains(name));
+        let outer = || own.iter().filter(|&name| !self.made_there.contains(name));
         for &binding in outer() {
             // SAFETY: a function's outer list holds binding dyads from the store.
             unsafe { self.check_live(binding) }?;
@@ -2853,34 +2842,46 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// The defaults a new value starts with run here: each name they use is checked and noted as
-    /// a bare use here would be, and each function they call as a call here would be.
+    /// The defaults a new value starts with run here: each thing they do is checked and noted as it
+    /// would be written here.
     ///
     /// # Safety
-    /// `outside` must hold binding dyads and functions from the store.
+    /// `outside` must be an answer of [`crate::identities::default::outside`], or of several.
     pub(super) unsafe fn use_outside(
         &mut self,
-        outside: &crate::identities::default::Outside,
+        outside: crate::identities::default::Outside,
     ) -> Result<(), ParseError> {
-        use crate::identities::{fn_mod, meta};
-        if outside.does {
-            self.note_effect();
-        }
-        for &reached in &outside.reached {
-            // SAFETY: as this function's.
-            let is_function = unsafe { meta::is_function(reached) };
-            if !is_function {
-                // SAFETY: what is no function is a binding.
-                unsafe { self.check_live(reached) }?;
-                self.check_made(reached)?;
-                self.note_outer_read(reached);
-            }
-            // SAFETY: as this function's.
-            if is_function || unsafe { fn_mod::place_signature(self.types, reached) }.is_some() {
-                // SAFETY: as this function's.
-                unsafe { self.check_call_reads_but(reached, &outside.own) }?;
-                // SAFETY: as this function's.
-                unsafe { self.note_call_effect(reached, Hands::Unknown) };
+        let around = std::mem::replace(&mut self.made_there, outside.own);
+        // SAFETY: as this function's.
+        let used = outside.uses.into_iter().try_for_each(|used| unsafe { self.use_here(used) });
+        self.made_there = around;
+        used
+    }
+
+    /// # Safety
+    /// As [`Self::use_outside`], of one of its uses.
+    unsafe fn use_here(&mut self, used: crate::identities::default::Use) -> Result<(), ParseError> {
+        use crate::identities::default::Use;
+        // SAFETY: as this function's.
+        unsafe {
+            match used {
+                Use::Name(name) => {
+                    self.check_live(name)?;
+                    self.check_made(name)?;
+                    self.note_outer_read(name);
+                }
+                Use::Call(callee, hands) => {
+                    self.check_call_reads(callee)?;
+                    self.note_call_effect(callee, hands);
+                }
+                Use::Handed(value) => {
+                    self.check_call_reads(self.types.through(value))?;
+                    self.note_handed_moves(value);
+                }
+                Use::Makes(teardown) => self.check_end(teardown)?,
+                Use::Ends(place, ty) => self.note_ended_in(place, ty),
+                Use::Line => self.note_effect(),
+                Use::Unseen => self.note_unseen(),
             }
         }
         Ok(())

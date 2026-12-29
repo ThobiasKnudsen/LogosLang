@@ -1536,15 +1536,20 @@ pub(crate) unsafe fn moved_place(types: &Core, value: DyadPtr) -> Option<DyadPtr
         .then(|| *(dyad::value(value) as *const DyadPtr).add(TEARDOWN_PLACE))
 }
 
-/// The place whose value `node` ends for its name, when it is a `move` or a `free`.
+/// What `node` ends when it is a `free` or writes over what a place holds: the operand it takes that
+/// place by, and the type of the value there, which is that of the one it takes.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-pub(crate) unsafe fn ended_place(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    if dyad::ty(node) == types.free_ {
-        return Some(*(dyad::value(node) as *const DyadPtr).add(TEARDOWN_PLACE));
-    }
-    moved_place(types, node)
+pub(crate) unsafe fn memory_ended(types: &Core, node: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
+    let ty = dyad::ty(node);
+    let place = meta::place_slot_of(ty)?;
+    let taken = meta::takes_of(ty).always;
+    let operands = dyad::value(node) as *const DyadPtr;
+    (taken != 0).then(|| {
+        let value = *operands.add(taken.trailing_zeros() as usize);
+        (*operands.add(place), super::read::output_type(types, value))
+    })
 }
 
 /// A later REPL line moved or freed the name the item holds: the session's end frees it no
@@ -2188,7 +2193,7 @@ pub(crate) unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<
 /// What ends a value beyond its bytes: a type's answer, [`teardown_of_type`], and a value's, which
 /// is its type's where it is made or moved there, [`teardown_of`] (›Holding is decided at the
 /// binding site, parameters included‹ [[R61]]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Teardown {
     /// A borrow, or a value whose type fills no `free`.
     Nothing,
@@ -2255,6 +2260,18 @@ pub(crate) unsafe fn teardown_of(types: &Core, value: DyadPtr) -> Teardown {
         return Teardown::Nothing;
     }
     teardown_of_type(types, super::read::output_type(types, value))
+}
+
+/// What ends the value `value` itself makes: nothing for what a bracket gives, which its lines
+/// made, and a name they read may have ended with it.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+pub(crate) unsafe fn made_end(types: &Core, value: DyadPtr) -> Teardown {
+    if dyad::ty(crate::binding::maker(types, value)) == types.scope {
+        return Teardown::Nothing;
+    }
+    teardown_of(types, value)
 }
 
 /// What ends a value of type `t`, read off the type alone: the one answer every identity that

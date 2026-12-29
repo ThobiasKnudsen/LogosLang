@@ -28438,7 +28438,8 @@ fn a_name_a_default_reads_is_alive_where_a_value_is_made() {
 /// function that makes the value.
 #[test]
 fn a_default_that_cannot_run_again_is_refused() {
-    let ends = "a field's default runs for each new value, so it may not move or free `a`";
+    let ends = "move or free of a name declared outside this loop or function body, or this field's default: \
+                the next pass, call or value would find it dead";
     let of_call = "a field's default runs for each new value, also after the call that makes `n` has ended, so it may not use `n`";
     let type_now =
         "a field's default may not be `type T` yet where `T` is known only when the program runs";
@@ -28446,6 +28447,11 @@ fn a_default_that_cannot_run_again_is_refused() {
         ("a := mut vec mut i32 [1], t := type ( x := pub ( a.free(), i32 1 ) ), 0", ends),
         (
             "a := mut vec mut i32 [1], t := type ( x := pub mut (move a), free := static pub fn () -> void ( x.free() ) ), 0",
+            ends,
+        ),
+        // The member's line runs each time the default makes the type it is written in.
+        (
+            "a := mut vec mut i32 [1], t := type ( x := pub i32 (( k := type ( s := static pub i32 (( a.free(), 1 )) ), k.s )) ), v := t, w := t, a.size",
             ends,
         ),
         ("f := fn (n := i32) -> type ( type ( x := pub i32 n ) ), f(4)", of_call),
@@ -38709,6 +38715,75 @@ fn a_call_on_an_element_of_a_list_it_may_grow_is_refused() {
         "`g` may grow `a` while `a[0]` is in use",
         &["g := fn () -> i32 ( v := ty, 5 ), a[0].put(g)"],
     );
+}
+
+/// A field's default runs in the code that makes the value (›Two muts, and the storage partition‹
+/// [[R129]]), so a line is refused as a default where it is refused in that code itself
+/// ([`a_call_on_an_element_of_a_list_it_may_grow_is_refused`]), and runs where it runs there.
+#[test]
+fn a_default_is_answered_for_as_the_same_line_in_the_function_that_makes_the_value() {
+    let defs = format!(
+        "{IN_USE}, bag := type ( n := pub mut i32, \
+         free := static pub fn () -> void ( a.append(mut nd (2)) ) ), \
+         holds := type ( b := pub mut bag, m := pub mut i32, \
+         free := static pub fn () -> void ( b.free() ) ), \
+         u := type union ( b := mut bag, i := mut i32 ), y := mut u, y.b = mut bag (1), \
+         says := type ( x := pub mut i32, \
+         write := static fn (member := u64) -> void ( a.append(mut nd (3)) ) ), s := mut says, s.x = 1, \
+         has := type ( n := pub mut i32, m := static pub fn () -> i32 ( grow() ) ), \
+         d := mut dyad i32 5, held := dyad (has (1)), yes := mut true, \
+         call := fn (f := fn () -> i32) -> i32 ( f() ), \
+         mkv := fn () -> vec mut nd ( vec mut nd [mut nd (4)] )"
+    );
+    // `line` run by `g` itself, and for a field of the value `g` makes.
+    let both = |line: &str, of: &str| {
+        [
+            (defs.clone(), format!("g := fn () -> i32 ( {line} ), {of}.put(g)")),
+            (
+                format!("{defs}, w := type ( n := pub mut {line} )"),
+                format!("g := fn () -> i32 ( v := mut w, v.n ), {of}.put(g)"),
+            ),
+        ]
+    };
+    let grows = "`g` may grow `a` while `a[0]` is in use";
+    let ends = "`g` ends a `dyad`, and the `free` of what that holds may grow `a`";
+    let unknown = "what `g` does is not known here, and it may grow `a` while `a[0]` is in use";
+    for (line, of, says) in [
+        // The end of a name declared by its type, wherever its scope stands.
+        ("( k := mut bag, k.n = 1, i32 5 )", "a[0]", grows),
+        ("( for i in 0..1 ( k := mut bag, k.n = i ), i32 5 )", "a[0]", grows),
+        ("( if yes ( k := mut bag, k.n = 1 ), i32 5 )", "a[0]", grows),
+        ("( k := mut holds, k.m = 1, i32 5 )", "a[0]", grows),
+        ("( k := mut u, k.i = 4, i32 5 )", "a[0]", grows),
+        // What a write ends or runs.
+        ("( y.i = 4, i32 5 )", "a[0]", grows),
+        ("( s.x = 4, i32 5 )", "a[0]", grows),
+        ("( d = i32 4, i32 5 )", "a[0]", ends),
+        ("( k := mut dyad i32 4, k = i32 5, i32 5 )", "a[0]", ends),
+        ("( vv[0] = mkv(), i32 5 )", "vv[0][0]", "`g` may replace or free `vv[0]` while"),
+        ("( to_b@.v = mkv(), i32 5 )", "b.v[0]", "`g` may replace or free `b.v` while"),
+        // A function handed on, however the call reaches it, and what only the run knows.
+        ("call((if yes ( grow ) else ( five )))", "a[0]", grows),
+        ("( k := mut five, k = grow, k() )", "a[0]", grows),
+        ("i32 held.m()", "a[0]", unknown),
+        ("i32 lossy d", "a[0]", unknown),
+    ] {
+        for (defs, body) in both(line, of) {
+            assert_refused_on_both_tiers(&defs, says, &[&body]);
+        }
+    }
+    for line in [
+        "( c.append(mut nd (3)), i32 5 )",
+        "( vv[0] = mkv(), i32 5 )",
+        "( b.v = mkv(), i32 5 )",
+        "( to_b@.v = mkv(), i32 5 )",
+        "( k := mkv(), i32 5 )",
+        "call((if yes ( five ) else ( five )))",
+    ] {
+        for (defs, body) in both(line, "a[0]") {
+            assert_runs_on_both_tiers(&defs, &[(&format!("{body}, print «{{a[0].x}}»"), "5\n")]);
+        }
+    }
 }
 
 /// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`]: the place named is the list that

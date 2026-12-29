@@ -939,7 +939,7 @@ impl<'a> Parser<'a> {
                         let starts = &self.rt.store.starts;
                         let outside =
                             crate::identities::start::held_outside(starts, self.types, node);
-                        self.use_outside(&outside).map_err(|e| self.fail_at(cell.start, e))?;
+                        self.use_outside(outside).map_err(|e| self.fail_at(cell.start, e))?;
                     }
                     self.resolve_specialization(node, cell.start, &spelling, word)?
                 };

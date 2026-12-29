@@ -125,6 +125,9 @@ pub struct Parser<'a> {
     fallible: HashSet<DyadPtr>,
     /// What each place of a signature holds, as far as a call through it is checked.
     places: PlaceFunctions,
+    /// While what code read elsewhere does here is checked: the names that code makes as it runs,
+    /// which only a function written in it reads.
+    made_there: HashSet<DyadPtr>,
 }
 
 /// Everything a sub-parse (a held `type (…)`, a run body, an `import`) sets aside and puts
@@ -524,6 +527,7 @@ impl<'a> Parser<'a> {
             unfinished: facts::Unfinished::default(),
             fallible: HashSet::new(),
             places: PlaceFunctions::default(),
+            made_there: HashSet::new(),
         }
     }
 

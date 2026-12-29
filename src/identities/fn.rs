@@ -168,6 +168,28 @@ pub(crate) unsafe fn place_signature(types: &crate::Core, p: DyadPtr) -> Option<
     signature_under(types, types.storage_type(p)?)
 }
 
+/// Each of `args` that a call of `callee` hands to a parameter of a signature, which it calls there
+/// (›A call is a use of every outer name the callee's body reads‹ [[R71]]), after the name of that
+/// parameter where it has one.
+///
+/// # Safety
+/// `callee` must be null or a dyad from the store.
+pub(crate) unsafe fn handed(
+    types: &crate::Core,
+    callee: DyadPtr,
+    args: &[DyadPtr],
+) -> Vec<(Option<DyadPtr>, DyadPtr)> {
+    let Some((input, _)) = call_parts(types, callee) else { return Vec::new() };
+    let names = super::array::items(meta::record_field_bindings_of(input));
+    let params = super::array::items(meta::record_fields_of(input)).iter().zip(args).enumerate();
+    // SAFETY: a parameter is a hole from the store.
+    let called = |param| unsafe { signature_under(types, super::hole::type_in(param)) }.is_some();
+    params
+        .filter(|&(_, (&param, _))| called(param))
+        .map(|(k, (_, &arg))| (names.get(k).copied(), arg))
+        .collect()
+}
+
 /// The signature `t` is under its gates, `None` for any other type.
 ///
 /// # Safety
