@@ -43,18 +43,20 @@ pub(crate) enum Hands {
     Nothing,
 }
 
-/// A call of a member on a value that lies in memory another value owns.
+/// A call of a member on a value that lies in memory another value owns, or a write into one.
 pub(super) struct InUse<'a> {
     /// What the call hands on, the value it works on first, and what holds that one.
     args: Rc<[DyadPtr]>,
     holders: Rc<Holders>,
+    /// Whether nothing says what holds that value, so whatever owns memory may.
+    anywhere: bool,
     /// The function that may end the memory, as the call spells it, and whether the call hands it
     /// to the member rather than calls it.
     function: String,
     handed: bool,
     /// Whether that function gives a value.
     gives: bool,
-    /// The member called.
+    /// The member called; empty for a write.
     member: String,
     /// Each place on the path to the value as written, the name first; empty where the path is
     /// written another way.
@@ -249,15 +251,33 @@ impl<'a> Parser<'a> {
     /// `teardown` must be an answer of `teardown_of_type` or `teardown_of`.
     pub(super) unsafe fn note_end(&mut self, teardown: drop_model::Teardown) {
         use drop_model::{walk_end, AtParse, EndStep};
+        let mut shows = false;
         let ended = walk_end(self.types, teardown, AtParse, &mut |step, _| {
             match step {
-                EndStep::Free(free) => self.note_call_moves(free, Hands::Nothing),
-                EndStep::Dyad => self.note_fact(Fact::Moves(Moves::of_dyad(self.types))),
+                EndStep::Free(free) => {
+                    shows |= self.shows(free);
+                    self.note_call_moves(free, Hands::Nothing);
+                }
+                EndStep::Dyad => {
+                    shows = true;
+                    self.note_fact(Fact::Moves(Moves::of_dyad(self.types)));
+                }
                 EndStep::Block => {}
             }
             Ok::<(), std::convert::Infallible>(())
         });
         ended.unwrap_or_else(|never| match never {});
+        if shows {
+            self.note_fact(Fact::Effect(EFFECT_ENDS));
+        }
+    }
+
+    /// Whether `f` does what a caller sees, or may come to, as far as known.
+    ///
+    /// # Safety
+    /// `f` must be a dyad from the store.
+    unsafe fn shows(&self, f: DyadPtr) -> bool {
+        fn_effect(f) != 0 || self.is_unfinished(f)
     }
 
     /// The code being read hands `value` where only it, or a function it calls, calls what is
@@ -349,12 +369,19 @@ impl<'a> Parser<'a> {
         if holders.within.is_empty() || holders.roots.is_empty() {
             return Ok(());
         }
+        // A map's own `set` finds the map again after each `free` it runs.
+        if crate::identities::hashmap::value_of_set(types, f).is_some()
+            && self.is_found_again(args[0], &holders)
+        {
+            return Ok(());
+        }
         let places = places_written(path_around(self.cx.source, at), name).unwrap_or_default();
         let args: Rc<[DyadPtr]> = args.into();
         for (g, function, handed) in asked {
             let in_use = Rc::new(InUse {
                 args: args.clone(),
                 holders: holders.clone(),
+                anywhere: false,
                 function,
                 handed,
                 gives: fn_mod::call_parts(types, g).is_none_or(|(_, out)| out != types.void_),
@@ -370,6 +397,85 @@ impl<'a> Parser<'a> {
                 return Err(self.fail_at(at, error));
             }
             self.unfinished.refuse_moves(g, in_use);
+        }
+        Ok(())
+    }
+
+    /// [`crate::identities::read::is_found_again`], as far as known.
+    ///
+    /// # Safety
+    /// As that function's.
+    unsafe fn is_found_again(&mut self, node: DyadPtr, holders: &Holders) -> bool {
+        use crate::identities::read;
+        let mut ends = std::mem::take(&mut self.rt.store.ends);
+        let shows = |f| self.shows(f);
+        let found = read::is_found_again(&mut ends, self.types, node, holders, shows);
+        self.rt.store.ends = ends;
+        found
+    }
+
+    /// A write at `at` that ends what `place` holds is refused where the path there keeps an address
+    /// and a `free` the write runs may end the memory it points into: the new value would land there.
+    ///
+    /// # Errors
+    /// The first `free` that may, as far as known.
+    ///
+    /// # Safety
+    /// `place` must be a reduced dyad from the store.
+    pub(crate) unsafe fn refuse_ended_address(
+        &mut self,
+        place: DyadPtr,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        use crate::identities::{gate, read};
+        use drop_model::{walk_end, AtParse, EndStep};
+        let types = self.types;
+        let mut ends = std::mem::take(&mut self.rt.store.ends);
+        let kept = read::addresses_kept(&mut ends, types, place, |f| self.shows(f));
+        self.rt.store.ends = ends;
+        let kept = kept.unwrap_or_default();
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let mut ending = Vec::new();
+        let ty = gate::under(read::output_type(types, place));
+        let ended =
+            walk_end(types, drop_model::teardown_of_type(types, ty), AtParse, &mut |step, _| {
+                match step {
+                    EndStep::Free(free) => ending.push((free, self.moves_of(free))),
+                    EndStep::Dyad => {
+                        ending.push((std::ptr::null_mut(), vec![Moves::of_dyad(types)]))
+                    }
+                    EndStep::Block => {}
+                }
+                Ok::<(), std::convert::Infallible>(())
+            });
+        ended.unwrap_or_else(|never| match never {});
+        for pointer in kept {
+            let holders = read::may_hold(&mut self.rt.store.ends, types, pointer);
+            let anywhere = holders.is_none();
+            let holders = Rc::new(holders.unwrap_or_default());
+            if !anywhere && (holders.within.is_empty() || holders.roots.is_empty()) {
+                continue;
+            }
+            let in_use = Rc::new(InUse {
+                args: Rc::new([]),
+                holders,
+                anywhere,
+                function: String::new(),
+                handed: false,
+                gives: false,
+                member: String::new(),
+                places: Vec::new(),
+                spot: self.spot(at),
+            });
+            for (free, moves) in &ending {
+                if let Some(error) = self.ends_in_use(*free, &in_use, moves) {
+                    return Err(self.fail_at(at, error));
+                }
+                // One that calls a function still being read may come to.
+                self.unfinished.refuse_moves(*free, in_use.clone());
+            }
         }
         Ok(())
     }
@@ -409,9 +515,21 @@ impl<'a> Parser<'a> {
             Some(k) => Ok(k),
             None if moves.contains(&Moves::UNKNOWN) => Err(Ends::Unknown),
             None if moves.contains(&of_dyad) => Err(Ends::Dyad),
+            None if in_use.anywhere && moves.iter().any(|&moves| self.ends_owner(f, moves)) => {
+                Err(Ends::Grows)
+            }
             None => return None,
         };
         Some(in_use.refused(ended))
+    }
+
+    /// Whether `f` ends by `moves` what owns memory, other than the value it is called on.
+    ///
+    /// # Safety
+    /// As [`Self::ends_in_use`].
+    unsafe fn ends_owner(&self, f: DyadPtr, moves: Moves) -> bool {
+        parameter_of(f, moves.root) != Some(0)
+            && drop_model::teardown_of_type(self.types, moves.ty) != drop_model::Teardown::Nothing
     }
 
     /// Which of the holders of `in_use` `f` ends by `moves`, as a place in `Holders::within`, one
@@ -433,8 +551,7 @@ impl<'a> Parser<'a> {
             Some(0) => return None,
             Some(i) => self.holders_of(*in_use.args.get(i)?).roots,
         };
-        // A parameter may stand for any value its function is called with.
-        let any = |root: DyadPtr| root.is_null() || drop_model::is_parameter(types, root);
+        let any = |root: DyadPtr| crate::identities::read::stands_for_any(types, root);
         let Holders { within, roots: held_by, .. } = &*in_use.holders;
         let open = held_by.iter().any(|&root| any(root));
         if !open && !roots.iter().any(|&root| any(root) || held_by.contains(&root)) {

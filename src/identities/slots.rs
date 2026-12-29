@@ -273,6 +273,35 @@ pub(crate) unsafe fn enters_from(types: &Core, node: DyadPtr) -> Option<DyadPtr>
     (dyad::ty(node) == types.slots.slot).then(|| base_in(node))
 }
 
+/// The function the slot node `node` runs; `None` where it runs none, and for any other node.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn run_by(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    if dyad::ty(node) != types.slots.slot {
+        return None;
+    }
+    let ops = dyad::value(node) as *const DyadPtr;
+    let slot = match std::ptr::read_unaligned(access_word(node)) {
+        0 => *ops.add(1),
+        1 => *ops.add(2),
+        _ => std::ptr::null_mut(),
+    };
+    (!slot.is_null()).then_some(slot)
+}
+
+/// Each `write` that a write of the place `node` runs, once [`writes_along`] made it one.
+///
+/// # Safety
+/// As [`writes_along`].
+pub(crate) unsafe fn written_by(types: &Core, node: DyadPtr) -> Vec<DyadPtr> {
+    let mut found = Vec::new();
+    walk_along(types, node, &mut |at| {
+        found.extend(slot_of(types, at).and_then(|slot| run_by(types, slot)));
+    });
+    found
+}
+
 /// # Safety
 /// `node` must be a slot node from [`build_field`].
 unsafe fn access_word(node: DyadPtr) -> *mut u64 {
@@ -325,13 +354,7 @@ unsafe fn enter(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<i64, Run
     if at.is_null() {
         return Err(RunError::NullPointer);
     }
-    let ops = dyad::value(node) as *const DyadPtr;
-    let slot = match std::ptr::read_unaligned(access_word(node)) {
-        0 => *ops.add(1),
-        1 => *ops.add(2),
-        _ => std::ptr::null_mut(),
-    };
-    if !slot.is_null() {
+    if let Some(slot) = run_by(rt.types(), node) {
         if let Some(room) = ask(rt, slot, at, member_in(node))? {
             return Err(super::error::handed_on(rt, std::ptr::read_unaligned(room.cast()))?);
         }
