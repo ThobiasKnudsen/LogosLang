@@ -3996,24 +3996,36 @@ impl<'a> Parser<'a> {
     /// body reads‹ [[R71]]). What a `dyad` holds is known only at run, so its end checks nothing
     /// here. What a bracket gives, its lines made, and a name they read may have ended with it.
     pub(super) fn check_end_reads(&mut self, value: DyadPtr) -> Result<(), ParseError> {
-        use crate::identities::drop_model::{teardown_of, walk_end, AtParse, EndStep};
+        use crate::identities::drop_model::teardown_of;
         let types = self.types;
         // SAFETY: `value` is null or a reduced dyad from the store.
         let bracket = !value.is_null()
             && unsafe { dyad::ty(crate::binding::maker(types, value)) } == types.scope;
-        if value.is_null() || bracket || self.cx.dropping > 0 {
+        if value.is_null() || bracket {
             return Ok(());
         }
-        // SAFETY: `value` is a reduced dyad from the store, the teardown is its own, and a type's
-        // `free` slot holds null or a function node from the store.
-        unsafe {
-            let teardown = teardown_of(types, value);
-            self.note_end(teardown);
-            walk_end(types, teardown, AtParse, &mut |step, _| match step {
-                EndStep::Free(free) => self.check_call_reads(free),
-                EndStep::Block | EndStep::Dyad => Ok(()),
-            })
+        // SAFETY: `value` is a reduced dyad from the store and the teardown is its own.
+        unsafe { self.check_end(teardown_of(types, value)) }
+    }
+
+    /// The code being read makes a value or a place that `teardown` ends.
+    ///
+    /// # Safety
+    /// `teardown` must be an answer of `teardown_of_type` or `teardown_of`.
+    pub(super) unsafe fn check_end(
+        &mut self,
+        teardown: crate::identities::drop_model::Teardown,
+    ) -> Result<(), ParseError> {
+        use crate::identities::drop_model::{walk_end, AtParse, EndStep};
+        if self.cx.dropping > 0 {
+            return Ok(());
         }
+        self.note_end(teardown);
+        // SAFETY: a type's `free` slot holds null or a function node from the store.
+        walk_end(self.types, teardown, AtParse, &mut |step, _| match step {
+            EndStep::Free(free) => self.check_call_reads(free),
+            EndStep::Block | EndStep::Dyad => Ok(()),
+        })
     }
 
     /// `cell` was just built where the pass runs a line once it has parsed it: a node that runs,

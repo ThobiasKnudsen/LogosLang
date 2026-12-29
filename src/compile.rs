@@ -2117,12 +2117,12 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         let front = usize::from(!crate::identities::meta::is_function(callee));
         // Each argument the call holds is ended at its end, or by a `return` in a later one.
         let held_from = self.unwind.len();
+        let ran = self.ran_arguments(node);
         let argv = if front + words == 0 {
             self.builder.ins().iconst(self.ptr_ty, 0)
         } else {
             let slots: Vec<_> = by_copy::slots(core, callee).collect();
             let receiver = crate::identities::is_receiver(callee, 0);
-            let ran = self.ran_arguments(node);
             let given_ahead = ran.is_some();
             let block = ran.unwrap_or_else(|| self.argument_block(front + words));
             match dest {
