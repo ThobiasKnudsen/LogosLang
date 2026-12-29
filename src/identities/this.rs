@@ -144,6 +144,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
     }
     cx.placings.insert(slot, place_field);
     cx.placings.insert(load, place_field);
+    cx.holdings.insert(slot, super::drop_model::read_holding);
+    cx.holdings.insert(load, super::drop_model::read_holding);
     cx.placings.insert(named, place_named);
     cx.placings.insert(field_type, super::place::run_now);
     cx.placings.insert(field_gives, super::place::run_now);

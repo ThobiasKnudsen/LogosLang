@@ -5132,9 +5132,13 @@ fn a_write_through_a_cell_a_field_through_a_pointer_and_a_call_place_both_tiers(
 }
 
 #[test]
-fn a_cell_that_owns_takes_only_a_value_just_made_or_moved() {
-    let made = "q := try alloc 1 of mut own @i32 ?, a := try alloc 1 of i32 5";
-    assert_eq!(parse_err(&format!("( {made}, q@ = a )")), ParseError::NonOwningIntoOwning);
+fn a_cell_that_owns_takes_a_copy_or_a_value_made_or_moved() {
+    let made = "q := try alloc 1 of mut own @i32 ?, a := try alloc 1 of mut i32 5";
+    assert_eq!(run_script(&format!("{made}, q@ = a, a@ = 6, q@@ * 10 + a@")), 56);
+    assert_eq!(
+        parse_err(&format!("( {made}, x := i32 3, q@ = &x )")),
+        ParseError::NonOwningIntoOwning
+    );
     assert_eq!(run_script(&format!("{made}, q@ = move a, q@@")), 5);
 }
 

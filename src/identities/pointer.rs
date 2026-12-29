@@ -76,6 +76,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> PointerIds {
     );
     let deref = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(deref, lower_deref);
+    cx.holdings.insert(deref, super::drop_model::cell_holding);
     let deref_leaf = callable::mint_native(cx.store, cs.callable, run_deref, cs.seed_native);
 
     // `addr` has no spelling: the address a node no `&` was written for hands out, a dyad view's
