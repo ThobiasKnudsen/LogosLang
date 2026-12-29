@@ -26105,9 +26105,9 @@ fn a_dyad_place_given_to_a_place_that_takes_its_node_runs_with_its_line() {
 /// that ends where it lives (a record whose body fills `free`, an array, or a `dyad` place
 /// holding one) hands on its place, so before a point it runs with its line, as an item of a
 /// `[…]` too, and a later call that replaces it is never read through, at the top level and in a
-/// body under a compiled caller. As an argument it is refused instead (›An element of a `vec` or
-/// an `array` is written where it lies‹ [[R239]]), also through a member call. The `free` here
-/// writes `99`, which a read of the freed record would print.
+/// body under a compiled caller. As an argument it is refused instead (›A `static` function writes
+/// the value it is called on, and respects `mut`‹ [[R239]]), also through a member call. The
+/// `free` here writes `99`, which a read of the freed record would print.
 #[test]
 fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
     let tt = "tt := mut type, tt = i32";
@@ -37193,8 +37193,8 @@ const IN_USE: &str = "nd := type ( \
      five := fn () -> i32 ( 5 ), \
      grow := fn () -> i32 ( a.append(mut nd (3)), 5 )";
 
-/// ›An element of a `vec` or an `array` is written where it lies‹ [[R239]]: a call on an element is
-/// refused where something it runs may make the `vec` grow, and so move the element.
+/// ›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]: a call on
+/// an element is refused where something it runs may make the `vec` grow, and so move the element.
 #[test]
 fn a_call_on_an_element_of_a_list_it_may_grow_is_refused() {
     let grown = "may grow `a` while `a[0]` is in use: call";
@@ -37570,9 +37570,9 @@ const ENDED: &str =
      mb := mut hashmap i32 -> dyad, mb.set(1, bag (3)), \
      gb := fn () -> i32 ( mb.set(1, bag (7)), 1 )";
 
-/// ›An element of a `vec` or an `array` is written where it lies‹ [[R239]]: a call is refused where
-/// something it runs may write anew the value it works on or was handed: a later argument, the
-/// function called, or one handed to it.
+/// ›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]: a call is
+/// refused where something it runs may write anew the value it works on or was handed: a later
+/// argument, the function called, or one handed to it.
 #[test]
 fn a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value() {
     for (body, says) in [

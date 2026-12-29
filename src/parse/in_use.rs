@@ -1,9 +1,9 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! A call that may end the memory of a value it works on or was handed, while it runs (›An element
-//! of a `vec` or an `array` is written where it lies‹ [[R239]]). What a function may end is one of
-//! its facts.
+//! A call that may end the memory of a value it works on or was handed, while it runs (›A `static`
+//! function writes the value it is called on, and respects `mut`‹ [[R239]]). What a function may
+//! end is one of its facts.
 
 use super::facts::Fact;
 use super::*;
