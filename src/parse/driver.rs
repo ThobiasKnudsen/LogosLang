@@ -2124,7 +2124,7 @@ impl<'a> Parser<'a> {
         built.map(|d| d as i64).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
-    fn construct_cells(&mut self, cells: Vec<Cell>) -> Result<DyadPtr, ParseError> {
+    pub(super) fn construct_cells(&mut self, cells: Vec<Cell>) -> Result<DyadPtr, ParseError> {
         // These cells stand on no line: what they run, the node that asked for them runs.
         let depth = self.cx.open.len() - 1;
         let runs = std::mem::take(&mut self.cx.open[depth].runs);

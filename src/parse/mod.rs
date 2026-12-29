@@ -30,6 +30,7 @@ mod operands;
 mod quotes;
 mod scopes;
 mod tape;
+mod typed_part;
 mod types;
 mod waiting;
 

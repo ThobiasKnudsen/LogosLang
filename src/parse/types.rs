@@ -1840,8 +1840,13 @@ impl<'a> Parser<'a> {
             Ok(at) => at,
             Err(e) => return e,
         };
+        let end = std::mem::replace(&mut self.cx.pos, words);
+        if self.next_identity() == Some(self.types.type_) {
+            let unfit = crate::parse::Unfit::TypeAtRun;
+            return self.fail_at(from, ParseError::DefaultUnfit(Box::new(unfit)));
+        }
         let source = self.cx.source;
-        let default = source[words..self.cx.pos].trim();
+        let default = source[words..end].trim();
         // A type takes one value, so only a bracket around one expression stands as it is written.
         let mut depth = 0;
         let one_value = default.char_indices().all(|(i, c)| {

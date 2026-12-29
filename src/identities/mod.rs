@@ -1820,7 +1820,7 @@ pub(crate) unsafe fn commit_fn_body(
         // A line held for the run lands in the result when it runs; an `out` already hands back
         // its bytes.
         let out = by_bytes && dyad::ty(leaf) == types.by_copy.out;
-        if out || dyad::ty(leaf) == types.waiting.line {
+        if out || waiting::lands_as(types, leaf, output) {
             return Ok(leaf);
         }
         let leaf = if numtype::is_pointer_type(read::output_type(types, leaf)) {

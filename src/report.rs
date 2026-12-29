@@ -494,7 +494,9 @@ pub fn parse_message(e: &ParseError) -> String {
                 Unfit::TypedByRun { field, typed } => format!(
                     "the type of `{field}` is needed here, where every value of the type gets its \
                      layout, but only a run of the default gives it, and the default runs for each \
-                     new value: write its type before it, such as the `i32` in `{typed}`"
+                     new value: write a number's type before it, as in `{typed}`; for a value of \
+                     another type `T`, call a function that gives it, as in \
+                     `make := fn () -> T ( … )`"
                 ),
             }
         }

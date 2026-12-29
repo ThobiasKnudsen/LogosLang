@@ -429,7 +429,10 @@ pub(crate) unsafe fn given_copies(
     impl Given for Nodes<'_> {
         fn value(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
             // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
-            self.1 &= unsafe { stands_for_node(self.0, *slot) || lands_in_node(self.0, *slot) };
+            self.1 &= unsafe {
+                stands_for_node(self.0, *slot)
+                    || super::waiting::lands_as(self.0, *slot, self.0.dyad_)
+            };
             Ok(())
         }
         fn unwritten(&mut self, _: *mut DyadPtr) -> Result<(), ParseError> {
@@ -450,14 +453,6 @@ pub(crate) unsafe fn given_copies(
         Ok(unsafe { reached_copy(store, types, node) }?.unwrap_or(node))
     })?;
     Ok(Some(value))
-}
-
-/// Whether `value` is a line held for the run that lands its value in a new `dyad` node.
-///
-/// # Safety
-/// `value` must be a reduced dyad from the store.
-unsafe fn lands_in_node(types: &Core, value: DyadPtr) -> bool {
-    dyad::ty(value) == types.waiting.line && super::waiting::line_parts(value).4 == types.dyad_
 }
 
 /// Whether `value` stands for a node ([`node_stood_for`]) or its run reaches one

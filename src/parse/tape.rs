@@ -387,6 +387,8 @@ pub(super) struct Segment {
     pub(super) last_lexed: Option<usize>,
     /// Held for the run, through here.
     pub(super) held_to: Option<usize>,
+    /// The handle of the cell last held for the run.
+    held_at: Option<usize>,
 }
 
 impl ParsingTape {
@@ -739,24 +741,26 @@ impl ParsingTape {
         self.center
     }
 
-    /// The center back on `mark`, or, once the segment is held for the run, on the cell that
-    /// holds it ([`Self::hold_from`]).
+    /// The center back on `mark`, or, once its cell is held for the run, on the cell that holds it
+    /// ([`Self::hold_between`]).
     pub fn restore(&mut self, mark: Option<usize>) {
         self.center = match mark {
-            Some(n) if !self.nodes[n].linked && self.segment.held_to.is_some() => self.tail,
+            Some(n) if !self.nodes[n].linked => {
+                self.segment.held_at.filter(|&h| self.nodes[h].linked).or(mark)
+            }
             mark => mark,
         };
     }
 
-    /// The tape holding `cell` in place of its cells that start at `at` or after it, the center on
+    /// The tape holding `cell` in place of its cells that start from `at` to `end`, the center on
     /// it: what they held is held for the run in `cell`, so no constructor took them. The cells
-    /// before `at` stand as they are.
-    pub(crate) fn hold_from(&mut self, at: usize, cell: Cell) {
+    /// before `at` and after `end` stand as they are.
+    pub(crate) fn hold_between(&mut self, at: usize, end: usize, cell: Cell) {
         let first = self.iter().find(|(_, c)| c.start >= at).map(|(n, _)| n);
         let before = first.map_or(self.tail, |k| self.nodes[k].prev);
-        let mut n = first;
-        while let Some(k) = n {
-            n = self.nodes[k].next;
+        let mut after = first;
+        while let Some(k) = after.filter(|&k| self.nodes[k].cell.start < end) {
+            after = self.nodes[k].next;
             *self.node_mut(k) = Node {
                 cell: self.nodes[k].cell,
                 prev: None,
@@ -767,12 +771,17 @@ impl ParsingTape {
             self.len -= 1;
         }
         match before {
-            Some(b) => self.node_mut(b).next = None,
-            None => self.head = None,
+            Some(b) => self.node_mut(b).next = after,
+            None => self.head = after,
         }
-        (self.tail, self.center) = (before, before);
+        match after {
+            Some(a) => self.node_mut(a).prev = before,
+            None => self.tail = before,
+        }
         self.takers.clear();
-        self.push(cell);
+        let held = self.alloc(cell);
+        self.link_before(after, held);
+        (self.center, self.segment.held_at) = (Some(held), Some(held));
     }
 
     fn alloc(&mut self, cell: Cell) -> usize {
