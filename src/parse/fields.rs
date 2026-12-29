@@ -1919,6 +1919,10 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if let Some(key) = key.filter(|_| consumed == 0) {
+            // SAFETY: `node` is the read just built and `key` the index right of it.
+            unsafe { self.refuse_ended_by_index(node, key, left.start) }?;
+        }
         let node = if writes || dotted {
             node
         } else {
@@ -2169,6 +2173,10 @@ impl<'a> Parser<'a> {
         let (scope, key) = self.parse_block(true, LinesEnd::Closer)?;
         let key = key.value(self.types);
         self.take_closer(self.types.open_sq_)?;
+        if let Some(left) = tape.at(-1).filter(|left| !left.is_fresh(self.types)) {
+            // SAFETY: a cell's value and `key` are reduced dyads from the store.
+            unsafe { self.refuse_ended_by_index(left.value(self.types), key, left.start) }?;
+        }
         // An index right after a tape value is the element read, a slot node
         // the identity to its left owns; after a `.` it stays a passive cell.
         if self.reads_element(tape) {

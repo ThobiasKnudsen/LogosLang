@@ -38144,6 +38144,147 @@ fn a_dyad_a_member_works_on_is_not_ended_by_an_argument() {
     assert_runs_on_any_heap(&cases);
 }
 
+/// As [`a_dyad_a_member_works_on_is_not_ended_by_an_argument`], for a field or an element of what a
+/// `dyad`, or a pointer a call gives, leads to; an index is asked as an argument is.
+#[test]
+fn a_part_of_what_is_read_before_the_arguments_is_not_ended_by_them() {
+    let defs = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( n = 99 ), \
+             get := static pub fn (i := i32) -> i32 ( n + i ) ), \
+         b4 := bag (4), b7 := bag (7), l4 := vec mut i32 [4, 5], l7 := vec mut i32 [14, 15], \
+         ot := type ( l := pub mut vec mut i32, b := pub mut bag, \
+             free := static pub fn () -> void ( l.free(), b.free() ) ), \
+         s7 := ot (l7, b7), x := mut ot (l4, b4), \
+         wx := fn () -> i32 ( x = ot (l7, b7), 1 ), v := mut vec mut ot [x], \
+         wv := fn () -> i32 ( for i in 0..60 ( v.append(s7) ), 1 ), \
+         at := fn (q := vec mut ot, i := i64) -> @ot ( &q[i] ), \
+         pr := type ( q := pub mut @ot ), gr := fn () -> pr ( pr (&v[0]) ), c := mut i32 1";
+    let dyads = format!(
+        "{defs}, o := mut dyad (ot (l4, b4)), wo := fn () -> i32 ( o = ot (l7, b7), 1 ), p := &o, \
+         md := mut hashmap i32 -> dyad, md.set(1, ot (l4, b4)), \
+         wm := fn () -> i32 ( md.set(1, ot (l7, b7)), 1 ), h := {{ p := pub mut &o }}"
+    );
+    for (body, says) in [
+        ("print «{p@.b.get(wo())}»", "`wo()` may replace or free what holds the value `get`"),
+        ("print «{(o).b.get(wo())}»", "`wo()` may replace or free what holds the value `get`"),
+        (
+            "print «{(if c == 1 (o) else (o)).b.get(wo())}»",
+            "`wo()` may replace or free what holds the value `get`",
+        ),
+        ("print «{h.p@.b.get(wo())}»", "`wo()` may replace or free what holds the value `get`"),
+        ("print «{md[1].b.get(wm())}»", "`wm()` may replace or free `md[1]` while `md[1].b`"),
+        ("print «{p@.l[wo()]}»", "run `wo()` on a line before and hand `[…]` what it gives"),
+        ("print «{(o).l[wo()]}»", "run `wo()` on a line before and hand `[…]` what it gives"),
+        ("print «{md[1].l[wm()]}»", "run `wm()` on a line before and hand `[…]` what it gives"),
+    ] {
+        assert_refused(&[(&format!("{dyads}, {body}"), says)]);
+    }
+    for (body, says) in [
+        ("print «{at(v, 0)@.b.get(wv())}»", "`wv()` may grow what holds the value `get`"),
+        ("print «{at(v, 0)@.l[wv()]}»", "`wv()` may grow what holds the value `[…]`"),
+        (
+            "print «{(if c == 1 (&v[0]) else (&v[0]))@.b.get(wv())}»",
+            "may replace or free what holds the value `get`",
+        ),
+        ("print «{gr().q@.b.get(wv())}»", "`wv()` may replace or free what holds the value `get`"),
+    ] {
+        assert_refused_on_both_tiers(defs, says, &[body]);
+    }
+    let mut cases = Vec::new();
+    for (body, want) in [
+        ("print «{o.b.get(wo())}»", "8\n"),
+        ("n := wo(), print «{p@.b.get(n)}»", "8\n"),
+        ("print «{o.l[wo()]}»", "15\n"),
+        ("n := wo(), print «{p@.l[n]}»", "15\n"),
+        ("print «{p@.l[1]} {(o).l[1]} {md[1].l[1]} {md[1].b.get(1)}»", "5 5 5 5\n"),
+    ] {
+        cases.push((format!("{dyads}, {body}"), want));
+    }
+    for (body, want) in [
+        ("print «{x.b.get(wx())}»", "8\n"),
+        ("print «{x.l[wx()]}»", "15\n"),
+        ("print «{(&x)@.l[wx()]}»", "15\n"),
+        ("print «{v[0].l[wv()]}»", "5\n"),
+        ("print «{v[0].b.get(wv())}»", "5\n"),
+        ("n := wv(), print «{at(v, 0)@.l[n]} {at(v, 0)@.b.get(n)}»", "5 5\n"),
+    ] {
+        cases.push((format!("{defs}, {body}"), want));
+        cases.push((format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()"), want));
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
+/// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for a part that owns
+/// nothing: a new value of the record it lies in is written over it, and one of a union that owns
+/// frees it.
+#[test]
+fn a_part_that_owns_nothing_ends_with_a_union_and_not_with_a_record() {
+    let defs = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( n = 99 ), \
+             put := static pub fn (f := fn () -> i32) -> i32 ( z := f(), n + z ) ), b7 := bag (7), \
+         pt := type ( a := pub mut i32, b := pub mut i32, \
+             sm := static pub fn (f := fn () -> i32) -> i32 ( z := f(), a + z ) ), \
+         m := mut { p := pub mut pt (4, 5), q := pub mut bag (3) }, \
+         gm := fn () -> i32 ( m = { p := pub mut pt (6, 5), q := pub mut bag (3) }, 1 ), \
+         un := type union ( p := mut pt, q := mut bag ), u := mut un, u.p = pt (4, 5), \
+         gu := fn () -> i32 ( u.q = bag (7), 1 ), gp := fn () -> i32 ( u.p = pt (6, 5), 1 ), \
+         r0 := { q := pub mut bag (4), \
+             put := static pub fn (f := fn () -> i32) -> i32 ( q.put(f) ) }, \
+         r := mut r0, r7 := mut r, r7.q = b7, gr := fn () -> i32 ( r = r7, 1 )";
+    for (body, says) in [
+        ("print «{u.p.sm(gu)}»", "`gu` may replace or free `u` while `u.p` is in use"),
+        ("print «{u.p.sm(gp)}»", "`gp` may replace or free `u` while `u.p` is in use"),
+        ("print «{r.put(gr)}»", "`gr` may replace or free `r` while `put` uses it"),
+    ] {
+        assert_refused_on_both_tiers(defs, says, &[body]);
+    }
+    let mut cases = Vec::new();
+    for (body, want) in [
+        ("print «{m.p.sm(gm)}»", "7\n"),
+        ("z := gp(), print «{u.p.a + z}»", "7\n"),
+        ("z := gr(), print «{r.q.n + z}»", "8\n"),
+    ] {
+        cases.push((format!("{defs}, {body}"), want));
+        cases.push((format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()"), want));
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
+/// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for a function that
+/// points into its value while it calls the one it was handed: also where the pointer starts at
+/// another one, and where the value is one a parameter is given later in the body.
+#[test]
+fn a_function_that_points_into_its_value_is_handed_none_that_ends_it() {
+    let defs = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( n = 99 ) ), \
+         b7 := bag (7), v1 := vec mut bag [bag (4)], \
+         rl := type ( v := pub mut vec mut bag, free := static pub fn () -> void ( v.free() ) ), \
+         xs := mut rl (v1), ys := mut rl (v1), \
+         gx := fn () -> i32 ( for i in 0..60 ( xs.v.append(b7) ), 1 ), \
+         fz := fn (z := @mut rl, q := rl, w := fn () -> i32) -> i32 ( \
+             p := &z@.v[0], r := w(), p@.n + r ), \
+         hz := fn (z := @mut rl, q := rl, w := fn () -> i32) -> i32 ( fz(z, q, w) ), \
+         fq := fn (q := rl, w := fn () -> i32) -> i32 ( p := &q.v[0], r := w(), p@.n + r ), \
+         fl := fn (q := mut rl, q2 := mut rl, w := fn () -> i32) -> i32 ( \
+             r := mut i32 0, for i in 0..2 ( r = fq(q, w), q = q2 ), r ), \
+         one := fn () -> i32 ( 1 )";
+    for (body, says) in [
+        ("print «{fz(&xs, xs, gx)}»", "something `xs` owns while `fz` uses it"),
+        ("print «{hz(&xs, xs, gx)}»", "something `xs` owns while `hz` uses it"),
+        ("print «{fl(ys, xs, gx)}»", "something `xs` owns while `fl` uses it"),
+    ] {
+        assert_refused_on_both_tiers(defs, says, &[body]);
+    }
+    let mut cases = Vec::new();
+    for body in [
+        "print «{fz(&xs, xs, one)}»",
+        "print «{hz(&xs, xs, one)}»",
+        "print «{fl(ys, xs, one)}»",
+        "print «{fz(&ys, ys, gx)}»",
+    ] {
+        cases.push((format!("{defs}, {body}"), "5\n"));
+        cases.push((format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()"), "5\n"));
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
 /// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for a field of what
 /// a `dyad` or an owned pointer holds: the end of that ends it, and of a field beside it does not.
 #[test]

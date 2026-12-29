@@ -239,7 +239,8 @@ pub(super) struct LetThrough<'a> {
 
 /// A call about to be built.
 pub(super) struct Calls<'n> {
-    /// The function, the place it is called through, or the type whose value it makes.
+    /// The function, the place it is called through, or the type whose value it makes; null for an
+    /// index, whose own code ends nothing.
     pub(super) callee: DyadPtr,
     pub(super) name: &'n str,
     /// Where the callee is written, a member at the value it is reached through.
@@ -460,7 +461,9 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         let Some(f) = self.hearing() else { return Ok(()) };
-        self.note_facts(self.moves_of(f).into_iter().map(Fact::Moves));
+        // What reaches `name` through another parameter already stands under `name` as well.
+        let of_name = self.moves_of(f).into_iter().filter(|moves| moves.root == name);
+        self.note_facts(of_name.map(Fact::Moves));
         for LetThrough { g, in_use, ends } in self.unfinished.let_through(f) {
             let known = ends.map_or_else(|| self.moves_known(g), |ends| vec![ends]);
             if let Some(error) = self.ends_in_use(g, &in_use, &known) {
@@ -595,7 +598,7 @@ impl<'a> Parser<'a> {
             None => self.cx.lists.back_to(ListsMark { deeds: 0, read: 0 }),
             Some(list) if value => {
                 let open = self.cx.open.last_mut().expect("its line was read");
-                if open.arguments.is_none() {
+                if open.arguments.is_none() && !open.list {
                     return;
                 }
                 let before = open.parts.last().map_or(list.deeds, |part| part.deeds);
@@ -752,7 +755,8 @@ impl<'a> Parser<'a> {
         for (used, &arg) in args.iter().enumerate() {
             let works_on = call.receives && used == 0;
             // A function that uses no field of its value works on none.
-            if works_on && fn_receiver(f) == 0 && !self.is_unfinished(f) {
+            let reads_none = meta::is_function(f) && fn_receiver(f) == 0;
+            if works_on && reads_none && !self.is_unfinished(f) {
                 continue;
             }
             if !works_on && by_copy::is_own_copy(types, arg) {
@@ -765,7 +769,6 @@ impl<'a> Parser<'a> {
             };
             let own_place = holders.roots.len() == 1
                 && !first.is_null()
-                && by_copy::shares(types, last.ty)
                 && drop_model::is_parameter(types, *first)
                 && gate::under(types.type_of(*first)) == last.ty;
             let part = used.checked_sub(usize::from(call.receives)).and_then(|i| list.get(i));
@@ -822,6 +825,24 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// `value[key]`, `value` written at `at`, is a call that works on `value` and takes `key`
+    /// ([`Self::refuse_ended`]).
+    ///
+    /// # Errors
+    /// Where what `key` runs may end the memory of `value`.
+    ///
+    /// # Safety
+    /// `value` and `key` must be reduced dyads from the store.
+    pub(super) unsafe fn refuse_ended_by_index(
+        &mut self,
+        value: DyadPtr,
+        key: DyadPtr,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        let callee = std::ptr::null_mut();
+        self.refuse_ended(&Calls { callee, name: "[…]", at, receives: true }, &[value, key])
+    }
+
     /// Whether the value `arg` the callee works on was read, from a place that holds it, before the
     /// arguments run: by the pass, which read a `dyad` for it, or by the call.
     ///
@@ -830,11 +851,7 @@ impl<'a> Parser<'a> {
     unsafe fn reads_ahead(&self, arg: DyadPtr) -> bool {
         let types = self.types;
         let Some(node) = crate::identities::dyad_place::quoted(types, arg) else { return false };
-        let whole = crate::identities::scope::value_node(types, node);
-        let copy = by_copy::handed_where_it_lies(types, whole).unwrap_or(whole);
-        let copy = crate::identities::scope::value_node(types, copy);
-        self.cx.lists.places.contains_key(&copy)
-            || crate::identities::read::reads_ahead(types, node)
+        crate::identities::read::reads_ahead(types, node, &self.cx.lists.places)
     }
 
     /// Whether `f` may call a function it was handed while it uses something inside its argument
@@ -1034,7 +1051,6 @@ impl<'a> Parser<'a> {
         let parameter = self.answered_for(in_use);
         let own = |&root: &DyadPtr| {
             !root.is_null()
-                && !self.unfinished.is_shared(root)
                 && dyad::ty(root) == types.binding_
                 && Binding::read(root).storage(types) == frame
                 && (root == parameter

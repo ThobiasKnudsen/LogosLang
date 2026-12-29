@@ -1259,7 +1259,8 @@ unsafe fn walk(
         at: HashMap::new(),
         unread: false,
     };
-    let start = At { step: Step::Node(node), owned: found.is_some().then_some(false) };
+    let itself = super::by_copy::shares(types, super::gate::under(output_type(types, node)));
+    let start = At { step: Step::Node(node), owned: found.is_some().then_some(itself) };
     let mut todo = vec![(0, start, Unheld::Value)];
     while let Some((body, At { step, owned }, end)) = todo.pop() {
         #[cfg(test)]
@@ -1268,9 +1269,13 @@ unsafe fn walk(
             Step::Node(at) => Step::Node(place_stood_for(types, at, stood)),
             Step::Pointee(_) => step,
         };
-        // The end of a value held by its address ends the memory of each part of it, whatever that
-        // part owns.
-        let owns = |ty| owned.map(|owned| owned || super::by_copy::shares(types, ty));
+        // The end of a value held by its address, or of a union that owns, ends the memory of each
+        // part of it, whatever that part owns. Any other record keeps a part that owns nothing.
+        let ends_parts = |ty| {
+            super::drop_model::holds_by_address(types, ty)
+                || super::union::is_union(types, ty) && super::by_copy::shares(types, ty)
+        };
+        let owns = |ty| owned.map(|owned| owned || ends_parts(ty));
         let owned = match step {
             Step::Node(at) => owns(super::gate::under(output_type(types, at))),
             Step::Pointee(_) => owned,
@@ -1343,13 +1348,7 @@ unsafe fn walk(
                         let from = read_from(types, at);
                         if let Some(found) = found.as_deref_mut().filter(|_| body == 0) {
                             if let Some(Step::Pointee(pointer)) = from {
-                                for record in folded_records(types, at, pointer) {
-                                    if owned == Some(true) {
-                                        bodies.meet(body, Met::Holder(record));
-                                        found.take(&mut bodies.all[0]);
-                                    }
-                                    found.written.push(record);
-                                }
+                                found.written.extend(folded_records(types, at, pointer));
                             }
                         }
                         match from {
@@ -1471,43 +1470,77 @@ pub(crate) enum Ahead {
 pub(crate) unsafe fn run_ahead(types: &Core, node: DyadPtr) -> Option<Vec<Ahead>> {
     let (mut ahead, mut arguments) = (Vec::new(), Vec::new());
     let whole = super::scope::value_node(types, node);
-    let mut next = Some(node);
-    while let Some(node) = next {
-        let at = super::scope::value_node(types, node);
-        next = goes_on_in(types, at);
+    for at in path(types, node) {
         if dyad::ty(at) == types.hashmap.get {
             ahead.push(Ahead::Value(super::hashmap::key_of(at)));
         }
-        if next.is_some() {
-            continue;
-        }
-        match read_kind(types, at) {
-            Read::Executable(Dispatch::Call(finder)) if crate::parse::is_finder(finder) => {
-                arguments.push(Ahead::Arguments { call: at, finder });
-                if super::is_receiver(finder, 0) {
-                    next = Some(*(dyad::value(at) as *const DyadPtr));
-                }
+        if let Some(finder) = finder_of(types, at) {
+            arguments.push(Ahead::Arguments { call: at, finder });
+        } else if starts_with_value(types, at) {
+            if at == whole {
+                return None;
             }
-            Read::Executable(_) if at == whole => return None,
-            Read::Executable(_) => ahead.push(Ahead::Value(at)),
-            _ => {}
+            ahead.push(Ahead::Value(at));
         }
     }
     ahead.extend(arguments.into_iter().rev());
     Some(ahead)
 }
 
-/// Whether the path `node` reads a value another place holds before the arguments that follow it
-/// run, so what those end it has already read ([`run_ahead`]).
+/// Whether the path `node` reads what another place holds before the arguments that follow it run,
+/// so what those end it has already read: a node on it stands in `stood` for a place the pass has
+/// read, or a pointer leads it out of a value [`run_ahead`] runs.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-pub(crate) unsafe fn reads_ahead(types: &Core, node: DyadPtr) -> bool {
-    let lent = |node| !super::by_copy::is_own_copy(types, node);
-    match run_ahead(types, node) {
-        None => lent(node),
-        Some(ahead) => ahead.iter().any(|step| matches!(*step, Ahead::Value(at) if lent(at))),
+pub(crate) unsafe fn reads_ahead(
+    types: &Core,
+    node: DyadPtr,
+    stood: &HashMap<DyadPtr, DyadPtr>,
+) -> bool {
+    let mut leads_out = false;
+    path(types, node).any(|at| {
+        leads_out |= dyad::ty(at) == types.deref_;
+        stood.contains_key(&at) || leads_out && starts_with_value(types, at)
+    })
+}
+
+/// The nodes the path `node` goes through, from the place it gives to where it starts.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn path(types: &Core, node: DyadPtr) -> impl Iterator<Item = DyadPtr> + '_ {
+    let first = super::scope::value_node(types, node);
+    std::iter::successors(Some(first), move |&at| {
+        let finds_in = || {
+            finder_of(types, at)
+                .filter(|&finder| super::is_receiver(finder, 0))
+                .map(|_| *(dyad::value(at) as *const DyadPtr))
+        };
+        let next = goes_on_in(types, at).or_else(finds_in)?;
+        Some(super::scope::value_node(types, next))
+    })
+}
+
+/// The finder `at` calls ([`crate::parse::is_finder`]).
+///
+/// # Safety
+/// `at` must be a reduced dyad from the store.
+unsafe fn finder_of(types: &Core, at: DyadPtr) -> Option<DyadPtr> {
+    match read_kind(types, at) {
+        Read::Executable(Dispatch::Call(f)) if crate::parse::is_finder(f) => Some(f),
+        _ => None,
     }
+}
+
+/// Whether `at`, a node on a path, is a value the path starts from, which no place holds.
+///
+/// # Safety
+/// `at` must be a reduced dyad from the store.
+unsafe fn starts_with_value(types: &Core, at: DyadPtr) -> bool {
+    matches!(read_kind(types, at), Read::Executable(_))
+        && finder_of(types, at).is_none()
+        && goes_on_in(types, at).is_none()
 }
 
 /// What `at`, a node on the path to a place, finds its own place through: what it hands on, the

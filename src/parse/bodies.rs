@@ -3709,7 +3709,8 @@ impl<'a> Parser<'a> {
         let array_ = self.types.array_;
         // A hole names a field's type on the field's own line, not in a bracket its value opens.
         let field_hole = self.cx.field_hole.take();
-        let around = arguments.map(|_| self.cx.lists.open(self.cx.frames.len()));
+        let taken = arguments.is_some() || list;
+        let around = taken.then(|| self.cx.lists.open(self.cx.frames.len()));
         let read =
             self.declare_name_next().and_then(|()| self.read_lines(end)).and_then(
                 |tail| match lines {
@@ -3755,6 +3756,8 @@ impl<'a> Parser<'a> {
         self.hand_on_notes(&mut closed);
         if closed.arguments.is_some() {
             self.hand_on_address_holds(&mut closed);
+        }
+        if taken {
             self.cx.lists.keep(scope, std::mem::take(&mut closed.parts));
         }
         let own = closed.own_lines();
