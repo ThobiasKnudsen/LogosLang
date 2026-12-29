@@ -16721,6 +16721,42 @@ fn a_list_ends_once_with_the_place_that_holds_it() {
     assert_runs_on_any_heap(&cases);
 }
 
+/// A list made in one arm, beside an arm that waits for a type known only at run, ends once with
+/// the `dyad` place that takes it (›A last value moves out‹ [[R66]]).
+#[test]
+fn a_dyad_place_ends_the_list_an_arm_that_waits_gives() {
+    let defs = format!(
+        "{LISTS}, t := mut type i32, error.big := «big», \
+         lv := fn (i := i32) -> (vec bag)! ( if i == 1 ( error.big «no» ), vec bag [bag (i)] )"
+    );
+    let cases = [
+        (
+            "h := fn (i := i32) -> dyad ( if i == 1 ( vec bag [bag (i)] ) else ( vec bag [bag (t i)] ) ), \
+             x := h(1), y := h(2), print «end»",
+            "end|freed 2|freed 1",
+        ),
+        (
+            "g := fn (q := dyad, i := i32) -> bag ( if i == 1 ( q ) else ( bag (t i) ) ), \
+             d := mut dyad ?, d = bag (9), x := g(d, 1), y := g(d, 2), print «{x.n} {y.n}»",
+            "9 2|freed 2|freed 9|freed 9",
+        ),
+        (
+            "h := fn (i := i32) -> void ( d := mut dyad ?, \
+             d = if i == 1 ( vec bag [bag (i)] ) else ( vec bag [bag (t i)] ), print «in», \
+             d = i32 4, print «out» ), h(1), h(2)",
+            "in|freed 1|out|in|freed 2|out",
+        ),
+        (
+            "h := fn (i := i32) -> void ( d := mut dyad ?, d = lv(i) catch ( vec bag [bag (t 7)] ), \
+             print «in», d = i32 3, print «out» ), h(1), h(2)",
+            "in|freed 7|out|in|freed 2|out",
+        ),
+    ]
+    .map(|(body, want)| (format!("{defs}, {body}"), printed(want)));
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+}
+
 /// A list a `dyad` place holds is that list wherever it is read (›A `dyad ?` place is transparent:
 /// a placeholder for a new node of any type‹ [[R293]]).
 #[test]
