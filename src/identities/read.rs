@@ -1230,8 +1230,10 @@ unsafe fn walk(
                     Some(Place::Call(call)) => (call, Step::Node(call.end.tail)),
                     None => {
                         let lies_in = owned.and_then(|_| goes_on_in(types, at));
-                        if let Some(place) = super::dyad_place::reached_place(types, at).or(lies_in)
-                        {
+                        let place = super::dyad_place::reached_place(types, at)
+                            .or_else(|| super::dyad_place::led_to_from(types, at))
+                            .or(lies_in);
+                        if let Some(place) = place {
                             todo.push((body, on(Step::Node(place)), Unheld::Within));
                         } else if super::drop_model::only_borrows(types, at) {
                             bodies.meet(body, Met::Root(std::ptr::null_mut()));

@@ -563,6 +563,9 @@ pub struct Runtime<'a> {
     /// The fresh node a type's own `parse` is running over, whose placed calls take a copy
     /// of it made each time they run.
     fresh_this: Option<Fresh>,
+    /// The value a type's own `parse` is running over where a `dyad` place holds it, and the reach
+    /// to it, which stands for it in what that `parse` places.
+    held_this: Option<(DyadPtr, DyadPtr)>,
     /// One plan per scope, `defer` line or pass line being run, innermost last.
     plans: Vec<Plan>,
     /// What each line being run made that nothing took, each node with the value it gave,
@@ -698,6 +701,7 @@ impl<'a> Runtime<'a> {
             constructing: 0,
             ctor_tape: None,
             fresh_this: None,
+            held_this: None,
             plans: Vec::new(),
             line_values: Vec::new(),
             ahead: Vec::new(),
@@ -1180,6 +1184,24 @@ impl<'a> Runtime<'a> {
     /// Puts `outer` back and hands back the node it replaces, with what its parse wrote.
     pub(crate) fn restore_fresh_this(&mut self, outer: Option<Fresh>) -> Option<Fresh> {
         std::mem::replace(&mut self.fresh_this, outer)
+    }
+
+    /// Hands back the pair it replaces.
+    pub(crate) fn swap_held_this(
+        &mut self,
+        this: Option<(DyadPtr, DyadPtr)>,
+    ) -> Option<(DyadPtr, DyadPtr)> {
+        std::mem::replace(&mut self.held_this, this)
+    }
+
+    /// `node` as what the running `parse` places reads it: the value it runs over through the
+    /// `dyad` place that holds it, any other node as it is (›A `dyad ?` place is transparent: a
+    /// placeholder for a new node of any type‹ [[R293]]).
+    pub(crate) fn as_placed(&self, node: DyadPtr) -> DyadPtr {
+        match self.held_this {
+            Some((held, reach)) if held == node => reach,
+            _ => node,
+        }
     }
 
     pub(crate) fn fresh_this(&self) -> Option<DyadPtr> {

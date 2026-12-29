@@ -1822,14 +1822,19 @@ pub(crate) unsafe fn commit_fn_body(
         if out || dyad::ty(leaf) == types.waiting.line {
             return Ok(leaf);
         }
-        let leaf = if numtype::is_pointer_type(read::output_type(types, leaf)) {
+        let from = read::output_type(types, leaf);
+        let leaf = if numtype::is_pointer_type(from) {
             leaf
         } else {
             copy::taken(store, types, leaf).map_err(ParseError::Run)?
         };
         let leaf = union::filled(store, types, output, leaf)?;
         // The caller holds what the call gives.
-        let landed = land_held(store, types, leaf, output, dyad_place::Holder::Owner)?;
+        let mut landed = land_held(store, types, leaf, output, dyad_place::Holder::Owner)?;
+        // What a `dyad` gives is of a type of its own only once it has landed.
+        if from == types.dyad_ && !numtype::is_pointer_type(output) {
+            landed = copy::taken(store, types, landed).map_err(ParseError::Run)?;
+        }
         if by_bytes {
             return Ok(by_copy::build_out(store, types, landed));
         }

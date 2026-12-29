@@ -92,8 +92,28 @@ fn instances_constructor(
     let f = unsafe { crate::identities::meta::constructor_of(p.as_held(t)) };
     p.build_waiting(f)?;
     // An instance's parse runs over the instance, never over a type's fresh node.
-    // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of that type.
-    unsafe { p.run_logos_body(f, id, None, tape) }
+    // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of
+    // that type, which the cell's name holds where it names a `dyad` place.
+    unsafe {
+        let name = tape.at(0).filter(|c| !c.constructed).map(|c| (c.node(), c.identity(p.types)));
+        let (instance, held) = match name {
+            Some((_, place)) if place != id && p.is_dyad_place(place) => {
+                let held = p.stood_on(id);
+                (held, Some((held, p.through_place(place, held))))
+            }
+            _ => (id, None),
+        };
+        let outer = p.rt.swap_held_this(held);
+        let ran = p.run_logos_body(f, instance, None, tape);
+        p.rt.swap_held_this(outer);
+        // A cell left holding the value stands for the place that holds it, as before the run.
+        if let (Some((node, _)), Some((value, _)), Some(cell)) = (name, held, tape.at_mut(0)) {
+            if cell.node() == value {
+                cell.set_node(node);
+            }
+        }
+        ran
+    }
 }
 
 /// The constructor a function's signature gives its values, the call defaults' `parse`: a

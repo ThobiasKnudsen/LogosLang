@@ -809,6 +809,18 @@ pub(crate) unsafe fn build_hold(store: &mut Store, types: &Core, value: DyadPtr)
     store.alloc_words(types.hold_, &[value, types.ops.hold_, output])
 }
 
+/// The value the hold `node` ([`build_hold`]) passes; any other node is itself.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(super) unsafe fn under_hold(types: &Core, node: DyadPtr) -> DyadPtr {
+    if dyad::ty(node) == types.hold_ {
+        *(dyad::value(node) as *const DyadPtr)
+    } else {
+        node
+    }
+}
+
 /// What a call takes over from the line it runs in once its argument `value` has run: the makers
 /// of the value, through a new node that holds it as its own too, so the call alone ends it.
 ///
@@ -918,9 +930,7 @@ unsafe fn held_type(types: &Core, node: DyadPtr) -> DyadPtr {
 unsafe fn end_value(rt: &mut Runtime, node: DyadPtr, this: i64) -> Result<(), RunError> {
     let types = rt.types();
     let ty = held_type(types, node);
-    let given =
-        if dyad::ty(node) == types.hold_ { *(dyad::value(node) as *const DyadPtr) } else { node };
-    if ty == types.dyad_ && super::dyad_place::borrows(types, given) {
+    if ty == types.dyad_ && super::dyad_place::borrows(types, node) {
         super::dyad_place::release(rt, this);
         return Ok(());
     }

@@ -1674,6 +1674,7 @@ pub(crate) unsafe fn node_operand(rt: &mut Runtime, d: DyadPtr) -> Result<DyadPt
     if rt.fresh_this() == Some(d) {
         return Ok(super::this::build_copy(rt.store(), &*types, d));
     }
+    let d = rt.as_placed(d);
     let store = rt.store();
     if !d.is_null()
         && super::read::read_kind(&*types, d) != super::read::Read::Node
