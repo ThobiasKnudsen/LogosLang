@@ -875,7 +875,8 @@ pub fn parse_message(e: &ParseError) -> String {
             };
             let value = match &e.value {
                 Some(value) => format!("`{value}`"),
-                None => format!("the value `{called}` works on"),
+                None if e.works_on => format!("the value `{called}` works on"),
+                None => format!("the value `{called}` was handed"),
             };
             let (place, kept) = match &e.place {
                 _ if e.itself => (value.clone(), "it".into()),

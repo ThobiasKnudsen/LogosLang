@@ -7,7 +7,7 @@
 //! it reaches does, as far as those have been read, also where functions call each other. Its facts
 //! stand, and grow no more, once the body of the first opened of those has ended.
 
-use super::in_use::{Hands, InUse, Moves};
+use super::in_use::{Hands, InUse, LetThrough, Moves};
 use super::*;
 use crate::dyad;
 use std::rc::Rc;
@@ -117,6 +117,11 @@ pub(super) struct Unfinished<'a> {
     opened: usize,
     /// The first use of a function that came to be refused.
     refused: Option<Refusal<'a>>,
+    /// The parameters given a value another place holds, each with the names that place may be
+    /// reached from.
+    shared: HashMap<DyadPtr, Vec<DyadPtr>>,
+    /// The uses let through in each function being read that may give a parameter such a value.
+    let_through: HashMap<DyadPtr, Vec<LetThrough<'a>>>,
 }
 
 impl<'a> Parser<'a> {
@@ -381,7 +386,16 @@ impl<'a> Parser<'a> {
             Fact::Moves(moves) => unsafe { p.tells_callers(f, moves) },
             _ => true,
         };
-        let facts: Vec<Fact> = facts.into_iter().filter(|fact| tells(self, fact)).collect();
+        // What is done to a parameter given a value is done to what it was given.
+        let each = |p: &Self, fact: Fact| match fact {
+            Fact::Moves(moves) if p.unfinished.is_shared(moves.root) => {
+                let roots = p.unfinished.shares(moves.root).into_iter();
+                roots.map(|root| Fact::Moves(Moves { root, ..moves })).collect()
+            }
+            fact => vec![fact],
+        };
+        let facts = facts.into_iter().flat_map(|fact| each(self, fact));
+        let facts: Vec<Fact> = facts.filter(|fact| tells(self, fact)).collect();
         let known = self.unfinished.moves(f).map_or(0, <[Moves]>::len);
         let learned = self.add_facts(f, facts);
         let Some(own) = self.unfinished.facts.get(&f) else { return learned };
@@ -514,6 +528,7 @@ impl<'a> Unfinished<'a> {
     /// The body of `f` has been read, or refused: what [`Parser::write_facts`] takes. A refused
     /// one hands on nothing more.
     pub(super) fn close(&mut self, f: DyadPtr) -> Facts<'a> {
+        self.let_through.remove(&f);
         self.facts.remove(&f).expect("opened as its frame was")
     }
 
@@ -540,6 +555,49 @@ impl<'a> Unfinished<'a> {
         if let Some(own) = self.facts.get_mut(&f) {
             own.in_use.push(in_use);
         }
+    }
+
+    /// Whether the parameter `name` was given a value another place holds.
+    pub(super) fn is_shared(&self, name: DyadPtr) -> bool {
+        self.shared.contains_key(&name)
+    }
+
+    /// The parameter `name` is given a value a path from one of `roots` leads to: whether that is
+    /// new.
+    pub(super) fn share(&mut self, name: DyadPtr, roots: &[DyadPtr]) -> bool {
+        let known = self.shared.entry(name).or_default();
+        let from = known.len();
+        for root in roots {
+            if !known.contains(root) {
+                known.push(*root);
+            }
+        }
+        known.len() > from
+    }
+
+    /// The names a path from `name` may start at: itself, and what it was given.
+    pub(super) fn shares(&self, name: DyadPtr) -> Vec<DyadPtr> {
+        let mut names = vec![name];
+        let mut at = 0;
+        while let Some(name) = names.get(at) {
+            for root in self.shared.get(name).into_iter().flatten() {
+                if !names.contains(root) {
+                    names.push(*root);
+                }
+            }
+            at += 1;
+        }
+        names
+    }
+
+    /// `f`, being read, holds the use `through`, which is not refused as far as known.
+    pub(super) fn let_by(&mut self, f: DyadPtr, through: LetThrough<'a>) {
+        self.let_through.entry(f).or_default().push(through);
+    }
+
+    /// The uses `f`, being read, holds that were let through.
+    pub(super) fn let_through(&self, f: DyadPtr) -> Vec<LetThrough<'a>> {
+        self.let_through.get(&f).cloned().unwrap_or_default()
     }
 
     /// The function `f` stands no sooner than, where the body of `f` has ended and awaits one.

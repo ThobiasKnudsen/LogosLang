@@ -1063,7 +1063,7 @@ pub(crate) struct Holder {
     pub kept_pointer: bool,
 }
 
-/// The last step to a place. Two of one kind that differ never lead to one place.
+/// The last step to a place. Two that differ never lead to one place, as far as each is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LastStep {
     /// None: a declared name's own place, which lies in no other value.
@@ -1081,7 +1081,8 @@ impl LastStep {
             (Field(field), Field(of)) => field != of,
             (Element(Some(index)), Element(Some(of))) => index != of,
             (Name, step) | (step, Name) => step != Name,
-            _ => false,
+            (Field(_), Element(_)) | (Element(_), Field(_)) => true,
+            (Element(_), Element(_)) => false,
         }
     }
 }
@@ -1100,6 +1101,8 @@ pub(crate) struct Holders {
     pub written: Vec<DyadPtr>,
     /// The last step to the value itself, where it is known here.
     pub last: Option<LastStep>,
+    /// Whether more than one path leads to the value, so the last of the holders may lie on one.
+    pub forks: bool,
 }
 
 impl Holders {
@@ -1169,10 +1172,8 @@ unsafe fn last_step(ends: &mut Ends, types: &Core, node: DyadPtr) -> Option<Last
         at = types.through(place);
     }
     if dyad::ty(at) == types.binding_ {
-        // A parameter may stand for any place, and a borrowing name for the one it borrows.
-        let own = types.denoted(at).storage.is_some()
-            && !drop_model::is_parameter(types, at)
-            && !drop_model::only_borrows(types, at);
+        // A parameter may stand for any place.
+        let own = types.denoted(at).storage.is_some() && !drop_model::is_parameter(types, at);
         return own.then_some(LastStep::Name);
     }
     let (at, call) = match place_by(types, at, |f| ends.of(types, f))? {
@@ -1269,13 +1270,14 @@ unsafe fn walk(
         };
         // The end of a value held by its address ends the memory of each part of it, whatever that
         // part owns.
-        let owns = |ty| owned.map(|owned| owned || super::drop_model::holds_by_address(types, ty));
+        let owns = |ty| owned.map(|owned| owned || super::by_copy::shares(types, ty));
         let owned = match step {
             Step::Node(at) => owns(super::gate::under(output_type(types, at))),
             Step::Pointee(_) => owned,
         };
         let on = |step| At { step, owned };
         if let Some(found) = found.as_deref_mut() {
+            found.forks |= !todo.is_empty();
             if let Step::Node(at) = step {
                 let ty = super::gate::under(output_type(types, at));
                 if owned == Some(true) {
@@ -1342,7 +1344,7 @@ unsafe fn walk(
                         if let Some(found) = found.as_deref_mut().filter(|_| body == 0) {
                             if let Some(Step::Pointee(pointer)) = from {
                                 for record in folded_records(types, at, pointer) {
-                                    if owns(record) == Some(true) {
+                                    if owned == Some(true) {
                                         bodies.meet(body, Met::Holder(record));
                                         found.take(&mut bodies.all[0]);
                                     }
@@ -1493,6 +1495,19 @@ pub(crate) unsafe fn run_ahead(types: &Core, node: DyadPtr) -> Option<Vec<Ahead>
     }
     ahead.extend(arguments.into_iter().rev());
     Some(ahead)
+}
+
+/// Whether the path `node` reads a value another place holds before the arguments that follow it
+/// run, so what those end it has already read ([`run_ahead`]).
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn reads_ahead(types: &Core, node: DyadPtr) -> bool {
+    let lent = |node| !super::by_copy::is_own_copy(types, node);
+    match run_ahead(types, node) {
+        None => lent(node),
+        Some(ahead) => ahead.iter().any(|step| matches!(*step, Ahead::Value(at) if lent(at))),
+    }
 }
 
 /// What `at`, a node on the path to a place, finds its own place through: what it hands on, the
