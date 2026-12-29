@@ -480,9 +480,8 @@ impl<'a> Parser<'a> {
             });
         }
         with.extend(args);
-        if self.takes_this(f) {
-            self.refuse_ended_under(f, name, left.start, &with)?;
-        }
+        let receives = self.takes_this(f);
+        self.refuse_ended(&in_use::Calls { callee: f, name, at: left.start, receives }, &with)?;
         if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }
@@ -1928,6 +1927,10 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if let Some(key) = key.filter(|_| consumed == 0) {
+            // SAFETY: `node` is the read just built and `key` the index right of it.
+            unsafe { self.refuse_ended_by_index(node, key, left.start) }?;
+        }
         let node = if writes || dotted {
             node
         } else {
@@ -2160,11 +2163,17 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the bracket at `tape`'s center is a `[` right after a value, which reads an element
-    /// of it as it is lexed, as a call reads its arguments; a fresh spelling to its left is a
-    /// member name after `.`, never a value.
+    /// of it as it is lexed, as a call reads its arguments.
     pub(super) fn reads_element(&self, tape: &ParsingTape) -> bool {
         let square = tape.at(0).is_some_and(|c| self.cell_identity(c) == self.types.open_sq_);
-        square && tape.at(-1).is_some_and(|l| !l.is_fresh(self.types) && self.is_operand_cell(l))
+        square && self.indexed_cell(tape).is_some_and(|left| self.is_operand_cell(left))
+    }
+
+    /// The cell a `[` at `tape`'s center indexes: none after a member's name, whose index the
+    /// member's own read asks, nor after a spelling nothing has declared.
+    fn indexed_cell<'t>(&self, tape: &'t ParsingTape) -> Option<&'t Cell> {
+        let member = tape.at(-2).is_some_and(|c| c.reads_member(self.types));
+        tape.at(-1).filter(|left| !member && !left.is_fresh(self.types))
     }
 
     /// `[` is `(` in square brackets: the interior parsed as any bracket's,
@@ -2178,6 +2187,10 @@ impl<'a> Parser<'a> {
         let (scope, key) = self.parse_block(true, LinesEnd::Closer)?;
         let key = key.value(self.types);
         self.take_closer(self.types.open_sq_)?;
+        if let Some(left) = self.indexed_cell(tape) {
+            // SAFETY: a cell's value and `key` are reduced dyads from the store.
+            unsafe { self.refuse_ended_by_index(left.value(self.types), key, left.start) }?;
+        }
         // An index right after a tape value is the element read, a slot node
         // the identity to its left owns; after a `.` it stays a passive cell.
         if self.reads_element(tape) {
@@ -2410,6 +2423,7 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         self.check_capture(node)?;
         self.hear_address(place);
+        self.note_address(place);
         let types = self.types;
         crate::identities::pointer::build_address(
             self.rt.store,
@@ -2438,6 +2452,7 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         self.check_capture(node)?;
         self.hear_address(place);
+        self.note_address(place);
         let types = self.types;
         let pointer = crate::identities::pointer::make_pointer_type(self.rt.store, types, pointee)
             .map_err(ParseError::Run)?;
@@ -2654,9 +2669,7 @@ impl<'a> Parser<'a> {
         let Some((nstart, nlen)) = member else {
             return Err(ParseError::ExpectedField);
         };
-        let dotted = self.cell_at(tape, 2)?.is_some_and(|c| {
-            !c.constructed && self.types.reads_member(Some(self.cell_identity(&c)))
-        });
+        let dotted = self.cell_at(tape, 2)?.is_some_and(|c| c.reads_member(self.types));
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.
         let from = left.reached;

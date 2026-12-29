@@ -1344,7 +1344,7 @@ pub(crate) unsafe fn constant_value(
 
 /// # Safety
 /// As [`constant_value`].
-unsafe fn constant_of(types: &Core, cell: DyadPtr, ty: DyadPtr) -> Option<i64> {
+pub(super) unsafe fn constant_of(types: &Core, cell: DyadPtr, ty: DyadPtr) -> Option<i64> {
     use super::numtype::{apply_cast, of_type_node, read_scalar};
     use super::read::{place_layout, Read};
     if ty == types.type_ {

@@ -255,6 +255,7 @@ fn write_into(
     unsafe {
         if place.root.is_null() && dyad::ty(target) == types.binding_ {
             p.note_function_write(target, handed, at)?;
+            p.note_parameter_shares(target, value)?;
         }
     }
     let node = build_store(p.store(), types, id, target, value)?;

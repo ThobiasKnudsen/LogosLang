@@ -1812,6 +1812,9 @@ impl<'a> Parser<'a> {
                 return Ok(held);
             }
             let stood = dyad_place::stable(self.rt.store, types, held);
+            if stood != held {
+                self.cx.lists.stands_for(stood, node);
+            }
             if stood == held || !ends {
                 return Ok(stood);
             }
@@ -1840,11 +1843,13 @@ impl<'a> Parser<'a> {
                 (Some(stood), ran::word_in(carry, stood))
             }
         };
-        match stood {
-            Some(stood) if !ends && given == out => Ok(stood),
-            _ if ends => Ok(self.stand_ran(word, given)),
-            _ => Ok(ran::build(self.rt.store, types, word, false, given)),
-        }
+        let stood = match stood {
+            Some(stood) if !ends && given == out => stood,
+            _ if ends => self.stand_ran(word, given),
+            _ => ran::build(self.rt.store, types, word, false, given),
+        };
+        self.cx.lists.stands_for(stood, node);
+        Ok(stood)
     }
 
     /// A `ran` node of `out` giving `word`, a value with an end of its own the pass ran early,
@@ -2429,7 +2434,7 @@ impl<'a> Parser<'a> {
     /// function's [`EFFECT_UNSEEN`].
     pub(crate) fn note_unseen(&mut self) {
         self.note_effect_bits(EFFECT_UNSEEN);
-        self.note_fact(Fact::Moves(Moves::UNKNOWN));
+        self.note_moves(Moves::UNKNOWN);
     }
 
     fn note_effect_bits(&mut self, bits: u64) {
@@ -2451,7 +2456,7 @@ impl<'a> Parser<'a> {
         let bits = if through_place { EFFECT_RUNS | EFFECT_UNSEEN } else { fn_effect(callee) };
         self.note_effect_bits(bits);
         if through_place && !self.is_own_function_place(callee) {
-            self.note_fact(Fact::Moves(Moves::UNKNOWN));
+            self.note_moves(Moves::UNKNOWN);
         }
         let awaited = self.await_facts(callee, facts::EFFECT | facts::MOVES);
         self.note_moves_through(callee, hands, awaited);
