@@ -16668,7 +16668,8 @@ fn a_list_ends_once_with_the_place_that_holds_it() {
     }
     let cases = [
         ("BAGS, d = d, print «{d[0].n}», print «end»", "freed 1|1|end|freed 1"),
-        // Handed to a `mut` parameter, the list stays the caller's, whatever is written there.
+        // Handed to a `mut` parameter, the list stays the caller's, whatever is written there. The
+        // parameter does not end the list written into it: stand-in for #256.
         (
             "f := fn (d := mut dyad) -> void ( d.append(bag (2)), d = vec bag [bag (3)] ), \
              BAGS, f(d), print «end {d.size}»",
