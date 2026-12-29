@@ -1050,7 +1050,7 @@ impl Bodies {
 /// # Safety
 /// As `place_of`.
 pub(crate) unsafe fn unheld(ends: &mut Ends, types: &Core, node: DyadPtr) -> Option<Unheld> {
-    walk(ends, types, node, None)
+    walk(ends, types, Step::Node(node), None)
 }
 
 /// A place whose end or new value ends the memory a value lies in.
@@ -1093,6 +1093,15 @@ impl Holders {
     }
 }
 
+/// Whether `root`, one of [`Holders::roots`], may stand for a place some other name holds: what a
+/// pointer that only borrows points at, or what a call was given for a parameter.
+///
+/// # Safety
+/// `root` must be null or a binding from the store.
+pub(crate) unsafe fn stands_for_any(types: &Core, root: DyadPtr) -> bool {
+    root.is_null() || super::drop_model::is_parameter(types, root)
+}
+
 /// What holds the memory the value `node` lies in, by the steps [`unheld`] takes; empty for a
 /// value nothing holds, which no other code reaches.
 ///
@@ -1100,8 +1109,49 @@ impl Holders {
 /// As `place_of`.
 pub(crate) unsafe fn holders(ends: &mut Ends, types: &Core, node: DyadPtr) -> Holders {
     let mut found = Holders::default();
-    walk(ends, types, node, Some(&mut found));
+    walk(ends, types, Step::Node(node), Some(&mut found));
     found
+}
+
+/// [`holders`] of the value the address `pointer` gives points at.
+///
+/// # Safety
+/// `pointer` must be a reduced dyad from the store whose type is a pointer type.
+pub(crate) unsafe fn holders_at(ends: &mut Ends, types: &Core, pointer: DyadPtr) -> Holders {
+    let mut found = Holders::default();
+    walk(ends, types, Step::Pointee(pointer), Some(&mut found));
+    found
+}
+
+/// What holds what the address `pointer`, one of [`addresses_kept`], gives points at; `None` where
+/// nothing says where it points.
+///
+/// # Safety
+/// As [`holders_at`].
+pub(crate) unsafe fn may_hold(
+    ends: &mut Ends,
+    types: &Core,
+    mut pointer: DyadPtr,
+) -> Option<Holders> {
+    loop {
+        // A slot gives the address it was given.
+        while let Some(given) = super::slots::enters_from(types, pointer) {
+            pointer = given;
+        }
+        let holders = holders_at(ends, types, pointer);
+        if !holders.within.is_empty() || !holders.roots.contains(&std::ptr::null_mut()) {
+            return Some(holders);
+        }
+        // A call whose body gives a pointer it was handed points where that one does.
+        let (call, callee) = called(types, pointer)?;
+        let call = call_end(call, callee, |f| ends.of(types, f))?;
+        let gives = super::binary::step_base(types, call.end.tail);
+        if dyad::ty(gives) != types.binding_ || super::gate::name_has(types, gives, types.mut_) {
+            return None;
+        }
+        let Step::Node(handed) = call.handed_to(types, gives)? else { return None };
+        pointer = handed;
+    }
 }
 
 /// Where the borrowed `pointer` points, where the line that made it says so: what `&` lent, or
@@ -1137,7 +1187,7 @@ unsafe fn made_of(types: &Core, name: DyadPtr) -> Option<DyadPtr> {
 unsafe fn walk(
     ends: &mut Ends,
     types: &Core,
-    node: DyadPtr,
+    step: Step,
     mut found: Option<&mut Holders>,
 ) -> Option<Unheld> {
     let mut bodies = Bodies {
@@ -1146,7 +1196,7 @@ unsafe fn walk(
         at: HashMap::new(),
         unread: false,
     };
-    let start = At { step: Step::Node(node), owned: found.is_some().then_some(false) };
+    let start = At { step, owned: found.is_some().then_some(false) };
     let mut todo = vec![(0, start, Unheld::Value)];
     while let Some((body, At { step, owned }, end)) = todo.pop() {
         #[cfg(test)]
@@ -1286,7 +1336,8 @@ unsafe fn folded_records(types: &Core, at: DyadPtr, pointer: DyadPtr) -> Vec<Dya
         if bindings.contains(&field) {
             break;
         }
-        // The fields lie in the order of their bytes, and an empty one holds no field.
+        // Of the fields that start there or before, the last as written: with `offset` they may
+        // overlay or stand out of order, and another may be the one meant.
         let Some((step, byte)) = instance::field_offsets(ty).filter(|f| f.1 <= offset).last()
         else {
             break;
@@ -1320,47 +1371,152 @@ unsafe fn read_from(types: &Core, at: DyadPtr) -> Option<Step> {
 /// What the path to a place runs before the place is found.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Ahead {
-    /// A node run for its value: a map's key, or the value the path starts from.
+    /// A node run for its value: a map's key, how far a pointer steps, or the value the path starts
+    /// from.
     Value(DyadPtr),
     /// A call of a finder, whose arguments but its receiver are run.
     Arguments { call: DyadPtr, finder: DyadPtr },
 }
 
-/// What the path `node` runs before its place is found, in the order it runs: the keys, the value
-/// it starts from and the indexes. A name, a field and what a pointer in a place points at are
-/// read as the place is found, and a call the program wrote for a place runs its body there
-/// (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]). `None` where `node` is itself the
-/// value a path would start from, which no place holds.
+/// A path to a place: what runs before the place is found, or what that gave, a `T` for each, in
+/// the order it runs.
+pub(crate) struct Path<T> {
+    pub ahead: Vec<T>,
+    /// The outermost step whose running shows, which runs once after all of `ahead`, and which of
+    /// `ahead` it takes. The path goes on from the address it gives, wherever the place lies by
+    /// then.
+    pub once: Option<(DyadPtr, std::ops::Range<usize>)>,
+}
+
+/// What the path `node` runs before its place is found: the keys, the value it starts from, the
+/// indexes and how far each `p + k` steps. A name, a field and what a pointer in a place points at
+/// are read as the place is found, and a call the program wrote for a place runs its body there
+/// (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]). `ran` says which node of the path gave
+/// its value already, and `shows` which function does what a caller sees. `None` where `node` is
+/// itself the value a path would start from, which no place holds.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-pub(crate) unsafe fn run_ahead(types: &Core, node: DyadPtr) -> Option<Vec<Ahead>> {
-    let (mut ahead, mut arguments) = (Vec::new(), Vec::new());
+pub(crate) unsafe fn path_of(
+    types: &Core,
+    node: DyadPtr,
+    ran: impl Fn(DyadPtr) -> bool,
+    shows: impl Fn(DyadPtr) -> bool,
+) -> Option<Path<Ahead>> {
+    if dyad::ty(node) == types.binding_ && types.is_storage(node) {
+        return Some(Path { ahead: Vec::new(), once: None });
+    }
+    let (mut ahead, mut arguments, mut once) = (Vec::new(), Vec::new(), None);
     let whole = super::scope::value_node(types, node);
     let mut next = Some(node);
     while let Some(node) = next {
         let at = super::scope::value_node(types, node);
+        if ran(at) {
+            ahead.push(Ahead::Value(at));
+            break;
+        }
         next = goes_on_in(types, at);
         if dyad::ty(at) == types.hashmap.get {
             ahead.push(Ahead::Value(super::hashmap::key_of(at)));
         }
+        let above = (at, ahead.len(), arguments.len());
         if next.is_some() {
+            if super::slots::run_by(types, at).is_some_and(&shows) {
+                once.get_or_insert(above);
+            }
             continue;
         }
-        match read_kind(types, at) {
-            Read::Executable(Dispatch::Call(finder)) if crate::parse::is_finder(finder) => {
+        let Read::Executable(does) = read_kind(types, at) else { continue };
+        if let Some((pointer, bytes)) = super::binary::step_of(types, at) {
+            if matches!(read_kind(types, bytes), Read::Executable(_)) {
+                arguments.push(Ahead::Value(bytes));
+            }
+            next = Some(pointer);
+            continue;
+        }
+        match does {
+            Dispatch::Call(finder) if crate::parse::is_finder(finder) => {
+                if shows(crate::parse::found_by(finder)) || is_handed_address(types, at, finder) {
+                    once.get_or_insert(above);
+                }
                 arguments.push(Ahead::Arguments { call: at, finder });
                 if super::is_receiver(finder, 0) {
                     next = Some(*(dyad::value(at) as *const DyadPtr));
                 }
             }
-            Read::Executable(_) if at == whole => return None,
-            Read::Executable(_) => ahead.push(Ahead::Value(at)),
+            _ if at == whole => return None,
+            _ => ahead.push(Ahead::Value(at)),
+        }
+    }
+    let all = ahead.len() + arguments.len();
+    ahead.extend(arguments.into_iter().rev());
+    Some(Path { ahead, once: once.map(|(at, from, above)| (at, from..all - above)) })
+}
+
+/// Whether the call `call` of `finder` hands it, besides the value it is called on, what may hold
+/// an address, which it may then give again whatever moved: anything but a number or a text.
+///
+/// # Safety
+/// `call` must be a call of the finder `finder` from the store.
+unsafe fn is_handed_address(types: &Core, call: DyadPtr, finder: DyadPtr) -> bool {
+    use super::numtype::{is_pointer_type, is_scalar_type};
+    let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
+    args.iter().skip(usize::from(super::is_receiver(finder, 0))).any(|&arg| {
+        let ty = super::gate::under(output_type(types, arg));
+        ty != types.string_ && (!is_scalar_type(ty) || is_pointer_type(ty))
+    })
+}
+
+/// The addresses the path `node` runs once for, or that a function which is no method gives from
+/// where nothing says, and goes on from wherever its place lies by then. `shows` is as
+/// [`path_of`] takes it. `None` where that gives none.
+///
+/// # Safety
+/// As [`path_of`].
+pub(crate) unsafe fn addresses_kept(
+    ends: &mut Ends,
+    types: &Core,
+    node: DyadPtr,
+    shows: impl Fn(DyadPtr) -> bool,
+) -> Option<Vec<DyadPtr>> {
+    let path = path_of(types, node, |_| false, shows)?;
+    if let Some((call, _)) = path.once {
+        return Some(vec![call]);
+    }
+    let mut kept = Vec::new();
+    for ahead in path.ahead {
+        match ahead {
+            Ahead::Value(v) if super::numtype::is_pointer_type(output_type(types, v)) => {
+                kept.push(v);
+            }
+            Ahead::Arguments { call, finder }
+                if !super::is_receiver(finder, 0) && may_hold(ends, types, call).is_none() =>
+            {
+                kept.push(call);
+            }
             _ => {}
         }
     }
-    ahead.extend(arguments.into_iter().rev());
-    Some(ahead)
+    Some(kept)
+}
+
+/// Whether following the path `node` again finds its place wherever it lies by then, `holders` being
+/// what [`holders`] gives for it, and `shows` as [`path_of`] takes it: the path starts at a name
+/// whose own place it is, and no step goes through an address that the program took, which a place
+/// keeps or a call gave.
+///
+/// # Safety
+/// As `place_of`.
+pub(crate) unsafe fn is_found_again(
+    ends: &mut Ends,
+    types: &Core,
+    node: DyadPtr,
+    holders: &Holders,
+    shows: impl Fn(DyadPtr) -> bool,
+) -> bool {
+    !holders.kept_pointer
+        && !holders.roots.iter().any(|&root| stands_for_any(types, root))
+        && addresses_kept(ends, types, node, shows).is_some_and(|kept| kept.is_empty())
 }
 
 /// What `at`, a node on the path to a place, finds its own place through: what it hands on, the

@@ -16,7 +16,7 @@ use crate::identities::by_copy;
 use crate::identities::cranelift::way_out::WayOut;
 use crate::identities::meta::{self, WrittenFields};
 use crate::identities::numtype::NumType;
-use crate::identities::read::{denoted_kind, Dispatch, Read};
+use crate::identities::read::{denoted_kind, Dispatch, Path, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
 
 #[cfg(test)]
@@ -595,8 +595,9 @@ pub struct Runtime<'a> {
 }
 
 /// What a node of a path gave when it ran ahead of the path's place
-/// ([`crate::identities::read::run_ahead`]).
-enum Ran {
+/// ([`crate::identities::read::path_of`]).
+#[derive(Clone)]
+pub(crate) enum Ran {
     Value(i64),
     /// The argument block of a finder's call, its receiver not found yet.
     Arguments(Vec<i64>),
@@ -1886,19 +1887,43 @@ impl<'a> Runtime<'a> {
     ///
     /// # Safety
     /// `receiver` must be a reduced dyad from the store.
-    unsafe fn run_ahead(
+    pub(crate) unsafe fn run_ahead(
         &mut self,
         receiver: DyadPtr,
     ) -> Result<Option<Vec<(DyadPtr, Ran)>>, RunError> {
-        use crate::identities::read::{run_ahead, Ahead};
-        let Some(steps) = run_ahead(self.types, receiver) else {
-            return Ok(None);
+        match self.path_of(receiver) {
+            Some(path) => self.run_steps(path.ahead).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// # Safety
+    /// As [`Self::run_ahead`].
+    unsafe fn path_of(&self, place: DyadPtr) -> Option<Path<crate::identities::read::Ahead>> {
+        let ran = |node| {
+            let node = self.types.through(node);
+            self.ahead.iter().any(|(of, ran)| *of == node && matches!(ran, Ran::Value(_)))
         };
+        let shows = |f| crate::parse::fn_effect(f) != 0;
+        crate::identities::read::path_of(self.types, place, ran, shows)
+    }
+
+    /// # Safety
+    /// `steps` must be what a path from the store runs before its place is found.
+    unsafe fn run_steps(
+        &mut self,
+        steps: Vec<crate::identities::read::Ahead>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
+        use crate::identities::read::Ahead;
         let mut ran = Vec::new();
         for step in steps {
             ran.push(match step {
                 Ahead::Value(node) => (self.types.through(node), Ran::Value(self.run(node)?)),
                 Ahead::Arguments { call, finder } => {
+                    if let Some(values) = self.ran_arguments(call) {
+                        ran.push((call, Ran::Arguments(values)));
+                        continue;
+                    }
                     let block = by_copy::block(self.types, finder);
                     let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
                     let mut values = vec![0i64; block.words];
@@ -1910,12 +1935,48 @@ impl<'a> Runtime<'a> {
                 }
             });
         }
-        Ok(Some(ran))
+        Ok(ran)
+    }
+
+    /// Runs what the path `place` runs before the step that runs once, for [`Self::run_once`]: for a
+    /// value that no place holds, that value.
+    ///
+    /// # Safety
+    /// As [`Self::run_ahead`].
+    pub(crate) unsafe fn run_path(
+        &mut self,
+        place: DyadPtr,
+    ) -> Result<Path<(DyadPtr, Ran)>, RunError> {
+        if let Some(path) = self.path_of(place) {
+            return Ok(Path { ahead: self.run_steps(path.ahead)?, once: path.once });
+        }
+        let value = crate::identities::scope::value_node(self.types, place);
+        let ran = (self.types.through(value), Ran::Value(self.run(value)?));
+        Ok(Path { ahead: vec![ran], once: None })
+    }
+
+    /// Runs the step of `path` that runs once, so [`Self::with_ahead`] finds the place as often as a
+    /// write asks.
+    ///
+    /// # Safety
+    /// `path` must come from [`Self::run_path`].
+    pub(crate) unsafe fn run_once(
+        &mut self,
+        path: Path<(DyadPtr, Ran)>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
+        let Path { mut ahead, once } = path;
+        if let Some((step, takes)) = once {
+            let taken = ahead.drain(takes).collect();
+            // SAFETY: the step is a node of the path, from the store.
+            let gave = self.with_ahead(taken, |rt| unsafe { rt.run(step) })?;
+            ahead.push((self.types.through(step), Ran::Value(gave)));
+        }
+        Ok(ahead)
     }
 
     /// Runs `find`, which finds the place whose path ran `ahead`: each node of it takes what it
     /// gave then.
-    fn with_ahead<T>(
+    pub(crate) fn with_ahead<T>(
         &mut self,
         ahead: Vec<(DyadPtr, Ran)>,
         find: impl FnOnce(&mut Self) -> Result<T, RunError>,

@@ -1645,6 +1645,8 @@ impl<'a> Parser<'a> {
         let at = (binding, hole::type_in(field), instance::field_byte(binding));
         let of = (ty, member as u64);
         let built = crate::identities::slots::build_field(self.rt.store, types, lhs, of, slots, at);
+        // SAFETY: a slot is null or a function from the store.
+        unsafe { self.note_call_effect(slots[0], Hands::Unknown) };
         built.map(Some).map_err(ParseError::Run)
     }
 
@@ -1925,8 +1927,14 @@ impl<'a> Parser<'a> {
                 let mut selected = Vec::new();
                 crate::identities::union::select_along(self.types, node, &mut selected);
                 selected.extend(crate::identities::slots::writes_along(self.types, node));
+                for &union in &selected {
+                    self.refuse_ended_address(union, left.start)?;
+                }
                 for union in selected {
                     self.note_memory_ended(union);
+                }
+                for write in crate::identities::slots::written_by(self.types, node) {
+                    self.note_call_effect(write, Hands::Unknown);
                 }
             }
         }

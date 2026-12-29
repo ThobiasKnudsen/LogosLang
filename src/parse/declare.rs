@@ -1882,7 +1882,9 @@ impl<'a> Parser<'a> {
                 let place = self.place_for(binding, t, width);
                 // What it holds, now or once written, is the name's to end: `a := r` of a record
                 // whose body fills `free`, `a := own @T` and `d := dyad`.
-                match teardown_of_type(self.types, t) {
+                let ends = teardown_of_type(self.types, t);
+                self.check_end(ends).map_err(|e| self.fail_at(at, e))?;
+                match ends {
                     t if t.of_record() => self.hold_node(binding),
                     Teardown::Nothing => {}
                     _ => self.hold(binding),
