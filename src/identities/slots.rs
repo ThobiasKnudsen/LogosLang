@@ -232,7 +232,7 @@ pub(crate) unsafe fn read_from(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
 
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-unsafe fn is_member_step(types: &Core, node: DyadPtr) -> bool {
+pub(super) unsafe fn is_member_step(types: &Core, node: DyadPtr) -> bool {
     dyad::ty(node) == types.deref_ && dyad::ty(pointer::deref_parts(node).0) == types.union.member
 }
 
