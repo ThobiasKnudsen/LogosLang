@@ -26463,6 +26463,13 @@ fn x_free_runs_the_teardown_and_ends_x() {
         format!("{array}, {BOX}, x := box (1, 2), arr := array boxed [move x], arr[0].free(), print «after»"),
         "free\nafter\n",
     ));
+    runs.push((
+        format!(
+            "{array}, {BOX}, g := fn () -> i32 ( x := box (1, 2), \
+             arr := array boxed [move x], arr[0].free(), 1 ), g.compile(), g()"
+        ),
+        "free\n1\n",
+    ));
     assert_runs(&runs);
     assert_refused(&[
         (format!("{RECORD}, a := bag (1), a.free(), print «{{a.n}}»").as_str(), "`a` is dead here"),
@@ -26470,14 +26477,6 @@ fn x_free_runs_the_teardown_and_ends_x() {
             format!("{RECORD}, a := bag (1), i := mut 0, while i < 1 ( a.free(), i = i + 1 ), 0")
                 .as_str(),
             "move or free of a name declared outside this loop or function body",
-        ),
-        (
-            format!(
-                "{array}, {BOX}, g := fn () -> i32 ( x := box (1, 2), \
-                 arr := array boxed [move x], arr[0].free(), 1 ), g.compile(), g()"
-            )
-            .as_str(),
-            "cannot be compiled yet",
         ),
     ]);
 }
@@ -27625,15 +27624,15 @@ fn free_of_an_element_runs_its_free_there_and_the_array_skips_it() {
         assert_eq!(code, Some(0), "{tail}: stderr: {stderr}");
         assert_eq!(stdout, "free\nafter\n", "{tail}");
     }
-    // A compiled body holding the cell's free declines to compile.
     for free in ["arr[0].free()", "(arr.ptr + 0)@.free()"] {
-        let g = format!(
-            "g := fn () -> i32 ( x := box (1, 2), arr := array boxed [move x], {free}, 1 )"
+        assert_bodies_run_on_any_heap(
+            &format!("{array}, {BOX}"),
+            &[(
+                true,
+                &format!("x := box (1, 2), arr := array boxed [move x], {free}, print «after»"),
+                "free\nafter\n",
+            )],
         );
-        let (code, stdout, stderr) = run_line(&format!("{array}, {BOX}, {g}, g.compile(), g()"));
-        assert_eq!(code, Some(1), "{free}: stderr: {stderr}");
-        assert!(stdout.is_empty(), "{free}: stdout: {stdout}");
-        assert!(stderr.contains("cannot be compiled yet"), "{free}: stderr: {stderr}");
     }
     // The cell is reached whatever its type, bounds check included; over `i32` nothing is freed.
     for tail in [
