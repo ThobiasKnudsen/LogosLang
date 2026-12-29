@@ -50,6 +50,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
         let alone = p.starts_line(tape);
         let node = p.parse_if(id, alone)?;
         p.if_arms_known(node, alone)?;
+        let node = p.settle(node)?;
         tape.place(node);
         Ok(crate::parse::Constructed::Placed)
     });

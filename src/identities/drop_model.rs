@@ -2108,16 +2108,23 @@ unsafe fn moved_out_at(
                 if result == dyad::ty(template) {
                     return Handed::Moved(node);
                 }
-            } else if teardown_of_type(types, result) != Teardown::Nothing
-                || super::copy::owns(types, super::gate::under(result))
-            {
-                // The callee's result type alone says it: a type whose values own memory, or a
-                // `dyad`, a node the callee made or copied for its caller.
+            } else if made_for_taker(types, result) {
                 return Handed::Moved(node);
             }
         }
     }
     not_moved(types, node)
+}
+
+/// Whether a value handed out in `result`, a call's result type or the type a line held for the
+/// run lands in, is made or copied for whoever takes it, whatever made it: that type alone says
+/// it, one whose values own memory, or a `dyad` (›A last value moves out‹ [[R66]]).
+///
+/// # Safety
+/// `result` must be null or a type node from the store.
+pub(crate) unsafe fn made_for_taker(types: &Core, result: DyadPtr) -> bool {
+    teardown_of_type(types, result) != Teardown::Nothing
+        || super::copy::owns(types, super::gate::under(result))
 }
 
 /// What `node`, whose value does not move out, hands on.
@@ -2380,8 +2387,11 @@ pub(crate) unsafe fn walk_end<A: EndAt, E>(
 /// Whether the value `node` hands on is made there (`Some(true)`) or borrowed (`Some(false)`),
 /// the same on every path that hands one on: an `if` whose arms make a value in one and borrow
 /// one in another is refused, since who owns it would show only when it runs. `None` where no
-/// path hands on a value with an end, as a copied number; a `return` hands on its operand.
-/// ›`move` and `free` are static: the parse marks the name dead‹ [[R70]].
+/// path hands on a value with an end, as a copied number; a `return` hands on its operand. It
+/// compares paths as they are written, so a copy [`settle`] put on one that borrows is that borrow,
+/// and a line held for the run, whose copy or own value its taker gets, is neither; who owns the
+/// value is [`moves_out`]'s to say. ›`move` and `free` are static: the parse marks the name dead‹
+/// [[R70]].
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -2390,6 +2400,16 @@ pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<b
     // A `return` hands its operand to the caller, not to its line, so no record says it.
     if dyad::ty(d) == types.return_ {
         return handed_ends(types, *(dyad::value(d) as *const DyadPtr));
+    }
+    // A `dyad` has no copy to hand on, so a line that lands in one makes it.
+    if dyad::ty(d) == types.waiting.line
+        && marked_own(d)
+        && super::gate::under(super::read::output_type(types, d)) != types.dyad_
+    {
+        return Ok(None);
+    }
+    if let Some(copied) = super::copy::copied(types, d) {
+        return handed_ends(types, copied);
     }
     if let Some(operands) = handed_operands(types, d) {
         let mut ends = None;
@@ -2408,6 +2428,33 @@ pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<b
         .map_or(t, |(value, _)| super::hole::type_in(value));
     Ok(has_end(types, t)
         .then(|| moves_out(types, node) && teardown_of_type(types, t) != Teardown::Nothing))
+}
+
+/// Where a path of the value the node in `slot` gives makes it for whoever takes it, every path
+/// does: one that lends hands on its copy, as a function's last value is handed back (›A last value
+/// moves out‹ [[R66]]). Written paths that differ are refused ([`handed_ends`]), so the ones that
+/// make it here are lines held for the run.
+///
+/// # Safety
+/// `slot` must hold a reduced dyad from the store that nothing has run.
+pub(crate) unsafe fn settle(
+    store: &mut Store,
+    types: &Core,
+    slot: &mut DyadPtr,
+) -> Result<(), ParseError> {
+    let (mut makes, mut lends) = (false, false);
+    super::flow::walk(types, slot, &mut |given: *mut DyadPtr| {
+        let moves = moves_out(types, *given);
+        makes |= moves;
+        lends |= !moves;
+        Ok(())
+    })?;
+    if makes && lends {
+        super::flow::rewrite_given(types, slot, &mut |given| {
+            super::copy::taken(store, types, given).map_err(ParseError::Run)
+        })?;
+    }
+    Ok(())
 }
 
 /// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a
@@ -2823,6 +2870,21 @@ mod tests {
             Err(e) => panic!("{src}: {e:?}"),
         }
         (ran.is_ok(), p.into_runtime().live_allocs())
+    }
+
+    /// A map, which nothing ends, is no less made for its taker where a line held for the run
+    /// gives it, so it is not copied on its way out (›A last value moves out‹ [[R66]]).
+    #[test]
+    fn a_map_a_held_line_makes_is_not_copied_on_its_way_out() {
+        let live = |call: &str| {
+            run_hosted(&format!(
+                "t := mut type i32, \
+                 mm := fn (n := i32) -> hashmap i32 -> dyad ( \
+                 m := mut hashmap i32 -> dyad, m.set(1, dyad (i32 n)), m ), \
+                 h := fn (i := i32) -> hashmap i32 -> dyad ( mm(t i) ), z := {call}, 1"
+            ))
+        };
+        assert_eq!(live("h(2)"), live("mm(2)"));
     }
 
     #[test]

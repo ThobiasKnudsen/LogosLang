@@ -331,6 +331,9 @@ pub(super) struct OpenScope {
     pub(super) kept: Option<KeptValue>,
     /// The names declared here that hold a `T!`: one nothing read is refused as the scope closes.
     pub(super) fallible_names: Vec<FallibleName>,
+    /// Whether a line held for the run lands as a `catch`'s arm in it, or in a scope closed in it,
+    /// so paths joined here may each say otherwise who owns the value ([`Parser::settle`]).
+    settles: bool,
 }
 
 /// A name declared holding a `T!`, where it is written, and where a read first reached it, with
@@ -2298,6 +2301,16 @@ impl<'a> Parser<'a> {
         Ok(self.if_over(marks, [cond, then, els]))
     }
 
+    /// `node`, an `if` or a `catch`'s choice just built, each path of its value making it where a
+    /// line held for the run does ([`crate::identities::drop_model::settle`]).
+    pub(crate) fn settle(&mut self, mut node: DyadPtr) -> Result<DyadPtr, ParseError> {
+        if self.cx.open.last().is_some_and(|open| open.settles) {
+            // SAFETY: `node` was just built over reduced dyads, and nothing has run it.
+            unsafe { crate::identities::drop_model::settle(self.rt.store, self.types, &mut node) }?;
+        }
+        Ok(node)
+    }
+
     /// `node`, an `if` just built in a body, whose arms would disagree, one making its value and
     /// another borrowing one, only over a value of a type known only when the program runs:
     /// whether they agree is known only then, so the `if` waits for the run and is parsed where its
@@ -2495,6 +2508,7 @@ impl<'a> Parser<'a> {
             unsafe { union::build_member(self.rt.store, types, read, fallible, value, access) }
                 .map_err(ParseError::Run)?;
         let choice = self.if_over(marks, [holds, arm, given]);
+        let choice = self.settle(choice)?;
         Ok(catch::build(self.rt.store, types, first, choice, ty))
     }
 
@@ -2573,13 +2587,23 @@ impl<'a> Parser<'a> {
     }
 
     /// `arm`, read at `at`, each node that gives its value landed in `ty`, as a function's result
-    /// lands in its `->` type; every path through it gives one or leaves.
+    /// lands in its `->` type; every path through it gives one or leaves. A line held for the run
+    /// lands in a pointer that only lends, whether `ty` owns or not: no copy stands in for a pointer
+    /// the line borrows, so who owns it would show only when it runs.
     fn land_arm(&mut self, arm: DyadPtr, ty: DyadPtr, at: usize) -> Result<DyadPtr, ParseError> {
+        use crate::identities::{numtype, pointer, waiting};
         let (store, types) = (&mut *self.rt.store, self.types);
         let mut arm = arm;
         // SAFETY: `arm` is the reduced dyad just parsed; `ty` is a type node from the store.
         let flow = unsafe {
-            crate::identities::waiting::lands_in(types, arm, ty);
+            let held_into = if numtype::is_pointer_type(ty) {
+                pointer::make_pointer_type(store, types, numtype::gated_pointee_of(ty))
+                    .map_err(ParseError::Run)?
+            } else {
+                ty
+            };
+            let held = waiting::lands_in(types, arm, held_into);
+            self.cx.open.last_mut().expect("a line is read in an open scope").settles |= held;
             flow::rewrite_given(types, &mut arm, &mut |leaf| {
                 if dyad::ty(leaf) == types.waiting.line {
                     return Ok(leaf);
@@ -3802,6 +3826,18 @@ impl<'a> Parser<'a> {
         let cell = unsafe {
             crate::identities::scope::fill(self.types, scope);
             if own {
+                if closed.settles {
+                    let mut block = scope;
+                    let settled = crate::identities::drop_model::settle(
+                        self.rt.store,
+                        self.types,
+                        &mut block,
+                    );
+                    if let Err(e) = settled {
+                        self.end_after_fault(&mut closed);
+                        return Err(e);
+                    }
+                }
                 crate::identities::drop_model::keep_moved(self.types, scope);
             }
             crate::identities::scope::extend_exit(self.rt.store, array_, scope, &exit);
@@ -3832,6 +3868,7 @@ impl<'a> Parser<'a> {
             open.runs.append(&mut closed.closed_runs);
             open.runs.extend(closed.unrun.iter().flat_map(|u| &u.runs));
             open.stood.append(&mut closed.take_stood());
+            open.settles |= closed.settles;
         }
         self.close_returns(self.cx.open.len());
     }
