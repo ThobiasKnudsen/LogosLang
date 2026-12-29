@@ -16817,6 +16817,69 @@ fn a_write_through_a_dyad_place_finds_its_list_after_the_right_side_has_run() {
     }
 }
 
+/// A write into a list or a map that a `dyad` place holds goes on from what the place holds once the
+/// `free` it ran is over, where that `free` gave the place another (›`=` sits beside `:=`, and
+/// returns nothing‹ [[R277]]).
+#[test]
+fn a_write_through_a_dyad_place_finds_the_list_the_free_it_runs_put_there() {
+    let defs = |does: &str| {
+        format!(
+            "import file «./identities/vec.logos», armed := mut false, \
+             nop := fn () -> void ( print «nop» ), act := mut nop, \
+             bag := type ( n := pub mut i32, free := static pub fn () -> void ( \
+                 print «freed {{n}}», if armed ( armed = false, act() ) ) ), \
+             w := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+             mw := fn (n := i32) -> w ( t := mut w, t.b = bag (n), t ), \
+             h := type hashmap i32 -> mut dyad, d := mut dyad ?, m := mut h, e := mut h, \
+             ac := fn () -> void ( {does} ), act = ac"
+        )
+    };
+    let list = "d = vec mut w [mw(1)], armed = true";
+    let map = "e.set(1, dyad (i32 4)), m.set(1, dyad (bag (1))), d = vec mut h [m], armed = true";
+    let entry = "m.set(1, vec bag [bag (1)]), print «set», armed = true";
+    let another = "d = vec mut w [mw(5)]";
+    let rows = [
+        (
+            another,
+            list,
+            "d[0].b = bag (2), print «{d[0].b.n} {d.size}»",
+            "freed 1\nfreed 5\n2 1\nfreed 2\n",
+        ),
+        (another, list, "d = i32 0, print «{d}»", "freed 1\nfreed 5\n0\n"),
+        (
+            another,
+            list,
+            "d = vec mut w [mw(2)], print «{d[0].b.n}»",
+            "freed 1\nfreed 5\n2\nfreed 2\n",
+        ),
+        (
+            "d = vec mut h [e]",
+            map,
+            "d[0][1] = dyad (i32 5), print «{d[0][1]}»",
+            "freed 1\nfreed 1\n5\n",
+        ),
+        (
+            "d = vec mut h [e]",
+            map,
+            "d[0].set(1, dyad (i32 5)), print «{d[0][1]}»",
+            "freed 1\nfreed 1\n5\n",
+        ),
+        (
+            "for i in 10..200 ( m.set(i, i32 4) )",
+            entry,
+            "m[1] = i32 3, print «{m[1]} {m[199]}»",
+            "freed 1\nset\nfreed 1\n3 4\n",
+        ),
+    ];
+    let cases =
+        rows.map(|(does, start, write, want)| (format!("{}, {start}, {write}", defs(does)), want));
+    assert_runs_on_any_heap(&cases);
+    let (code, stdout, stderr) =
+        run_line(&format!("{}, {list}, d[0].b = bag (2)", defs("d = dyad (i32 7)")));
+    assert_eq!((code, stdout.as_str()), (Some(1), "freed 1\nfreed 2\n"), "stderr: {stderr}");
+    assert!(stderr.contains("it held a node of another type"), "stderr: {stderr}");
+}
+
 /// A value of a type with its own `parse` in a `dyad` place: naming the place runs that `parse` over
 /// the value, and what it places is read through the place each time its line runs.
 #[test]
