@@ -877,7 +877,7 @@ fn node_of(
 /// # Safety
 /// `value` must be a reduced dyad from the store.
 pub(crate) unsafe fn borrows(types: &Core, value: DyadPtr) -> bool {
-    let value = super::drop_model::under_hold(types, value);
+    let value = super::drop_model::held_value(types, value);
     super::drop_model::handed_through(types, value).into_iter().any(|node| {
         dyad::ty(node) == types.dyad_place.new_node
             && !(*(dyad::value(node) as *const DyadPtr).add(BORROWS)).is_null()
@@ -890,7 +890,23 @@ pub(crate) unsafe fn borrows(types: &Core, value: DyadPtr) -> bool {
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn held_in(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
     let slots = dyad::value(node) as *const DyadPtr;
-    (dyad::ty(node) == types.dyad_place.new_node && (*slots.add(BORROWS)).is_null()).then(|| *slots)
+    (dyad::ty(node) == types.dyad_place.new_node
+        && (*slots.add(BORROWS)).is_null()
+        && copied_made(types, node).is_none())
+    .then(|| *slots)
+}
+
+/// What gives the node that `node` copies, where `node` is a new node and that one is made there:
+/// the copy takes nothing, so the line ends what it copied.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn copied_made(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    if dyad::ty(node) != types.dyad_place.new_node {
+        return None;
+    }
+    let (value, from) = parts(node);
+    (from == types.dyad_ && is_made(types, value)).then_some(value)
 }
 
 /// The slot of a new node's `borrows` mark.
@@ -1148,7 +1164,7 @@ pub(crate) unsafe fn reached_place(types: &Core, node: DyadPtr) -> Option<DyadPt
 /// # Safety
 /// `node` must be a valid dyad from the store.
 pub(crate) unsafe fn led_to_from(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    let node = super::drop_model::under_hold(types, node);
+    let node = super::drop_model::held_value(types, node);
     if dyad::ty(node) != types.dyad_place.new_node {
         return None;
     }
@@ -1383,19 +1399,19 @@ unsafe fn copy_value(rt: &mut Runtime, held: DyadPtr) -> Result<i64, RunError> {
 
 /// The end of what a `dyad ?` place held: the node it made ends the value it holds as the
 /// value's type ends one, an owning pointer's block freed and a record's `free` run over its
-/// bytes, and is freed; a node the store holds is not.
+/// bytes, and is freed; a node the store holds is not. Gives what [`end_of_type`] gives.
 ///
 /// # Safety
 /// `word` must be 0 or the address of a live node a `dyad ?` place held.
-pub(crate) unsafe fn end(rt: &mut Runtime, word: i64) -> Result<(), RunError> {
+pub(crate) unsafe fn end(rt: &mut Runtime, word: i64) -> Result<bool, RunError> {
     let held = word as usize as DyadPtr;
     if !made(rt.store, held) {
-        return Ok(());
+        return Ok(false);
     }
     let ty = dyad::ty(held);
     let ended = match node_carry(rt.types(), ty) {
         Some(carry) => end_of_type(rt, ty, load(carry, dyad::value(held))),
-        None => Ok(()),
+        None => Ok(false),
     };
     release(rt, word);
     ended

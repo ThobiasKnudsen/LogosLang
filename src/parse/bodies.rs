@@ -526,8 +526,8 @@ pub const FN_OUTER: usize = 5;
 /// first parameter is no such value ([`takes_value`]).
 pub const FN_RECEIVER: usize = 6;
 
-/// A `u64` leaf of [`EFFECT_RUNS`] and [`EFFECT_UNSEEN`] bits; null for neither. The seed's own
-/// slot, past [`FN_FIELDS`], so no program reads it.
+/// A `u64` leaf of [`EFFECT_RUNS`], [`EFFECT_UNSEEN`] and [`EFFECT_ENDS`] bits; null for none. The
+/// seed's own slot, past [`FN_FIELDS`], so no program reads it.
 pub const FN_EFFECT: usize = 7;
 
 /// An `array` of the bindings of the writable `static`s the body declares, or null: what a call
@@ -566,6 +566,9 @@ pub const EFFECT_RUNS: u64 = 1;
 /// The body does or reads what is known only when it runs: a line parsed only then, a
 /// `type ( … )` built only then, or a call of a function that holds one.
 pub const EFFECT_UNSEEN: u64 = 2;
+
+/// The body makes a value whose end does what a caller sees, though it may hand that value on.
+pub const EFFECT_ENDS: u64 = 4;
 
 /// Refuses a value a function hands on through a pointer result, `made` as `handed_ends` reads
 /// it, that the result does not say: a borrow under an owning `@T`, or, where the result is
@@ -787,6 +790,14 @@ pub(crate) unsafe fn is_teardown(f: DyadPtr) -> bool {
 pub(crate) unsafe fn is_finder(f: DyadPtr) -> bool {
     crate::identities::meta::is_function(f)
         && !(*(dyad::value(f) as *const DyadPtr).add(FN_FINDS)).is_null()
+}
+
+/// The function the finder `f` is made of ([`FN_FINDS`]).
+///
+/// # Safety
+/// `f` must be a finder from the store.
+pub(crate) unsafe fn found_by(f: DyadPtr) -> DyadPtr {
+    *(dyad::value(f) as *const DyadPtr).add(FN_FINDS)
 }
 
 /// The [`FN_RECEIVER`] bits; `0` for anything but a built function node.
@@ -3191,6 +3202,16 @@ impl<'a> Parser<'a> {
                 out,
             ));
         }
+        // SAFETY: `call` was just built over reduced dyads, a call of `callee`.
+        unsafe {
+            let write =
+                crate::identities::hashmap::write_of_call(self.rt.store, types, callee, call)?;
+            if let Some(write) = write {
+                self.check_call_reads(callee)?;
+                self.note_call_effect(callee, Hands::Call(call));
+                return Ok(write);
+            }
+        }
         // A type-returning call resolves now, at comptime, so the result
         // flows as an ordinary type value; the outer-name check runs first,
         // since a body that reads a dead name must not run.
@@ -3975,24 +3996,36 @@ impl<'a> Parser<'a> {
     /// body reads‹ [[R71]]). What a `dyad` holds is known only at run, so its end checks nothing
     /// here. What a bracket gives, its lines made, and a name they read may have ended with it.
     pub(super) fn check_end_reads(&mut self, value: DyadPtr) -> Result<(), ParseError> {
-        use crate::identities::drop_model::{teardown_of, walk_end, AtParse, EndStep};
+        use crate::identities::drop_model::teardown_of;
         let types = self.types;
         // SAFETY: `value` is null or a reduced dyad from the store.
         let bracket = !value.is_null()
             && unsafe { dyad::ty(crate::binding::maker(types, value)) } == types.scope;
-        if value.is_null() || bracket || self.cx.dropping > 0 {
+        if value.is_null() || bracket {
             return Ok(());
         }
-        // SAFETY: `value` is a reduced dyad from the store, the teardown is its own, and a type's
-        // `free` slot holds null or a function node from the store.
-        unsafe {
-            let teardown = teardown_of(types, value);
-            self.note_end(teardown);
-            walk_end(types, teardown, AtParse, &mut |step, _| match step {
-                EndStep::Free(free) => self.check_call_reads(free),
-                EndStep::Block | EndStep::Dyad => Ok(()),
-            })
+        // SAFETY: `value` is a reduced dyad from the store and the teardown is its own.
+        unsafe { self.check_end(teardown_of(types, value)) }
+    }
+
+    /// The code being read makes a value or a place that `teardown` ends.
+    ///
+    /// # Safety
+    /// `teardown` must be an answer of `teardown_of_type` or `teardown_of`.
+    pub(super) unsafe fn check_end(
+        &mut self,
+        teardown: crate::identities::drop_model::Teardown,
+    ) -> Result<(), ParseError> {
+        use crate::identities::drop_model::{walk_end, AtParse, EndStep};
+        if self.cx.dropping > 0 {
+            return Ok(());
         }
+        self.note_end(teardown);
+        // SAFETY: a type's `free` slot holds null or a function node from the store.
+        walk_end(self.types, teardown, AtParse, &mut |step, _| match step {
+            EndStep::Free(free) => self.check_call_reads(free),
+            EndStep::Block | EndStep::Dyad => Ok(()),
+        })
     }
 
     /// `cell` was just built where the pass runs a line once it has parsed it: a node that runs,
