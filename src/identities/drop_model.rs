@@ -817,6 +817,7 @@ unsafe fn end_displaced<T>(
 ) -> Result<T, RunError> {
     let place = *(dyad::value(free) as *const DyadPtr).add(TEARDOWN_PLACE);
     let path = rt.run_path(place)?;
+    let path = rt.run_once(path)?;
     // SAFETY: the caller's contract.
     while rt.with_ahead(path.clone(), |rt| unsafe { rt.run(free) })? != 0 {}
     rt.with_ahead(path, store)
@@ -843,6 +844,7 @@ pub(crate) unsafe fn lower_store_over(
     // SAFETY: the caller's contract; `taken` is what `value` gave.
     lw.holding(value, taken, |lw| unsafe {
         let path = lw.lower_path(place)?;
+        let path = lw.lower_once(path)?;
         lw.repeat(|lw| lw.with_ahead(&path, |lw| lw.lower(free)))?;
         lw.with_ahead(&path, |lw| store(lw, taken))
     })

@@ -251,15 +251,33 @@ impl<'a> Parser<'a> {
     /// `teardown` must be an answer of `teardown_of_type` or `teardown_of`.
     pub(super) unsafe fn note_end(&mut self, teardown: drop_model::Teardown) {
         use drop_model::{walk_end, AtParse, EndStep};
+        let mut shows = false;
         let ended = walk_end(self.types, teardown, AtParse, &mut |step, _| {
             match step {
-                EndStep::Free(free) => self.note_call_moves(free, Hands::Nothing),
-                EndStep::Dyad => self.note_fact(Fact::Moves(Moves::of_dyad(self.types))),
+                EndStep::Free(free) => {
+                    shows |= self.shows(free);
+                    self.note_call_moves(free, Hands::Nothing);
+                }
+                EndStep::Dyad => {
+                    shows = true;
+                    self.note_fact(Fact::Moves(Moves::of_dyad(self.types)));
+                }
                 EndStep::Block => {}
             }
             Ok::<(), std::convert::Infallible>(())
         });
         ended.unwrap_or_else(|never| match never {});
+        if shows {
+            self.note_fact(Fact::Effect(EFFECT_ENDS));
+        }
+    }
+
+    /// Whether `f` does what a caller sees, or may come to, as far as known.
+    ///
+    /// # Safety
+    /// `f` must be a dyad from the store.
+    unsafe fn shows(&self, f: DyadPtr) -> bool {
+        fn_effect(f) != 0 || self.is_unfinished(f)
     }
 
     /// The code being read hands `value` where only it, or a function it calls, calls what is
@@ -353,7 +371,7 @@ impl<'a> Parser<'a> {
         }
         // A map's own `set` finds the map again after each `free` it runs.
         if crate::identities::hashmap::value_of_set(types, f).is_some()
-            && crate::identities::read::is_found_again(types, args[0], &holders)
+            && self.is_found_again(args[0], &holders)
         {
             return Ok(());
         }
@@ -383,6 +401,19 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// [`crate::identities::read::is_found_again`], as far as known.
+    ///
+    /// # Safety
+    /// As that function's.
+    unsafe fn is_found_again(&mut self, node: DyadPtr, holders: &Holders) -> bool {
+        use crate::identities::read;
+        let mut ends = std::mem::take(&mut self.rt.store.ends);
+        let shows = |f| self.shows(f);
+        let found = read::is_found_again(&mut ends, self.types, node, holders, shows);
+        self.rt.store.ends = ends;
+        found
+    }
+
     /// A write at `at` that ends what `place` holds is refused where the path there keeps an address
     /// and a `free` the write runs may end the memory it points into: the new value would land there.
     ///
@@ -399,7 +430,10 @@ impl<'a> Parser<'a> {
         use crate::identities::{gate, read};
         use drop_model::{walk_end, AtParse, EndStep};
         let types = self.types;
-        let kept = read::addresses_kept(types, place).unwrap_or_default();
+        let mut ends = std::mem::take(&mut self.rt.store.ends);
+        let kept = read::addresses_kept(&mut ends, types, place, |f| self.shows(f));
+        self.rt.store.ends = ends;
+        let kept = kept.unwrap_or_default();
         if kept.is_empty() {
             return Ok(());
         }
@@ -417,11 +451,8 @@ impl<'a> Parser<'a> {
                 Ok::<(), std::convert::Infallible>(())
             });
         ended.unwrap_or_else(|never| match never {});
-        let mut held = Vec::new();
         for pointer in kept {
-            held.extend(read::may_hold(&mut self.rt.store.ends, types, pointer));
-        }
-        for holders in held {
+            let holders = read::may_hold(&mut self.rt.store.ends, types, pointer);
             let anywhere = holders.is_none();
             let holders = Rc::new(holders.unwrap_or_default());
             if !anywhere && (holders.within.is_empty() || holders.roots.is_empty()) {
@@ -442,6 +473,7 @@ impl<'a> Parser<'a> {
                 if let Some(error) = self.ends_in_use(*free, &in_use, moves) {
                     return Err(self.fail_at(at, error));
                 }
+                // One that calls a function still being read may come to.
                 self.unfinished.refuse_moves(*free, in_use.clone());
             }
         }

@@ -269,8 +269,8 @@ fn write_into(
     // SAFETY: `target` is the reduced dyad of the cell to the left; `node` the write just built
     // over it.
     unsafe {
+        p.refuse_ended_address(target, place.start)?;
         if let Some(free) = super::drop_model::displaced_free(p, target)? {
-            p.refuse_ended_address(target, place.start)?;
             displace(p.store(), types, node, free);
         }
         p.note_memory_ended(target);

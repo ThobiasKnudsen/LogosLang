@@ -703,6 +703,7 @@ fn run_member(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             return enter(node, at as usize as *mut u8);
         }
         let path = rt.run_path(base)?;
+        let path = rt.run_once(path)?;
         loop {
             let at = rt.with_ahead(path.clone(), |rt| rt.run(base))? as usize as *mut u8;
             if !leave(rt, node, at)? {
@@ -761,6 +762,7 @@ fn lower_member(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> 
             return lw.call_seed(compiled_enter as *const () as usize, &[step, at]);
         }
         let path = lw.lower_path(base)?;
+        let path = lw.lower_once(path)?;
         let mut found = None;
         lw.repeat(|lw| {
             let at = lw.with_ahead(&path, |lw| lw.lower(base))?;

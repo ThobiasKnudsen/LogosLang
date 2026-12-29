@@ -16,7 +16,7 @@ use crate::identities::by_copy;
 use crate::identities::cranelift::way_out::WayOut;
 use crate::identities::meta::{self, WrittenFields};
 use crate::identities::numtype::NumType;
-use crate::identities::read::{denoted_kind, Dispatch, Read};
+use crate::identities::read::{denoted_kind, Dispatch, Path, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
 
 #[cfg(test)]
@@ -595,7 +595,7 @@ pub struct Runtime<'a> {
 }
 
 /// What a node of a path gave when it ran ahead of the path's place
-/// ([`crate::identities::read::run_ahead`]).
+/// ([`crate::identities::read::path_of`]).
 #[derive(Clone)]
 pub(crate) enum Ran {
     Value(i64),
@@ -1891,10 +1891,21 @@ impl<'a> Runtime<'a> {
         &mut self,
         receiver: DyadPtr,
     ) -> Result<Option<Vec<(DyadPtr, Ran)>>, RunError> {
-        match crate::identities::read::run_ahead(self.types, receiver) {
-            Some(steps) => self.run_steps(steps).map(Some),
+        match self.path_of(receiver) {
+            Some(path) => self.run_steps(path.ahead).map(Some),
             None => Ok(None),
         }
+    }
+
+    /// # Safety
+    /// As [`Self::run_ahead`].
+    unsafe fn path_of(&self, place: DyadPtr) -> Option<Path<crate::identities::read::Ahead>> {
+        let ran = |node| {
+            let node = self.types.through(node);
+            self.ahead.iter().any(|(of, ran)| *of == node && matches!(ran, Ran::Value(_)))
+        };
+        let shows = |f| crate::parse::fn_effect(f) != 0;
+        crate::identities::read::path_of(self.types, place, ran, shows)
     }
 
     /// # Safety
@@ -1927,20 +1938,40 @@ impl<'a> Runtime<'a> {
         Ok(ran)
     }
 
-    /// Runs what the path `place` runs once, a value that no place holds included, so
-    /// [`Self::with_ahead`] finds that place as often as a write asks.
+    /// Runs what the path `place` runs before the step that runs once, for [`Self::run_once`]: for a
+    /// value that no place holds, that value.
     ///
     /// # Safety
     /// As [`Self::run_ahead`].
     pub(crate) unsafe fn run_path(
         &mut self,
         place: DyadPtr,
-    ) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
-        if let Some(steps) = crate::identities::read::run_once(self.types, place) {
-            return self.run_steps(steps);
+    ) -> Result<Path<(DyadPtr, Ran)>, RunError> {
+        if let Some(path) = self.path_of(place) {
+            return Ok(Path { ahead: self.run_steps(path.ahead)?, once: path.once });
         }
         let value = crate::identities::scope::value_node(self.types, place);
-        Ok(vec![(self.types.through(value), Ran::Value(self.run(value)?))])
+        let ran = (self.types.through(value), Ran::Value(self.run(value)?));
+        Ok(Path { ahead: vec![ran], once: None })
+    }
+
+    /// Runs the step of `path` that runs once, so [`Self::with_ahead`] finds the place as often as a
+    /// write asks.
+    ///
+    /// # Safety
+    /// `path` must come from [`Self::run_path`].
+    pub(crate) unsafe fn run_once(
+        &mut self,
+        path: Path<(DyadPtr, Ran)>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
+        let Path { mut ahead, once } = path;
+        if let Some((step, takes)) = once {
+            let taken = ahead.drain(takes).collect();
+            // SAFETY: the step is a node of the path, from the store.
+            let gave = self.with_ahead(taken, |rt| unsafe { rt.run(step) })?;
+            ahead.push((self.types.through(step), Ran::Value(gave)));
+        }
+        Ok(ahead)
     }
 
     /// Runs `find`, which finds the place whose path ran `ahead`: each node of it takes what it

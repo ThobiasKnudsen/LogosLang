@@ -523,8 +523,8 @@ pub const FN_OUTER: usize = 5;
 /// first parameter is no such value ([`takes_value`]).
 pub const FN_RECEIVER: usize = 6;
 
-/// A `u64` leaf of [`EFFECT_RUNS`] and [`EFFECT_UNSEEN`] bits; null for neither. The seed's own
-/// slot, past [`FN_FIELDS`], so no program reads it.
+/// A `u64` leaf of [`EFFECT_RUNS`], [`EFFECT_UNSEEN`] and [`EFFECT_ENDS`] bits; null for none. The
+/// seed's own slot, past [`FN_FIELDS`], so no program reads it.
 pub const FN_EFFECT: usize = 7;
 
 /// An `array` of the bindings of the writable `static`s the body declares, or null: what a call
@@ -563,6 +563,9 @@ pub const EFFECT_RUNS: u64 = 1;
 /// The body does or reads what is known only when it runs: a line parsed only then, a
 /// `type ( … )` built only then, or a call of a function that holds one.
 pub const EFFECT_UNSEEN: u64 = 2;
+
+/// The body makes a value whose end does what a caller sees, though it may hand that value on.
+pub const EFFECT_ENDS: u64 = 4;
 
 /// Refuses a value a function hands on through a pointer result, `made` as `handed_ends` reads
 /// it, that the result does not say: a borrow under an owning `@T`, or, where the result is

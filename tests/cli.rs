@@ -39789,26 +39789,16 @@ fn a_call_on_the_way_to_a_place_a_write_ends_runs_once() {
     };
     assert_bodies_run_on_any_heap(
         &format!(
-            "{PRINTING_BAG}, h := type hashmap i32 -> mut dyad, a := mut h, b := mut h, \
-             one := dyad (bag (1)), two := dyad (bag (2)), a.set(1, one), b.set(1, two), {}, \
-             of := fn (p := @(mut h)) -> mut h ( print «of», p@ )",
-            next("h")
+            "{PRINTING_BAG}, a := mut hashmap i32 -> mut dyad, one := dyad (bag (1)), a.set(1, one), \
+             of := fn (p := @(mut hashmap i32 -> mut dyad)) -> mut hashmap i32 -> mut dyad ( \
+                 print «of», p@ )"
         ),
         &[
+            (true, "of(&a)[1] = dyad (i32 5), print «{a[1]}»", "of\nfreed 1\n5\nfreed 1\n"),
             (
                 true,
-                "next(&a, &b)[1] = dyad (i32 5), print «{calls} {a[1]} {b[1] == ?}»",
-                "freed 1\n1 5 false\nfreed 2\nfreed 1\n",
-            ),
-            (
-                true,
-                "next(&a, &b).set(1, dyad (i32 5)), print «{calls} {a[1]} {b[1] == ?}»",
-                "freed 1\n1 5 false\nfreed 2\nfreed 1\n",
-            ),
-            (
-                true,
-                "of(&a)[1] = dyad (i32 5), print «{a[1]}»",
-                "of\nfreed 1\n5\nfreed 2\nfreed 1\n",
+                "of(&a).set(1, dyad (i32 5)), print «{a[1]}»",
+                "of\nfreed 1\n5\nfreed 1\n",
             ),
         ],
     );
@@ -39832,6 +39822,75 @@ fn a_call_on_the_way_to_a_place_a_write_ends_runs_once() {
     );
 }
 
+/// The keys, the indexes and the new value a write takes run before a call on its way that runs
+/// once, so none of them moves what that call gives (›A `static` function writes the value it is
+/// called on, and respects `mut`‹ [[R239]]).
+#[test]
+fn what_a_write_takes_runs_before_the_call_on_its_way_that_runs_once() {
+    let defs = format!(
+        "{PRINTING_BAG}, w := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+         mw := fn (n := i32) -> w ( t := mut w, t.b = bag (n), t ), \
+         h := type hashmap i32 -> mut i32, \
+         lists := type ( ms := pub mut vec mut h, rows := pub mut vec mut vec mut w, \
+             pick := static pub fn (i := u64) -> mut h ( print «pick», (ms.ptr + i)@ ), \
+             row := static pub fn (i := u64) -> mut vec mut w ( print «row», (rows.ptr + i)@ ), \
+             free := static pub fn () -> void ( rows.free(), ms.free() ) ), \
+         e := mut h, e.set(1, 2), one := mw(1), es := mut vec mut w [one], none := mut vec mut w [], \
+         k := mut lists, k.ms = vec mut h [e], k.rows = vec mut vec mut w [es], \
+         more := fn () -> void ( for i in 0..9 ( k.ms.append(e), k.rows.append(none) ) ), \
+         key := fn () -> i32 ( print «key», more(), 1 ), at := fn () -> u64 ( print «at», more(), 0 ), \
+         new := fn () -> i32 ( print «new», more(), 5 ), nb := fn () -> bag ( print «new», more(), bag (5) )"
+    );
+    let map = |write: &str| format!("{write}, print «{{k.ms[0][1]}} {{k.ms.size}}»");
+    let row = |write: &str| format!("{write}, print «{{k.rows[0][0].b.n}} {{k.rows.size}}»");
+    let ends = "freed 1\nfreed 1\nfreed 1\n";
+    assert_bodies_run_on_any_heap(
+        &defs,
+        &[
+            (true, &map("k.pick(0)[key()] = 5"), &format!("key\npick\n5 10\n{ends}")),
+            (true, &map("k.pick(0)[key()] = new()"), &format!("key\nnew\npick\n5 19\n{ends}")),
+            (true, &map("k.pick(0).set(key(), new())"), &format!("key\nnew\npick\n5 19\n{ends}")),
+            (true, &map("k.pick(at()).set(1, new())"), &format!("at\nnew\npick\n5 19\n{ends}")),
+            (
+                true,
+                &row("k.row(0)[at()].b = nb()"),
+                "new\nat\nrow\nfreed 1\n5 19\nfreed 5\nfreed 1\nfreed 1\n",
+            ),
+            (
+                true,
+                &row("k.row(at())[at()].b = bag (5)"),
+                "at\nat\nrow\nfreed 1\n5 19\nfreed 5\nfreed 1\nfreed 1\n",
+            ),
+        ],
+    );
+}
+
+/// A `read` that prints runs once for a write through the field it is asked of, and a write whose
+/// `free` may move the record it is asked of is refused (›A type may fill the slots `read` and
+/// `write`, which run when one of its fields is read or written from outside; the union fills them‹
+/// [[R389]], ›`=` sits beside `:=`, and returns nothing‹ [[R277]]).
+#[test]
+fn a_read_on_the_way_to_a_place_a_write_ends_runs_once() {
+    let defs = format!(
+        "{PRINTING_BAG}, h := type hashmap i32 -> mut dyad, \
+         rec := type ( p := pub mut @(mut h), read := static fn (member := u64) -> void ( \
+             print «read» ) ), \
+         a := mut h, one := dyad (bag (1)), a.set(1, one), x := mut rec (&a), \
+         xs := mut vec mut rec [rec (&a)]"
+    );
+    assert_bodies_run_on_any_heap(
+        &defs,
+        &[
+            (true, "x.p@[1] = dyad (i32 5), print «{a[1]}»", "read\nfreed 1\n5\nfreed 1\n"),
+            (true, "x.p@.set(1, dyad (i32 5)), print «{a[1]}»", "read\nfreed 1\n5\nfreed 1\n"),
+        ],
+    );
+    let says =
+        "this write ends a `dyad`, and the `free` of what that holds may grow what holds the \
+                place it writes, which the path finds once";
+    assert_refused_on_both_tiers(&defs, says, &["xs[0].p@[1] = dyad (i32 5)"]);
+}
+
 /// A method that only finds a place in its value is asked again after the `free`, as an index is,
 /// and so is `p + k`; one that does more, or calls what may, runs once, and the write is refused
 /// where the `free` may move the place it gave (›`=` sits beside `:=`, and returns nothing‹
@@ -39848,14 +39907,36 @@ fn a_write_asks_a_method_on_its_way_again_only_where_it_finds_and_does_no_more()
              mw := fn (n := i32) -> w ( t := mut w, t.b = bag (n), t ), \
              tally := fn () -> void ( seen = seen + 1 ), \
              ix := fn () -> u64 ( print «ix», 1 ), \
+             tick := type ( n := pub mut i32, \
+                 free := static pub fn () -> void ( seen = seen + n ) ), \
+             still := type ( n := pub mut i32, \
+                 free := static pub fn () -> void ( m := n + 1 ) ), \
+             ticks := fn () -> void ( t := tick (1) ), \
+             asked := type ( n := pub mut i32, \
+                 read := static fn (member := u64) -> void ( seen = seen + 1 ) ), \
+             told := type ( n := pub mut i32, \
+                 write := static fn (member := u64) -> void ( seen = seen + 1 ) ), \
              l := type ( xs := pub mut vec mut w, \
                  pick := static pub fn (i := u64) -> mut w ( (xs.ptr + i)@ ), \
                  at_cur := static pub fn () -> mut w ( (xs.ptr + cur)@ ), \
                  say := static pub fn (i := u64) -> mut w ( print «say», (xs.ptr + i)@ ), \
                  counts := static pub fn (i := u64) -> mut w ( tally(), (xs.ptr + i)@ ), \
                  by := static pub fn (g := fn () -> void) -> mut w ( g(), (xs.ptr + 0)@ ), \
+                 ends := static pub fn (i := u64) -> mut w ( ticks(), (xs.ptr + i)@ ), \
+                 each := static pub fn (i := u64) -> mut w ( \
+                     for j in 0..1 ( t := tick (1) ), (xs.ptr + i)@ ), \
+                 node := static pub fn (i := u64) -> mut w ( \
+                     if true ( t := dyad (i32 1) ), (xs.ptr + i)@ ), \
+                 asks := static pub fn (i := u64) -> mut w ( \
+                     t := asked (1), m := t.n, (xs.ptr + i)@ ), \
+                 tells := static pub fn (i := u64) -> mut w ( \
+                     t := mut told (1), t.n = 2, (xs.ptr + i)@ ), \
+                 quiet := static pub fn (i := u64) -> mut w ( \
+                     if true ( t := still (1) ), (xs.ptr + i)@ ), \
+                 named := static pub fn (s := string) -> mut w ( (xs.ptr + 0)@ ), \
                  free := static pub fn () -> void ( xs.free() ) ), \
              g1 := mw(1), g2 := mw(2), g3 := mw(3), k := mut l, k.xs = vec mut w [g1, g2], \
+             at := fn (i := u64) -> mut w ( (k.xs.ptr + i)@ ), \
              ac := fn () -> void ( {does} ), act = ac"
         )
     };
@@ -39872,6 +39953,9 @@ fn a_write_asks_a_method_on_its_way_again_only_where_it_finds_and_does_no_more()
             (true, &writes("k.xs[0]"), &first),
             (true, &writes("k.pick(0)"), &first),
             (true, &writes("k.at_cur()"), &first),
+            (true, &writes("k.quiet(0)"), &first),
+            (true, &writes("k.named(«a»)"), &first),
+            (true, &writes("at(0)"), &first),
             (true, &writes("(k.xs.ptr + 0)@"), &first),
             (true, &writes("(k.xs.ptr + ix())@"), &second),
         ],
@@ -39888,24 +39972,58 @@ fn a_write_asks_a_method_on_its_way_again_only_where_it_finds_and_does_no_more()
     let says = "what the `free` this write runs does is not known here, and it may grow what holds \
                 the place it writes, which the path finds once, by an address it takes or a call that \
                 does more than find it: write the place by a path that only finds it, as `xs[i]` does";
-    for call in ["k.say(0)", "k.counts(0)", "k.by(tally)"] {
+    for call in [
+        "k.say(0)",
+        "k.counts(0)",
+        "k.by(tally)",
+        "k.ends(0)",
+        "k.each(0)",
+        "k.node(0)",
+        "k.asks(0)",
+        "k.tells(0)",
+    ] {
         assert_refused_on_both_tiers(&grows, says, &[&writes(call)]);
     }
     // So is one that was handed an address, whether of an element or in a name.
     let listed = |acts: &str| {
         let own = "xs := mut vec mut w [g1, g2], \
                    of := fn (p := @(mut w)) -> mut w ( print «of», p@ ), \
+                   gives := fn (p := @(mut w)) -> mut w ( p@ ), spare := mut mw(9), \
+                   any := fn (p := @(mut w)) -> mut w ( r := mut p, r = &xs[0], r@ ), \
+                   other := fn (p := mut @(mut w)) -> mut w ( p = &xs[0], p@ ), \
+                   kp := mut &xs[0], kept := fn () -> mut w ( kp@ ), \
                    more := fn () -> void ( for i in 0..4 ( xs.append(g3) ) ), act = more";
         format!("{}, {own}", defs(acts, "print «ac»"))
     };
     let of = |start: &str| format!("{start}.b = bag (7), print «{{xs[0].b.n}} {{xs.size}}»");
-    for start in ["armed = true, of(&xs[0])", "p := &xs[0], armed = true, of(p)"] {
+    for start in [
+        "armed = true, of(&xs[0])",
+        "p := &xs[0], armed = true, of(p)",
+        "armed = true, of(&of(&xs[0]))",
+        "armed = true, gives(&xs[0])",
+        "armed = true, any(&spare)",
+        "armed = true, other(&spare)",
+        "armed = true, kept()",
+    ] {
         assert_refused_on_both_tiers(&listed(acts), says, &[&of(start)]);
     }
     let ends = "freed 1\nfreed 2\nfreed 3\nfreed 2\nfreed 1\n";
     assert_bodies_run_on_any_heap(
         &listed(""),
-        &[(true, &of("of(&xs[0])"), &format!("of\nfreed 1\n7 2\nfreed 7\nfreed 2\n{ends}"))],
+        &[(
+            true,
+            &of("of(&xs[0])"),
+            &format!("of\nfreed 1\n7 2\nfreed 9\nfreed 7\nfreed 2\n{ends}"),
+        )],
+    );
+    // No list holds what a name holds.
+    let grown = "1 6\nfreed 7\nfreed 1\nfreed 2\nfreed 3\nfreed 3\nfreed 3\nfreed 3\n";
+    assert_bodies_run_on_any_heap(
+        &listed(acts),
+        &[
+            (true, &of("armed = true, of(&spare)"), &format!("of\nfreed 9\n{grown}{ends}")),
+            (true, &of("armed = true, gives(&spare)"), &format!("freed 9\n{grown}{ends}")),
+        ],
     );
     let still =
         |seen: i32| format!("freed 1\n7 2 2 {seen}\nfreed 7\nfreed 2\nfreed 3\nfreed 2\nfreed 1\n");
@@ -39915,8 +40033,60 @@ fn a_write_asks_a_method_on_its_way_again_only_where_it_finds_and_does_no_more()
             (true, &writes("k.say(0)"), &format!("say\n{}", still(0))),
             (true, &writes("k.counts(0)"), &still(1)),
             (true, &writes("k.by(tally)"), &still(1)),
+            (true, &writes("k.ends(0)"), &still(1)),
+            (true, &writes("k.each(0)"), &still(1)),
+            (true, &writes("k.asks(0)"), &still(1)),
+            (true, &writes("k.tells(0)"), &still(1)),
         ],
     );
+}
+
+/// A write is refused only where a `free` it runs may end the memory the call on its way gave a
+/// place in, and says how (›`=` sits beside `:=`, and returns nothing‹ [[R277]]).
+#[test]
+fn a_write_after_a_call_that_runs_once_is_refused_only_where_its_place_may_move() {
+    let defs = |does: &str| {
+        format!(
+            "cur := mut u64 0, is := mut vec mut i32 [1], \
+             bag := type ( ns := pub mut vec mut i32, n := pub mut i32, \
+                 free := static pub fn () -> void ( print «freed {{n}}», {does}ns.free() ) ), \
+             mb := fn (n := i32) -> bag ( t := mut bag, t.n = n, t.ns = vec mut i32 [1], t ), \
+             w := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+             mw := fn (n := i32) -> w ( t := mut w, t.b = mb(n), t ), one := mw(1), \
+             xs := mut vec mut w [one], kp := mut &xs[0], kept := fn () -> mut w ( kp@ ), \
+             say := fn (i := u64) -> mut w ( print «say», (xs.ptr + i)@ )"
+        )
+    };
+    let write = |call: &str| format!("{call}.b = mb(7), print «{{xs[0].b.n}}»");
+    let (say, kept) = (write("say(0)"), write("kept()"));
+    let after = "freed 1\n7\nfreed 7\nfreed 1\n";
+    let said = format!("freed 0\nsay\n{after}");
+    let after = format!("freed 0\n{after}");
+    // What the value itself owns, a plain name and another list lie in no list of its own.
+    for does in ["", "cur = u64 1, ", "ns.append(4), "] {
+        let rows = [(true, &*say, &*said), (true, &*kept, &*after)];
+        assert_bodies_run_on_any_heap(&defs(does), &rows);
+    }
+    let grows = defs("is.append(4), ");
+    assert_bodies_run_on_any_heap(&grows, &[(true, &say, &said)]);
+    let says =
+        "the `free` this write runs may grow what holds the place it writes, which the path \
+                finds once";
+    assert_refused_on_both_tiers(&grows, says, &[&kept]);
+    // A `dyad` that ends may be of any type.
+    let says =
+        "this write ends a `dyad`, and the `free` of what that holds may grow what holds the \
+                place it writes, which the path finds once";
+    let listed = "h := type hashmap i32 -> mut dyad, u := type union ( i := mut i32, d := mut dyad ), \
+                  e := mut h, ms := mut vec mut h [e], z := mut u, z.i = 1, us := mut vec mut u [], \
+                  us.append(z), one := dyad (i32 5), \
+                  map := fn (i := u64) -> mut h ( print «map», (ms.ptr + i)@ ), \
+                  member := fn (i := u64) -> mut u ( print «member», (us.ptr + i)@ )";
+    assert_refused_on_both_tiers(listed, says, &["map(0)[1] = one", "member(0).i = 4"]);
+    let says =
+        "`set` ends a `dyad`, and the `free` of what that holds may grow what holds the value \
+                `set` works on while it is in use";
+    assert_refused_on_both_tiers(listed, says, &["map(0).set(1, one)"]);
 }
 
 /// What the `free` of a displaced value wrote into the place is displaced too, and ends before the

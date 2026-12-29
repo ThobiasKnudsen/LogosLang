@@ -693,8 +693,8 @@ unsafe fn write(rt: &mut Runtime, node: DyadPtr, adds: bool) -> Result<i64, RunE
     };
     let word = kept_word(rt, value, v);
     if v != rt.types().dyad_ {
-        let addr =
-            rt.with_ahead(path.unwrap_or_default(), |rt| super::by_copy::record_addr(rt, map))?;
+        let ahead = path.map_or(Vec::new(), |path| path.ahead);
+        let addr = rt.with_ahead(ahead, |rt| super::by_copy::record_addr(rt, map))?;
         put(rt, addr, key, word, adds)?;
     } else if let Err(fault) = displace(rt, map, path, key, word, adds) {
         let _ = super::dyad_place::end(rt, word);
@@ -712,7 +712,7 @@ unsafe fn write(rt: &mut Runtime, node: DyadPtr, adds: bool) -> Result<i64, RunE
 unsafe fn displace(
     rt: &mut Runtime,
     map: DyadPtr,
-    path: Option<Vec<(DyadPtr, crate::run::Ran)>>,
+    path: Option<super::read::Path<(DyadPtr, crate::run::Ran)>>,
     key: i64,
     word: i64,
     adds: bool,
@@ -721,6 +721,7 @@ unsafe fn displace(
         Some(path) => path,
         None => rt.run_path(map)?,
     };
+    let path = rt.run_once(path)?;
     let addr = loop {
         let addr = rt.with_ahead(path.clone(), |rt| super::by_copy::record_addr(rt, map))?;
         if !end_displaced(rt, addr, key)? {
@@ -806,8 +807,8 @@ unsafe fn lower_write(lw: &mut Lowerer, node: DyadPtr, adds: bool) -> Result<Val
     };
     let ty = lw.node_addr(v);
     if v != lw.types().dyad_ {
-        let path = path.unwrap_or_default();
-        let addr = lw.with_ahead(&path, |lw| super::by_copy::lower_record_addr(lw, map))?;
+        let ahead = path.map_or(Vec::new(), |path| path.ahead);
+        let addr = lw.with_ahead(&ahead, |lw| super::by_copy::lower_record_addr(lw, map))?;
         lw.call_seed(entry, &[addr, key, word, ty])?;
         return Ok(lw.const_i32(0));
     }
@@ -817,6 +818,7 @@ unsafe fn lower_write(lw: &mut Lowerer, node: DyadPtr, adds: bool) -> Result<Val
             Some(path) => path,
             None => lw.lower_path(map)?,
         };
+        let path = lw.lower_once(path)?;
         let mut found = None;
         lw.repeat(|lw| {
             let addr = lw.with_ahead(&path, |lw| super::by_copy::lower_record_addr(lw, map))?;

@@ -24,7 +24,7 @@ use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::identities::cranelift::{guarded, translate};
 use crate::identities::numtype::{is_void_type, of_type_node, CmpOp, LogicOp, NumType};
-use crate::identities::read::{denoted_kind, Dispatch, Read};
+use crate::identities::read::{denoted_kind, Dispatch, Path, Read};
 use crate::identities::start::Starts;
 use crate::identities::{by_copy, mint, operand_of, operands, Operand};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER};
@@ -343,7 +343,7 @@ pub struct Lowerer<'a, 'f> {
 }
 
 /// What a node of a path gave when it was lowered ahead of the path's place
-/// ([`crate::identities::read::run_ahead`]).
+/// ([`crate::identities::read::path_of`]).
 #[derive(Clone, Copy)]
 pub(crate) enum Ran {
     Value(Value),
@@ -2253,10 +2253,21 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         &mut self,
         receiver: DyadPtr,
     ) -> Result<Option<Vec<(DyadPtr, Ran)>>, CompileError> {
-        match crate::identities::read::run_ahead(self.types, receiver) {
-            Some(steps) => self.lower_steps(steps).map(Some),
+        match self.path_of(receiver) {
+            Some(path) => self.lower_steps(path.ahead).map(Some),
             None => Ok(None),
         }
+    }
+
+    /// # Safety
+    /// As [`Self::lower_ahead`].
+    unsafe fn path_of(&self, place: DyadPtr) -> Option<Path<crate::identities::read::Ahead>> {
+        let ran = |node| {
+            let node = self.types.through(node);
+            self.ahead.iter().any(|(of, ran)| *of == node && matches!(ran, Ran::Value(_)))
+        };
+        let shows = |f| crate::parse::fn_effect(f) != 0;
+        crate::identities::read::path_of(self.types, place, ran, shows)
     }
 
     /// [`crate::run::Runtime::run_steps`]' compiled half.
@@ -2298,12 +2309,31 @@ impl<'a, 'f> Lowerer<'a, 'f> {
     pub(crate) unsafe fn lower_path(
         &mut self,
         place: DyadPtr,
-    ) -> Result<Vec<(DyadPtr, Ran)>, CompileError> {
-        if let Some(steps) = crate::identities::read::run_once(self.types, place) {
-            return self.lower_steps(steps);
+    ) -> Result<Path<(DyadPtr, Ran)>, CompileError> {
+        if let Some(path) = self.path_of(place) {
+            return Ok(Path { ahead: self.lower_steps(path.ahead)?, once: path.once });
         }
         let value = crate::identities::scope::value_node(self.types, place);
-        Ok(vec![(self.types.through(value), Ran::Value(self.lower(value)?))])
+        let ran = (self.types.through(value), Ran::Value(self.lower(value)?));
+        Ok(Path { ahead: vec![ran], once: None })
+    }
+
+    /// [`crate::run::Runtime::run_once`]'s compiled half.
+    ///
+    /// # Safety
+    /// `path` must come from [`Self::lower_path`].
+    pub(crate) unsafe fn lower_once(
+        &mut self,
+        path: Path<(DyadPtr, Ran)>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, CompileError> {
+        let Path { mut ahead, once } = path;
+        if let Some((step, takes)) = once {
+            let taken: Vec<_> = ahead.drain(takes).collect();
+            // SAFETY: the step is a node of the path, from the store.
+            let gave = self.with_ahead(&taken, |lw| unsafe { lw.lower(step) })?;
+            ahead.push((self.types.through(step), Ran::Value(gave)));
+        }
+        Ok(ahead)
     }
 
     /// Lowers `find`, which finds the place whose path was lowered as `ahead`: each node of it takes
