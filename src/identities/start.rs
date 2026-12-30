@@ -249,11 +249,12 @@ pub(crate) unsafe fn held_outside(starts: &Starts, types: &Core, node: DyadPtr) 
 
 /// What a read of the field `at` of `value`, a value of `t`, uses of the code around it: what the
 /// field's default does, which runs there where the value is a node that still holds it, or may;
-/// `None` where no default runs.
+/// `None` where no default runs, as in a `{ … }`, whose type has no record while its functions are
+/// read.
 ///
 /// # Safety
-/// `value` must be a reduced dyad from the store that gives a value of `t`, a record type with more
-/// than `at` fields.
+/// `value` must be a reduced dyad from the store that gives a value of the type `t`, and `at` the
+/// index of one of its fields.
 pub(crate) unsafe fn read_outside(
     starts: &Starts,
     types: &Core,
@@ -261,8 +262,11 @@ pub(crate) unsafe fn read_outside(
     t: DyadPtr,
     at: usize,
 ) -> Option<Outside> {
+    if !meta::is_record_type(t) || this::is_plain(t) {
+        return None;
+    }
     let default = hole::default_in(array::items(meta::record_fields_of(t))[at]);
-    if default.is_null() || this::is_plain(t) {
+    if default.is_null() {
         return None;
     }
     let written =
