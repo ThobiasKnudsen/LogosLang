@@ -119,7 +119,8 @@ enum Does {
 #[derive(Debug, Clone, Copy)]
 struct Deed {
     does: Does,
-    /// The call, or the line that waits for the run, whose run does it; null where neither does.
+    /// The call, the line that waits for the run, or the node whose defaults do it, whose run does
+    /// it; null where none does.
     by: DyadPtr,
 }
 
@@ -185,6 +186,14 @@ impl Lists {
         }
     }
 
+    /// The run of `node` does each deed noted from `from` on, those of the calls it runs too, which
+    /// other nodes share with it.
+    pub(super) fn all_done_by(&mut self, from: usize, node: DyadPtr) {
+        for deed in self.deeds.iter_mut().skip(from) {
+            deed.by = node;
+        }
+    }
+
     /// A list opens with `frames` functions open around it: what [`Self::close`] takes.
     pub(super) fn open(&mut self, frames: usize) -> Option<OpenList> {
         self.open.replace(OpenList { frames, deeds: self.deeds.len() })
@@ -236,12 +245,18 @@ enum By {
     Write { anywhere: bool },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many kept uses were asked on this thread whether a line about to run ends them.
+    pub(crate) static USES_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What a line parsed only when it runs is asked against (›A type known only when the program runs
 /// still works; what needs it is parsed when its line runs‹ [[R377]]).
 #[derive(Default)]
 pub struct KeptUses {
-    /// By the node whose run may end its memory, a call or a line that waits: each use let through
-    /// since what that may end was not known, with the function it names.
+    /// By the node whose run may end its memory, a call, a line that waits or one whose defaults run:
+    /// each use let through since what that may end was not known, with the function it names.
     uses: HashMap<DyadPtr, Vec<Kept>>,
     /// The place each copy read for one stands for. What the value owns, the copy shares.
     places: HashMap<DyadPtr, DyadPtr>,
@@ -1367,6 +1382,8 @@ impl<'a> Parser<'a> {
                 return None;
             }
             let uses = self.kept.uses.get(&node).cloned().unwrap_or_default();
+            #[cfg(test)]
+            USES_ASKED.with(|n| n.set(n.get() + uses.len()));
             for Kept { g, in_use } in uses {
                 let handed =
                     g.is_null() || matches!(in_use.by, By::Handed | By::Argument(Hands::Unknown));

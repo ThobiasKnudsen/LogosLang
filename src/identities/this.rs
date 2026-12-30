@@ -1180,7 +1180,10 @@ unsafe fn load(rt: &mut Runtime, node: DyadPtr, this: DyadPtr) -> Result<i64, Ru
     let carry = carry_of(rt.types(), ty).ok_or(RunError::NoLayout(ty))?;
     match field_at(rt, this, ops, *ops.add(5), *ops.add(3))? {
         Field::Bytes(addr, ..) => Ok(super::assign::load(carry, addr)),
-        Field::Slot(slot, k) => read_slot(rt, slot, k, ty, carry, is_fill(rt.types(), node)),
+        // The field's default, where the slot still holds it, runs for this read.
+        Field::Slot(slot, k) => rt.while_running(std::ptr::null_mut(), node, |rt| {
+            read_slot(rt, slot, k, ty, carry, is_fill(rt.types(), node))
+        }),
     }
 }
 

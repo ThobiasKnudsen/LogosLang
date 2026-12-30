@@ -43,6 +43,8 @@ pub(crate) use facts::FACT_STEPS;
 pub(crate) use fields::role_index;
 pub(crate) use in_use::Hands;
 pub use in_use::KeptUses;
+#[cfg(test)]
+pub(crate) use in_use::USES_ASKED;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
 #[cfg(test)]

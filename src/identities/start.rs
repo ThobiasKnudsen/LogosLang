@@ -194,6 +194,17 @@ impl Start {
         !self.unused.is_empty() || !self.is_nothing()
     }
 
+    /// Whether a line that waits for the run may run while the place is written.
+    fn may_wait(&self) -> bool {
+        match &self.first {
+            // A new node's slots take the defaults as they stand.
+            First::Nothing | First::EmptyMap | First::Node(_) => false,
+            First::Default(Default { outside, .. }) | First::Record { outside, .. } => {
+                outside.may_wait()
+            }
+        }
+    }
+
     /// What the defaults it starts with use of the code around them.
     ///
     /// # Safety
@@ -234,6 +245,29 @@ pub(crate) unsafe fn held_outside(starts: &Starts, types: &Core, node: DyadPtr) 
     });
     // SAFETY: a field's default is a reduced dyad from the store.
     Outside::of_all(held.map(|(_, default)| unsafe { outside_of(starts, types, default) }))
+}
+
+/// What a read of the field `at` of `value`, a value of `t`, uses of the code around it: what the
+/// field's default does, which runs there where the value is a node that still holds it, or may;
+/// `None` where no default runs.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store that gives a value of `t`, a record type with more
+/// than `at` fields.
+pub(crate) unsafe fn read_outside(
+    starts: &Starts,
+    types: &Core,
+    value: DyadPtr,
+    t: DyadPtr,
+    at: usize,
+) -> Option<Outside> {
+    let default = hole::default_in(array::items(meta::record_fields_of(t))[at]);
+    if default.is_null() || this::is_plain(t) {
+        return None;
+    }
+    let written =
+        dyad::ty(value) == t && *(dyad::value(value) as *const DyadPtr).add(at) != default;
+    (!written).then(|| outside_of(starts, types, default))
 }
 
 /// The default each field of `t` declares, null for none.
@@ -475,7 +509,7 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let at = rt.place_addr(place).ok_or(RunError::NoActivation)?;
         let start = of_type(&rt.store.starts, rt.types(), t);
         start.clear(at);
-        write(rt, at, &start)?;
+        rt.while_running(std::ptr::null_mut(), node, |rt| write(rt, at, &start))?;
     }
     Ok(0)
 }
@@ -550,7 +584,12 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         let (place, t) = parts(node);
         let start = of_type(lw.starts(), lw.types(), t);
         lower_clear(lw, At::Place(place), &start.unused)?;
-        lower_write(lw, At::Place(place), &start)?;
+        let write = |lw: &mut Lowerer| lower_write(lw, At::Place(place), &start);
+        if start.may_wait() {
+            lw.while_running(node, write)?;
+        } else {
+            write(lw)?;
+        }
     }
     Ok(lw.const_i32(0))
 }

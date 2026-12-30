@@ -39638,6 +39638,95 @@ fn a_default_that_waits_is_refused_where_it_ends_what_a_call_around_it_uses() {
     assert_runs_on_any_heap(&cases);
 }
 
+/// As [`a_default_that_waits_is_refused_where_it_ends_what_a_call_around_it_uses`], for one type made
+/// at several places: each answers for what its own run of the default ends, and for no other's.
+#[test]
+fn a_default_that_waits_answers_where_its_value_is_made() {
+    let word = |name: &str, run: &str, gives: &str| {
+        format!(
+            "{name} := type ( n := pub i32, z := pub i32 g(v), {run}parse_rank := static pub 60, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = {name}, \
+             tape[0].n = tape[1], {gives}tape.is_constructed[0] = true, tape.remove(1) ) )"
+        )
+    };
+    let run = "output_type := type, run := static pub fn () -> output_type ( n + z ), ";
+    let defs = format!(
+        "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ) ), \
+         b := mut bag (4), c := mut bag (5), \
+         t := type ( y := pub mut i32, end := static pub fn () -> i32 ( b = bag (7), 1 ) ), \
+         v := mut dyad (i32 1), v = t (1), g := fn (x := dyad) -> i32 ( x.end() ), \
+         kn := fn (q := bag, n := i32) -> i32 ( q.x + n ), \
+         uw := type ( z := pub i32 v.end() ), ug := type ( z := pub i32 g(v) ), \
+         ut := type ( p := pub ug, q := pub i32 (( w := ug, w.z )) ), \
+         {}, {}",
+        word("nr", run, "tape[0].output_type = i32, "),
+        word("nw", "", "")
+    );
+    let says = "may replace or free `b` while `kn` uses it";
+    for (made, compiles, want) in [
+        ("w := uw, w.z", false, "1 7"),
+        ("w := ug, w.z", true, "1 7"),
+        ("w := ut, w.p.z", true, "1 7"),
+        ("w := ut, w.q", true, "1 7"),
+        ("w := nr 3, w", true, "4 7"),
+        ("w := nw 3, w.z", true, "1 7"),
+        ("w := nw, w.z", true, "1 7"),
+    ] {
+        let (held, want) =
+            (format!("f := fn () -> i32 ( kn(b, ( {made} )) )"), format!("{want}\n"));
+        // The function that makes one in an argument is never called.
+        let mut runs = vec![
+            format!("{defs}, {held}, r := ( {made} ), print «{{r}} {{b.x}}»"),
+            format!("{defs}, {held}, h := fn () -> i32 ( {made} ), print «{{h()}} {{b.x}}»"),
+        ];
+        let mut refused = vec![
+            format!("{defs}, print «{{kn(b, ( {made} ))}}»"),
+            format!("{defs}, {held}, print «{{f()}}»"),
+        ];
+        if compiles {
+            let made = format!("h := fn () -> i32 ( {made} ), f.compile(), h.compile()");
+            runs.push(format!("{defs}, {held}, {made}, print «{{h()}} {{b.x}}»"));
+            refused.push(format!("{defs}, {held}, f.compile(), print «{{f()}}»"));
+        }
+        let cases: Vec<_> = runs.into_iter().map(|src| (src, want.as_str())).collect();
+        assert_runs_on_any_heap(&cases);
+        for src in &refused {
+            let (code, stdout, stderr) = run_line(src);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(says), "{src}: stderr: {stderr}");
+        }
+    }
+    // A read of a field that a node still holds the default of runs it, and no other read does.
+    let filled = word("nf", "", "tape[0].z = 8, ");
+    for compiled in ["", "f.compile(), "] {
+        let read = |made: &str| {
+            format!(
+                "{defs}, {filled}, f := fn () -> i32 ( w := {made}, kn(b, w.z) ), {compiled}print «{{f()}}»"
+            )
+        };
+        assert_refused(&[(&read("nw 3"), says), (&read("mut (nw 3)"), says), (&read("nw"), says)]);
+        assert_prints(&[(&read("nf 3"), "12")]);
+        // A default that faults is done: what ends on the way out is no part of it.
+        let src = format!(
+            "{defs}, a := mut vec mut i32 [1], k := mut u64 9, \
+             last := type ( n := pub i32, free := static pub fn () -> void ( print «end {{g(v)}}» ) ), \
+             uf := type ( z := pub i32 a[k], y := pub i32 g(v) ), \
+             f := fn () -> i32 ( kn(b, ( r := last (1), w := uf, w.z )) ), {compiled}f()"
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), "end 1\n"), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("error.index_out_of_range"), "{src}: stderr: {stderr}");
+    }
+    // The session goes on after a refusal: the type is made at the next line.
+    let session = format!(
+        "{defs}\nprint «{{kn(b, ( w := ug, w.z ))}}»\nw := ug\nprint «{{w.z}} {{b.x}}»\n\
+         print «{{kn(b, ( w := uw, w.z ))}}»\nu := uw\nprint «{{u.z}} {{b.x}}»\n"
+    );
+    let (echoes, stderr) = repl(session);
+    assert_eq!(echoes, ["1 7", "1 7"], "stderr: {stderr}");
+    assert_eq!(stderr.matches(says).count(), 2, "{stderr}");
+}
+
 /// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for the ways out it
 /// names and for what ends no value in use.
 #[test]

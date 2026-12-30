@@ -557,6 +557,9 @@ impl<'a> Parser<'a> {
             )
         }
         .map_err(ParseError::Run)?;
+        if !in_parse {
+            self.use_read_default(node, this, owner, index)?;
+        }
         // A `dyad` field a check narrowed reads as a number of the type it was checked against, as
         // a tape cell does (›A tape read checked against a number type reads as that number‹
         // [[R229]]).
@@ -578,6 +581,28 @@ impl<'a> Parser<'a> {
             ),
             _ => node,
         })
+    }
+
+    /// `read`, a read of the field `at` of `value`, a value of `t`, runs the field's default where
+    /// that value is a node that still holds it.
+    fn use_read_default(
+        &mut self,
+        read: DyadPtr,
+        value: DyadPtr,
+        t: DyadPtr,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        use crate::identities::start;
+        // SAFETY: `read` is a field read just built from the others.
+        unsafe {
+            if dyad::ty(read) != self.types.this.load {
+                return Ok(());
+            }
+            match start::read_outside(&self.rt.store.starts, self.types, value, t, at) {
+                Some(outside) => self.use_outside(read, outside),
+                None => Ok(()),
+            }
+        }
     }
 
     /// A field of a node reached by path, itself reached (DESIGN ›The dyad's
@@ -1017,6 +1042,7 @@ impl<'a> Parser<'a> {
             let null = std::ptr::null_mut();
             let node = this::build_field_read(self.rt.store, types, from, k, ty, binding, null, t)
                 .map_err(ParseError::Run)?;
+            self.use_read_default(node, types.through(lhs), t, i)?;
             return Ok(Some((node, 0)));
         }
         let Some(member) = self.static_member_read(t, name)? else {

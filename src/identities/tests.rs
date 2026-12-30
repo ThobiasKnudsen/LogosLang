@@ -9139,6 +9139,33 @@ fn a_parse_that_writes_each_line_has_them_read_in_step_with_them() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a line
+/// that waits in a default is asked against the calls around the place its value is made, whatever
+/// number of other places make one. Each run on a thread of its own.
+#[test]
+fn a_default_that_waits_is_asked_against_the_calls_around_its_place() {
+    let program = |lines: usize| {
+        let made: String =
+            (0..lines).map(|i| format!("n{i} := kn(b, ( w := u, w.z )), ")).collect();
+        format!(
+            "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ) ), \
+             b := mut bag (4), c := mut bag (5), \
+             t := type ( y := pub mut i32, end := static pub fn () -> i32 ( c = bag (7), 1 ) ), \
+             v := mut dyad (i32 1), v = t (1), g := fn (x := dyad) -> i32 ( x.end() ), \
+             kn := fn (q := bag, n := i32) -> i32 ( q.x + n ), u := type ( z := pub i32 g(v) ), \
+             {made}n0"
+        )
+    };
+    let [few, many] = [10, 80].map(|lines| {
+        let src = program(lines);
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 5, "{src}");
+            crate::parse::USES_ASKED.with(|n| n.get())
+        })
+    });
+    assert!(few > 0 && many <= 8 * few, "{few} uses asked at 10 lines, {many} at 80");
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
 /// a type starts with is kept, so a chain of types that each hold two of the one before goes over
 /// each type's fields once, whatever number of paths lead to it, and a pass of a loop over none.

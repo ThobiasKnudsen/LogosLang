@@ -2858,23 +2858,21 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// The defaults a new value starts with run here: each thing they do is checked and noted as it
-    /// would be written here.
+    /// The defaults of a value run here, each time `node` does: each thing they do is checked and
+    /// noted as it would be written here, done by that run.
     ///
     /// # Safety
     /// `outside` must be an answer of [`crate::identities::default::outside`], or of several.
     pub(super) unsafe fn use_outside(
         &mut self,
+        node: DyadPtr,
         outside: crate::identities::default::Outside,
     ) -> Result<(), ParseError> {
         let around = std::mem::replace(&mut self.made_there, outside.own);
-        let used = outside.uses.into_iter().try_for_each(|(used, by)| {
-            let deeds = self.cx.lists.deeds();
-            // SAFETY: as this function's.
-            unsafe { self.use_here(used) }?;
-            self.cx.lists.done_by(deeds, by);
-            Ok(())
-        });
+        let deeds = self.cx.lists.deeds();
+        // SAFETY: as this function's.
+        let used = outside.uses.into_iter().try_for_each(|used| unsafe { self.use_here(used) });
+        self.cx.lists.all_done_by(deeds, node);
         self.made_there = around;
         used
     }
