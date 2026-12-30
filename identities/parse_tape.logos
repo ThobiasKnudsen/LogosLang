@@ -76,6 +76,12 @@ parse_tape := pub type (
     # `if` of its own.
     is_dyad_at := static pub fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return (_tape[idx].is_dyad()) ), return false ),
     _is_position_at := static fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return (_tape[idx].is_position()) ), return false ),
+    # Whether nothing stands around `idx`: it lies past an end, or a word took it off the tape after it was handed out.
+    _is_off := static fn (idx := i32) -> bool (
+        if idx == VOID_INDEX ( return true ),
+        if _valid_tape_index(idx) ( return (_tape[idx].is_hole()) ),
+        return false
+    ),
     is_parsed_at := static pub fn (idx := i32) -> bool ( if is_dyad_at(idx) ( return (_tape[idx].is_parsed()) ), return false ),
 
     set_parsed_at := static pub fn (idx := i32, parsed := bool) -> void! (
@@ -103,14 +109,14 @@ parse_tape := pub type (
         return n
     ),
     next_count := static pub fn (idx := i32) -> i32 (
-        if idx == VOID_INDEX ( return 0 ),
+        if _is_off(idx) ( return 0 ),
         if (_tape[idx].is_position()) ( return 0 ),
         n := _next_links(idx),
         if n == 0 ( return 1 ),
         return n
     ),
     prev_count := static pub fn (idx := i32) -> i32 (
-        if idx == VOID_INDEX ( return 0 ),
+        if _is_off(idx) ( return 0 ),
         n := _prev_links(idx),
         if n == 0 ( return 1 ),
         return n
@@ -234,9 +240,10 @@ parse_tape := pub type (
     # origin is needed because it makes lookups faster
     # and all parse_tape_views has an origin
     # Moves `delta` steps, each along the only link: positive goes to the nexts, negative to the prevs.
-    # `VOID_INDEX` past either end, and from there. Where a step has more than one link to take, `many` is the read.
+    # `VOID_INDEX` past either end, and from a place that is off the tape. Where a step has more than one link to
+    # take, `many` is the read.
     index_of := static pub fn (origin := i32, delta := i32) -> i32 (
-        if origin == VOID_INDEX ( return VOID_INDEX ),
+        if _is_off(origin) ( return VOID_INDEX ),
         if not is_dyad_at(origin)
             abort «origin is {origin} and tape.size is {_tape.size}»,
         idx := mut origin,
@@ -274,7 +281,7 @@ parse_tape := pub type (
     ),
     # Every dyad `delta` steps away along any path, each once. `VOID_INDEX`, once, where a path ends before that.
     many := static pub fn (origin := i32, delta := i32) -> (vec i32) (
-        if origin == VOID_INDEX ( return vec i32 [VOID_INDEX] ),
+        if _is_off(origin) ( return vec i32 [VOID_INDEX] ),
         if not is_dyad_at(origin)
             abort «origin is {origin} and tape.size is {_tape.size}»,
         here := mut vec i32 [origin],
@@ -584,21 +591,32 @@ parse_tape_view := pub type (
     # The usual way to move: the tape's `index_of` from here, which stops where the line ends.
     index_of := static pub fn (delta := i32) -> i32 (
         step := if delta < 0 ( i32 -1 ) else ( i32 1 ),
+        steps := i64 (delta) * i64 (step),
         idx := mut origin,
-        for i in 0..(i64 (delta) * i64 (step)) (
+        i := mut i64 0,
+        while i < steps (
             if step > 0 ( _read_next(idx, 0) ),
-            idx = _in_line(tape@.index_of(idx, step)),
-            if idx == parse_tape.VOID_INDEX ( return idx )
+            if _is_taken(idx) (
+                idx = origin,
+                i = 0
+            ) else (
+                idx = _in_line(tape@.index_of(idx, step)),
+                if idx == parse_tape.VOID_INDEX ( return idx ),
+                i = i + 1
+            )
         ),
         return idx
     ),
     # The same along every path: the tape's `many` from here, each path stopping where the line ends.
     many := static pub fn (delta := i32) -> (vec i32) (
         step := if delta < 0 ( i32 -1 ) else ( i32 1 ),
+        steps := i64 (delta) * i64 (step),
         here := mut vec i32 [origin],
-        for i in 0..(i64 (delta) * i64 (step)) (
+        i := mut i64 0,
+        while i < steps (
             if here.size == 1 and here[0] == parse_tape.VOID_INDEX ( return vec i32 [parse_tape.VOID_INDEX] ),
             there := mut vec i32 [],
+            again := mut false,
             for j in 0..here.size (
                 if here[j] == parse_tape.VOID_INDEX (
                     if not (tape@.holds(there, here[j])) ( there.append(here[j]) )
@@ -606,6 +624,7 @@ parse_tape_view := pub type (
                     if step > 0 (
                         for k in 0..(tape@.next_count(here[j])) ( _read_next(here[j], k) )
                     ),
+                    if _is_taken(here[j]) ( again = true ),
                     reached := tape@.many(here[j], step),
                     for k in 0..reached.size (
                         idx := _in_line(reached[k]),
@@ -613,9 +632,21 @@ parse_tape_view := pub type (
                     )
                 )
             ),
-            here = there
+            if again (
+                here = vec i32 [origin],
+                i = 0
+            ) else (
+                here = there,
+                i = i + 1
+            )
         ),
         return here
+    ),
+    # Whether the word read after `idx` took `idx` off the tape as it was built, so the steps from the center count
+    # anew. Each time more of the text is read, so it ends.
+    _is_taken := static fn (idx := i32) -> bool (
+        if (tape@.is_dyad_at(idx)) ( return false ),
+        return (tape@.is_dyad_at(origin))
     ),
     # One link of many, where the path splits here.
     next := static pub fn (k := i32) -> i32! (

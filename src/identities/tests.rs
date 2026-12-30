@@ -9773,18 +9773,19 @@ const INFIX: [[&str; 5]; 13] = [
 ];
 
 /// The test's words that take one or two values to their right, and refuse to stand without them: the
-/// word, its `parse_rank`, the last value it takes, and how it finds `first` and `second` on the tape
-/// written in Logos. One that takes a single value holds it twice, so it reads as an operation.
-const PREFIX: [[&str; 4]; 8] = [
-    ["neg", "75", "1", "first := tape.index_of(1), second := first"],
-    ["pair", "73", "2", "first := tape.index_of(1), second := tape.index_of(2)"],
-    ["twin", "94", "2", "first := tape.index_of(1), second := tape.index_of(2)"],
+/// word, its `parse_rank`, the last value it takes, how far it reads before that on the tape built in
+/// Rust, and how it finds `first` and `second` on the one written in Logos. One that takes a single value holds it twice, so it reads as an operation.
+const PREFIX: [[&str; 5]; 8] = [
+    ["neg", "75", "1", "1", "first := tape.index_of(1), second := first"],
+    ["pair", "73", "2", "2", "second := tape.index_of(2), first := tape.index_of(1)"],
+    ["twin", "94", "2", "2", "second := (tape.many(2))[0], first := tape.index_of(1)"],
     // At the rank of `import`, from which a read ahead builds the word it lexes.
-    ["eager", "95", "1", "first := tape.index_of(1), second := first"],
+    ["eager", "95", "1", "1", "first := tape.index_of(1), second := first"],
     [
         "views",
         "94",
         "2",
+        "1",
         "one := try tape.new_view(1), two := try one.new_view(1),\n        \
          first := one.origin, second := two.origin",
     ],
@@ -9792,11 +9793,13 @@ const PREFIX: [[&str; 4]; 8] = [
         "roams",
         "94",
         "1",
+        "3",
         "far := tape.many(3), near := tape.many(1), first := near[0], second := first",
     ],
     [
         "builds",
         "94",
+        "1",
         "1",
         "first := tape.index_of(1), second := first, read := parse_tape_view (tape.tape, first),\n        \
          if not (read.is_parsed(0)) ( try read.parse_word() )",
@@ -9806,6 +9809,7 @@ const PREFIX: [[&str; 4]; 8] = [
         "trusts",
         "94",
         "2",
+        "1",
         "first := tape.index_of(1), second := tape.index_of(2), lines := tape.tape,\n        \
          past := lines@.get(second, 0), on := lines@.many(second, 1), back := lines@.index_of(second, -1),\n        \
          links := lines@.next_count(second) + lines@.prev_count(second)",
@@ -9852,7 +9856,7 @@ fn driver_words() -> String {
 ),\n"
         )
     };
-    let prefix = |[word, rank, last, found]: [&str; 4]| {
+    let prefix = |[word, rank, last, far, found]: [&str; 5]| {
         format!(
             "{word} := type (
     lhs := pub mut dyad,
@@ -9860,6 +9864,7 @@ fn driver_words() -> String {
     parse_rank := static pub f64 {rank},
     associativity := static pub right,
     parse := static pub fn (tape := parsing_tape) -> void! (
+        far := (tape[{far}]:type) != void,
         if (try needs_sides((tape[1]:type) != void, (tape[{last}]:type) != void)) (
             tape[0].type = {word},
             tape[0].lhs = tape[1],
@@ -9979,6 +9984,11 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         ("early 1", "(1)"),
         ("early", "()"),
         ("1 erases 2", "(2)"),
+        ("also beside 4", "([also beside 4])"),
+        // The word read ahead takes a value the reader has passed, so the farther one is counted again.
+        ("pair 2 beside 3 5", "([[2 beside 3] pair 5])"),
+        ("twin 2 beside 3 5", "([[2 beside 3] twin 5])"),
+        ("roams 8 beside (4)", "([[8 beside (4)] roams [8 beside (4)]])"),
         ("1 + 2 erases 3", "([1 + 3])"),
         ("1 lays shy", "(1)"),
         // A word that refuses to stand alone is asked once.

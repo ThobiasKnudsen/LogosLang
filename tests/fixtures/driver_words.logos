@@ -166,6 +166,8 @@ digs := type (
         held := mut scope_address,
         held.as_holder = &holder,
         bracket := held.as_held,
+        if bracket@.kind != &scope
+            error.operands «this needs a bracket»,
         try tape.set_dyad(try bracket@.value.dyads.at(0)),
         try tape.tape@.set_parsed_at(tape.origin, true),
         try tape.tape@.remove(right)
