@@ -95,6 +95,8 @@ pub(crate) unsafe fn parts<'a>(node: DyadPtr) -> Parts<'a> {
 }
 
 fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: `node` is a held type node, whose op slot holds this leaf.
-    unsafe { rt.mint_held(node) }
+    rt.while_running(std::ptr::null_mut(), node, |rt| {
+        // SAFETY: `node` is a held type node, whose op slot holds this leaf.
+        unsafe { rt.mint_held(node) }
+    })
 }

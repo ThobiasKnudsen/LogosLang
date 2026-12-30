@@ -386,13 +386,6 @@ pub(super) struct KeptValue {
     pub(super) in_program_frame: bool,
 }
 
-impl Spot<'_> {
-    /// The place in the text the parse at it was reading.
-    pub(super) fn at(&self) -> usize {
-        self.at
-    }
-}
-
 impl OpenScope {
     /// A program's or an imported file's top level (›A scope's value is what it evaluates to, and
     /// `return` is an optional early exit from the enclosing function‹ [[R207]]).
@@ -3172,6 +3165,7 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         // Each uncommitted literal argument commits to its parameter's declared type.
         let types = self.types;
+        let deeds = self.cx.lists.deeds();
         // SAFETY: `callee` and `args` are reduced dyads from the store.
         unsafe {
             use crate::identities::drop_model::{build_hold, param_holds, teardown_of, Teardown};
@@ -3191,6 +3185,8 @@ impl<'a> Parser<'a> {
             self.check_handed_functions(callee, &written)?;
         }
         let call = build_call(self.rt.store, callee, &args);
+        self.cx.lists.done_by(deeds, call);
+        self.kept.keep_of_call(call);
         // SAFETY: `callee` is a reduced dyad from the store.
         let record_out = unsafe {
             crate::identities::fn_mod::call_parts(types, callee).and_then(|(_, out)| {

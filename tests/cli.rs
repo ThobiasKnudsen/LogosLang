@@ -37654,6 +37654,152 @@ fn a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value() {
     );
 }
 
+/// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for a line whose
+/// type only the run knows (›A type known only when the program runs still works; what needs it is
+/// parsed when its line runs‹ [[R377]]): it is refused as it is parsed, before anything of it runs,
+/// where a call around it uses what it may end, and runs where none does.
+#[test]
+fn a_line_parsed_as_it_runs_is_refused_where_it_ends_what_a_call_around_it_uses() {
+    let defs = "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ), \
+             get := static pub fn (i := i32) -> i32 ( x + i ) ), \
+         b := mut bag (4), c := mut bag (5), o := mut bag (6), \
+         t := type ( y := pub mut i32, end := static pub fn () -> i32 ( b = bag (7), 1 ), \
+             arm := static pub fn () -> i32 ( if y > 5 ( b = bag (7) ), 1 ), \
+             put := static pub fn (w := mut bag, n := i32) -> i32 ( w = bag (7), n ), \
+             add := static pub fn (n := i32) -> i32 ( b = bag (7), n ) ), \
+         v := mut dyad (i32 1), v = t (1), g := fn (x := dyad) -> i32 ( x.end() ), \
+         g0 := fn () -> i32 ( g(v) ), gp := fn (x := dyad, w := mut bag) -> i32 ( x.put(w, 1) ), \
+         one := fn (x := dyad) -> i32 ( if x.y > 5 ( x.end() ) else ( 1 ) ), \
+         say := fn () -> type ( print «say», i32 ), \
+         tb := fn () -> type ( b = bag (7), print «tb», i32 ), \
+         k := fn (q := bag) -> i32 ( n := g(v), n + q.x ), \
+         kn := fn (q := bag, n := i32) -> i32 ( q.x + n ), \
+         kf := fn (q := bag, f := fn () -> i32) -> i32 ( n := f(), q.x + n ), \
+         kr := fn (q := bag) -> bag ( n := g(v), bag (n + q.x) ), \
+         k0 := fn (q := bag) -> i32 ( n := g0(), n + q.x ), \
+         deep := fn (q := bag, n := i32) -> i32 ( if n > 0 ( deep(q, n - 1) ) else ( g(v) + q.x ) ), \
+         eb := fn () -> i32 ( b = bag (7), 1 ), \
+         kt := fn (q := bag, a := type) -> i32 ( \
+             ty := type ( z := pub a, w := pub static i32 eb() ), q.x + ty.w ), \
+         last := type ( z := pub mut i32, free := static pub fn () -> void ( z = g(v) ) ), \
+         made := fn () -> i32 ( l := mut last (1), 2 ), \
+         h := mut k, d := mut dyad ?, d = vec mut i32 [5, 6], \
+         wd := fn () -> i32 ( d = vec mut i32 [8, 9], 0 ), at := fn (q := dyad) -> i32 ( q[wd()] ), \
+         at2 := fn (q := dyad) -> i32 ( at(q) )";
+    let by = |name: &str| {
+        format!(
+            "error: `x.end()` may replace or free `b` while `{name}` uses it: \
+             do that before `{name}` is called, or after it"
+        )
+    };
+    let compiled = "k.compile(), k0.compile(), deep.compile()";
+    let refused = [
+        ("print «{k(b)}»", by("k")),
+        ("print «{k0(b)}»", by("k0")),
+        ("print «{h(b)}»", by("h")),
+        ("print «{kr(b).x}»", by("kr")),
+        ("print «{deep(b, 3)}»", by("deep")),
+        ("for i in 0..2 ( print «{k(b)}» )", by("k")),
+        (
+            "print «{kn(b, g(v))}»",
+            "`x.end()` may replace or free `b` while `kn` uses it: \
+             run `g(v)` on a line before and hand `kn` what it gives"
+                .into(),
+        ),
+        (
+            "print «{kn(b, g0())}»",
+            "`x.end()` may replace or free `b` while `kn` uses it: \
+             run `g0()` on a line before and hand `kn` what it gives"
+                .into(),
+        ),
+        (
+            "print «{kf(b, g0)}»",
+            "`x.end()` may replace or free `b` while `kf` uses it: \
+             call `g0` before `kf` is called, or after it"
+                .into(),
+        ),
+        // A `free` run where a scope ends, and a type built as it runs.
+        ("print «{kn(b, made())}»", "`x.end()` may replace or free `b` while `kn`".into()),
+        (
+            "print «{kt(b, i32)}»",
+            "`( z := pub a, w := pub static i32 eb() )` may replace or free `b` while `kt`".into(),
+        ),
+        ("print «{kn(b, gp(v, b))}»", "`x.put(w, 1)` may replace or free `b` while `kn`".into()),
+        ("print «{at(d)}»", "`q[wd()]` may replace or free `d` while `at` uses it".into()),
+        ("print «{at2(d)}»", "`q[wd()]` may replace or free `d` while `at2` uses it".into()),
+    ];
+    for (body, says) in &refused {
+        let held = format!("f := fn () -> void ( {body} )");
+        for src in [
+            body.to_string(),
+            format!("{compiled}, {body}"),
+            format!("{held}, f()"),
+            format!("{held}, f.compile(), f()"),
+        ] {
+            let (code, stdout, stderr) = run_line(&format!("{defs}, {src}"));
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(says), "{src}: stderr: {stderr}");
+        }
+    }
+    // What ends the value on one arm may end it, as in a line that does not wait.
+    let arm = "ka := fn (q := bag, x := dyad) -> i32 ( n := x.arm(), n + q.x ), print «{ka(b, v)}»";
+    let plain =
+        "u := mut t (1), ka := fn (q := bag) -> i32 ( n := u.arm(), n + q.x ), print «{ka(b)}»";
+    assert_refused(&[
+        (&format!("{defs}, {arm}"), "`x.arm()` may replace or free `b` while `ka` uses it"),
+        (&format!("{defs}, {plain}"), "`ka` may replace or free `b` while `ka` uses it"),
+    ]);
+    // Of the line, the parse runs what gives a type, and nothing that ends the value.
+    for (call, out, line) in [
+        ("x.add(say() (3))", "say\n", "`x.add(say() (3))`"),
+        ("x.put(o, tb() (3))", "", "`x.put(o, tb() (3))`"),
+    ] {
+        let src = format!(
+            "{defs}, ks := fn (q := bag, x := dyad) -> i32 ( n := {call}, n + q.x ), ks(b, v)"
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), out), "{call}: stderr: {stderr}");
+        let says = format!("{line} may replace or free `b` while `ks` uses it");
+        assert!(stderr.contains(&says), "{call}: stderr: {stderr}");
+    }
+    let mut cases = Vec::new();
+    for (body, want) in [
+        ("print «{k(c)} {b.x}»", "6 7\n"),
+        ("for i in 0..2 ( print «{k(c)}» )", "6\n6\n"),
+        ("print «{h(c)} {deep(c, 3)} {kr(c).x}»", "6 6 6\n"),
+        ("print «{kn(c, g(v))} {kf(c, g0)}»", "6 6\n"),
+        ("print «{kn(b, gp(v, o))} {o.x}»", "5 6\n"),
+        ("print «{g(v)} {b.x} {b.get(g(v))}»", "1 7 8\n"),
+        ("n := g(v), print «{kn(b, n)}»", "8\n"),
+        ("print «{kt(c, i32)} {kn(c, made())}»", "6 7\n"),
+        // The arm that holds the line is not taken.
+        ("print «{kn(b, one(v))}»", "5\n"),
+        (
+            "show := fn (q := dyad) -> void ( print «{q[0]}» ), show(d), s := mut show, s(d)",
+            "5\n5\n",
+        ),
+    ] {
+        cases.push((format!("{defs}, {body}"), want));
+        cases.push((format!("{defs}, f := fn () -> void ( {body} ), f()"), want));
+        cases.push((format!("{defs}, {compiled}, {body}"), want));
+    }
+    assert_runs_on_any_heap(&cases);
+    // The session goes on after it: the value stands, and each thing made is freed once.
+    let session = "bag := type ( x := pub mut i32, free := static pub fn () -> void ( print «freed {x}» ) )\n\
+         b := mut bag (4)\nv := mut dyad (i32 1)\n\
+         t := type ( y := pub mut i32, end := static pub fn () -> i32 ( b = bag (7), 1 ) )\nv = t (1)\n\
+         g := fn (x := dyad) -> i32 ( x.end() )\n\
+         k := fn (q := bag, r := bag) -> i32 ( n := g(v), n + q.x )\n\
+         print «{k(b, bag (8))}»\nprint «b {b.x}»\n\
+         m := fn () -> void ( print «{k(b, bag (9))}» )\nm.compile()\nm()\nprint «b {b.x}»\n\
+         print «{k(bag (2), bag (3))} {b.x}»\n";
+    let (echoes, stderr) = repl(session);
+    let want =
+        ["freed 8", "b 4", "freed 9", "b 4", "freed 4", "freed 3", "freed 2", "3 7", "freed 7"];
+    assert_eq!(echoes, want, "stderr: {stderr}");
+    assert_eq!(stderr.matches("`x.end()` may replace or free `b`").count(), 2, "{stderr}");
+}
+
 /// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for the ways out it
 /// names and for what ends no value in use.
 #[test]
