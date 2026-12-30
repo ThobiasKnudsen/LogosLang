@@ -72,6 +72,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
     // SAFETY: `field` carries the record just built, whose roles name `record`.
     unsafe { meta::install_place_slot(field, "record") };
     cx.placings.insert(field, super::place::by_frame);
+    cx.holdings.insert(field, super::drop_model::field_holding);
 
     let sides = &["lhs", "rhs"];
     let record = meta::token_record(cx, meta::prec::TIGHT, crate::parse::Assoc::Left, sides);

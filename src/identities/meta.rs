@@ -44,6 +44,8 @@
 //! place slot        u8    the slot where a node of this type takes a place, `NO_SLOT` for none
 //! placing           word  a `seed-place` callable leaf saying what a parse's placed right side
 //!                         makes of a node of this type, or 0 for a node placed operand by operand
+//! holding           word  a `seed-hold` callable leaf saying what a place that is a node of this
+//!                         type holds, or 0 where it holds a value it never ends
 //! node words        u64   the words a node of a TUPLE, LIST or TOKEN record holds after its type
 //!                         word, before a list's tail: its arity, or more where its registration
 //!                         says so; 0 for any other kind
@@ -247,8 +249,9 @@ const TAKES_WHEN_TAKEN_OFF: usize = TAKES_OFF + 1;
 const TAKES_ITEMS_OFF: usize = TAKES_WHEN_TAKEN_OFF + 1;
 const PLACE_SLOT_OFF: usize = TAKES_ITEMS_OFF + 1;
 const PLACE_OFF: usize = PLACE_SLOT_OFF + 1;
+const HOLD_OFF: usize = PLACE_OFF + WORD;
 /// The `node words` of the layout above.
-const NODE_WORDS_OFF: usize = PLACE_OFF + WORD;
+const NODE_WORDS_OFF: usize = HOLD_OFF + WORD;
 const BLOCK_OFF: usize = NODE_WORDS_OFF + WORD;
 /// The [`PlaceEntry`], its read and its node bits.
 const PLACE_READ_OFF: usize = BLOCK_OFF + 8;
@@ -1028,7 +1031,7 @@ pub(crate) unsafe fn record_words(id: DyadPtr) -> (usize, Vec<usize>) {
     let header = (0..TYPE_FIELDS.len())
         .filter(|&k| TYPE_FIELDS[k].1 == TypeField::Node)
         .map(type_field_offset)
-        .chain([CTOR_OFF, DTOR_OFF, RUN_BODY_OFF, EXTENT_OFF, CHOOSER_OFF, PLACE_OFF]);
+        .chain([CTOR_OFF, DTOR_OFF, RUN_BODY_OFF, EXTENT_OFF, CHOOSER_OFF, PLACE_OFF, HOLD_OFF]);
     let words = |from: usize, to: usize| (from..to).step_by(WORD);
     let (len, payload): (usize, Vec<usize>) = match kind_in(dyad::head(id)) {
         TUPLE_TAG | LIST_TAG | TOKEN_TAG => {
@@ -1436,6 +1439,29 @@ pub(crate) unsafe fn placing_of(id: DyadPtr) -> Option<super::place::PlaceFn> {
     }
     // SAFETY: `install_placing` is the one writer, and takes only a leaf minted from a `PlaceFn`.
     Some(std::mem::transmute::<usize, super::place::PlaceFn>(super::callable::entry_of(leaf)))
+}
+
+/// # Safety
+/// `id` must carry a record and `leaf` must be a callable leaf whose entry is a `HoldFn`.
+pub(crate) unsafe fn install_holding(id: DyadPtr, leaf: DyadPtr) {
+    std::ptr::write_unaligned(dyad::head(id).add(HOLD_OFF) as *mut DyadPtr, leaf);
+}
+
+/// What says what a place that is a node of `id` holds, or `None` where it holds a value it never
+/// ends. Safe on any node, as `kind_of` is.
+///
+/// # Safety
+/// `id` must be null or a valid dyad from the store.
+pub(crate) unsafe fn holding_of(id: DyadPtr) -> Option<super::drop_model::HoldFn> {
+    if id.is_null() || kind_of(id).is_none() {
+        return None;
+    }
+    let leaf = std::ptr::read_unaligned(dyad::head(id).add(HOLD_OFF) as *const DyadPtr);
+    if leaf.is_null() {
+        return None;
+    }
+    // SAFETY: `install_holding` is the one writer, and takes only a leaf minted from a `HoldFn`.
+    Some(std::mem::transmute::<usize, super::drop_model::HoldFn>(super::callable::entry_of(leaf)))
 }
 
 /// The function that makes `id`'s mints, or `None` where `id` is no built-in operation. Safe on
