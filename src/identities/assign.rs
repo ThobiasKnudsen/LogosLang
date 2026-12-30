@@ -10,10 +10,9 @@
 use crate::Core;
 use cranelift_codegen::ir::Value;
 
+use super::drop_model::Holding;
 use super::numtype::{read_scalar_nt, write_scalar_nt, NumType};
-use super::read::{
-    call_place, carry_of, is_lex_rank_field, place_of, read_kind, unheld, Carry, Place, Read,
-};
+use super::read::{carry_of, is_lex_rank_field, place_of, read_kind, unheld, Carry, Read};
 use super::{meta, mint, operands, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
@@ -186,8 +185,10 @@ fn write_into(
     place: &crate::parse::Cell,
 ) -> Result<crate::parse::Constructed, ParseError> {
     let types = p.types();
-    let target = place.value(types);
     // SAFETY: a read place holds a reduced dyad from the store.
+    let target = unsafe { super::read::on_path(p.store(), types, place.value(types)) }
+        .map_err(ParseError::Run)?;
+    // SAFETY: as above.
     let into_cell = unsafe { super::tape::is_stamp_place(types, target) };
     p.check_write(place)?;
     p.write_waits(place)?;
@@ -197,23 +198,17 @@ fn write_into(
     } else {
         p.parse_expression_cell()?
     };
-    let held_name = value.is_held_name(types);
+    let held_name = value.held_name(types);
     let at = value.start;
     let value = value.value(types);
     let handed = value;
-    // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name's
-    // value, a node, as a read of it in a body is (›A `dyad ?` place is transparent: a
-    // placeholder for a new node of any type‹ [[R293]]).
-    // SAFETY: `target` is the reduced dyad of the cell to the left; `value` a reduced dyad.
-    let value = if held_name
-        && !into_cell
-        && unsafe { super::read::output_type(types, target) } == types.dyad_
-        && unsafe { super::read::output_type(types, value) } != types.dyad_
-    {
-        p.store().alloc_head(types.dyad_, value.cast())
-    } else {
-        value
-    };
+    // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name, as a
+    // read of it in a body is (›A `dyad ?` place is transparent: a placeholder for a new node of
+    // any type‹ [[R293]]).
+    // SAFETY: `target` is the reduced dyad of the cell to the left.
+    let takes_node =
+        !into_cell && unsafe { super::read::output_type(types, target) } == types.dyad_;
+    let value = held_name.filter(|_| takes_node).unwrap_or(value);
     // A right side that ends in a line held for the run gives a `dyad`, as a landing does.
     // SAFETY: `value` is a reduced dyad just parsed.
     unsafe { super::waiting::lands_in(types, value, types.dyad_) };
@@ -226,25 +221,16 @@ fn write_into(
         // SAFETY: `target` and `value` are reduced dyads from the store.
         unsafe { p.bracket_into(target, value) }?
     };
-    // A place takes a copy of a value it would only borrow, one an owner must free only where
-    // the place holds its value (›`:=` decides nothing about copy or reference; the type's
-    // reading rule does‹ [[R107]]). A tape cell and a line's side hold the operand node itself
-    // (›A field is filled at run, per evaluation; its type decides how the operand is used‹
-    // [[R193]], ›Reading a path runs nothing‹ [[R273]]).
-    // SAFETY: `target` and `value` are reduced dyads from the store.
+    // SAFETY: `target` is a reduced dyad from the store, the place `on_path` found.
+    let holding = unsafe { super::drop_model::holding(types, target) };
+    // SAFETY: `value` is a reduced dyad from the store.
     let value = unsafe {
-        let holds_node = into_cell
-            || super::tape::is_cell_read(types, target)
-            // stand-in for #947
-            || super::this::is_field_read(types, target)
-                && super::this::is_line_side(types, target);
-        let copies = || match super::read::value_type(types, value) {
-            Ok(ty) => {
-                !super::copy::needs_owner(types, ty) || super::drop_model::holds_place(p, target)
-            }
-            Err(_) => false,
+        let copies = match (holding, super::read::value_type(types, value)) {
+            (Holding::Node, _) | (_, Err(_)) => false,
+            (Holding::Owned, Ok(_)) => true,
+            (Holding::Unended, Ok(ty)) => !super::copy::needs_owner(types, ty),
         };
-        if !holds_node && copies() {
+        if copies {
             super::copy::taken(p.store(), types, value).map_err(ParseError::Run)?
         } else {
             value
@@ -269,15 +255,19 @@ fn write_into(
     unsafe {
         if place.root.is_null() && dyad::ty(target) == types.binding_ {
             p.note_function_write(target, handed, at)?;
+            p.note_parameter_shares(target, value)?;
         }
     }
     let node = build_store(p.store(), types, id, target, value)?;
     // SAFETY: `target` is the reduced dyad of the cell to the left; `node` the write just built
     // over it.
     unsafe {
-        if let Some(free) = super::drop_model::displaced_free(p, target)? {
+        p.refuse_ended_address(target, place.start)?;
+        if holding == Holding::Owned {
+            let free = super::drop_model::displaced_free(p, target)?;
             displace(p.store(), types, node, free);
         }
+        p.note_memory_ended(target);
         p.note_receiver_write(target)?;
     }
     p.note_write(node, place);
@@ -337,8 +327,7 @@ pub(super) fn build_store(
         return unsafe { build_rank_write(store, types, lhs_d, rhs) };
     }
     // SAFETY: as above.
-    let place = unsafe { place_of(types, lhs_d) };
-    if place.is_none() {
+    if unsafe { place_of(types, lhs_d) }.is_none() {
         return Err(if lhs_ty == types.rational {
             // SAFETY: as above; a node of `rational_number` holds its fraction's bytes.
             let spelled = unsafe { super::rational::spell(lhs_d) };
@@ -391,15 +380,7 @@ pub(super) fn build_store(
         // SAFETY: `lhs_d` is a field read, `rhs` a reduced dyad.
         return unsafe { super::this::build_write(store, types, lhs_d, rhs) };
     }
-    // Left: a place with an address, a frame's or a dereference's cell, a call place's
-    // included, written through it whole.
-    let lhs_d = match place {
-        Some(Place::Call(call)) => {
-            // SAFETY: `call` came from `place_of`.
-            unsafe { call_place(store, types, call) }.map_err(ParseError::Run)?
-        }
-        _ => lhs_d,
-    };
+    // Left: a place with an address, a frame's or a dereference's cell, written through it whole.
     // SAFETY: `lhs_d` is a reduced dyad from the store.
     let (through_pointer, place_type) =
         unsafe { (dyad::ty(lhs_d) == types.deref_, super::read::output_type(types, lhs_d)) };
@@ -412,13 +393,17 @@ pub(super) fn build_store(
     }
     // SAFETY: `rhs` is a reduced dyad from the store.
     let rhs = unsafe {
-        if !through_pointer
-            && dyad::ty(lhs_d) == types.binding_
-            && super::drop_model::holds_dyad(types, lhs_d)
-        {
-            super::land_held(store, types, rhs, place_type, super::dyad_place::Holder::Owner)?
+        use super::dyad_place::{build_in_field, holds_its_node, Holder};
+        if holds_its_node(types, lhs_d) {
+            super::land_held(store, types, rhs, place_type, Holder::Owner)?
         } else {
-            super::land(store, types, rhs, place_type)?
+            let landed = super::land(store, types, rhs, place_type)?;
+            let is_field = place_type == types.dyad_ && dyad::ty(lhs_d) != types.binding_;
+            if is_field {
+                build_in_field(store, types, landed)
+            } else {
+                landed
+            }
         }
     };
     // A value that owns nothing here, in an owning place, is freed by an owner that never had it.
@@ -618,15 +603,17 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         let Some(carry) = carry_of(lw.types(), super::read::output_type(lw.types(), lhs)) else {
             return Err(CompileError::Internal("a store node's place moves whole"));
         };
-        let v = lower_take(lw, carry, rhs)?;
-        // A frame's word may live in a register the place was promoted to, which has no address.
-        if let (Carry::Word(nt), true) = (carry, lw.types().is_storage(lhs)) {
-            lw.write_place(lhs, nt.cranelift_type(), v)?;
-            return Ok(v);
-        }
-        super::pointer::lower_at_place(lw, lhs, handed_type(carry), |s, dest| {
-            lower_put(s, carry, dest, 0, v);
-            Ok(v)
+        super::drop_model::lower_store_over(lw, carry, rhs, |lw, v| {
+            // A frame's word may live in a register the place was promoted to, which has no
+            // address.
+            if let (Carry::Word(nt), true) = (carry, lw.types().is_storage(lhs)) {
+                lw.write_place(lhs, nt.cranelift_type(), v)?;
+                return Ok(v);
+            }
+            super::pointer::lower_at_place(lw, lhs, handed_type(carry), |s, dest| {
+                lower_put(s, carry, dest, 0, v);
+                Ok(v)
+            })
         })
     }
 }

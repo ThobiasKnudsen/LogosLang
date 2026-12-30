@@ -5,6 +5,7 @@
 //! `=`, a prefix word's operand, and the capture and liveness checks on a name's use.
 
 use super::facts::Fact;
+use super::in_use::Moves;
 use super::*;
 use crate::binding::ends_written;
 use crate::dyad;
@@ -571,13 +572,16 @@ impl<'a> Parser<'a> {
         self.as_operand_named(cell).map(|(operand, _)| operand)
     }
 
-    /// [`Self::as_operand`], and whether it is a `dyad` name read for the node it holds
-    /// ([`Cell::held_name`]).
-    pub(crate) fn as_operand_named(&mut self, cell: Cell) -> Result<(DyadPtr, bool), ParseError> {
+    /// [`Self::as_operand`], and the `dyad` name it was read from where it is the node the name
+    /// holds ([`Cell::held_name`]).
+    pub(crate) fn as_operand_named(
+        &mut self,
+        cell: Cell,
+    ) -> Result<(DyadPtr, Option<DyadPtr>), ParseError> {
         let operand = self.as_use(cell)?;
         Ok(match self.held_read(cell)? {
-            Some(held) => (held, true),
-            None => (operand, false),
+            Some(held) => (held, Some(operand)),
+            None => (operand, None),
         })
     }
 
@@ -1766,7 +1770,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `node` must be a reduced dyad this parser built into its store.
     unsafe fn ran_value(&mut self, at: usize, node: DyadPtr) -> Result<DyadPtr, ParseError> {
-        use crate::identities::drop_model::{handed_ends, teardown_of, teardown_of_type, Teardown};
+        use crate::identities::drop_model::{teardown_of, teardown_of_type, Teardown};
         use crate::identities::read::{self, place_layout, Read};
         use crate::identities::{dyad_place, gate, ran, type_value};
         let types = self.types;
@@ -1790,13 +1794,13 @@ impl<'a> Parser<'a> {
                 .map_err(|e| self.fail_at(at, e));
         }
         let out = read::value_type(types, node).map_err(|e| self.fail_at(at, e))?;
+        let ends = teardown_of(types, node) != Teardown::Nothing;
         let layout = place_layout(types, out).map(|(r, _)| r);
         let place = self.reads_a_place(node);
         if out == types.dyad_
             || out == types.type_
             || (place && matches!(layout, Some(Read::Container(_))))
         {
-            let made = handed_ends(types, node).map_err(|e| self.fail_at(at, e))? == Some(true);
             let held = self.run_on_pass(node).map_err(ParseError::Run)? as usize as DyadPtr;
             if place && (held.is_null() || ends_where_it_lives(types, dyad::ty(held))) {
                 return Ok(node);
@@ -1808,7 +1812,10 @@ impl<'a> Parser<'a> {
                 return Ok(held);
             }
             let stood = dyad_place::stable(self.rt.store, types, held);
-            if stood == held || !made {
+            if stood != held {
+                self.cx.lists.stands_for(stood, node);
+            }
+            if stood == held || !ends {
                 return Ok(stood);
             }
             dyad_place::release(&mut self.rt, held as i64);
@@ -1822,7 +1829,6 @@ impl<'a> Parser<'a> {
                 _ => Ok(stood),
             };
         }
-        let ends = teardown_of(types, node) != Teardown::Nothing;
         let marked = gate::marked_type(types, node);
         let given = if gate::is_node(marked) && gate::under(marked) == out { marked } else { out };
         let carry = read::carry_of(types, out);
@@ -1833,18 +1839,17 @@ impl<'a> Parser<'a> {
             (_, Some(carry)) => {
                 let run = dyad_place::build_new_node(self.rt.store, types, node, out);
                 let held = self.run_on_pass(run).map_err(ParseError::Run)? as usize as DyadPtr;
-                let stood = dyad_place::stable(self.rt.store, types, held);
-                if stood != held {
-                    dyad_place::release(&mut self.rt, held as i64);
-                }
+                let stood = dyad_place::take_over(&mut self.rt, held);
                 (Some(stood), ran::word_in(carry, stood))
             }
         };
-        match stood {
-            Some(stood) if !ends && given == out => Ok(stood),
-            _ if ends => Ok(self.stand_ran(word, given)),
-            _ => Ok(ran::build(self.rt.store, types, word, false, given)),
-        }
+        let stood = match stood {
+            Some(stood) if !ends && given == out => stood,
+            _ if ends => self.stand_ran(word, given),
+            _ => ran::build(self.rt.store, types, word, false, given),
+        };
+        self.cx.lists.stands_for(stood, node);
+        Ok(stood)
     }
 
     /// A `ran` node of `out` giving `word`, a value with an end of its own the pass ran early,
@@ -1935,6 +1940,15 @@ impl<'a> Parser<'a> {
                         // SAFETY: `place` is a reduced dyad from the store.
                         unsafe { crate::identities::slots::places_along(self.types, place) };
                         Taken::Place(place, ended)
+                    }
+                    // What an `@dyad` points at is no place, and something else owns it.
+                    // SAFETY: as above.
+                    None if unsafe {
+                        crate::identities::dyad_place::pointed_through(self.types, value)
+                    }
+                    .is_some() =>
+                    {
+                        return Err(self.fail_at(cell.start, ParseError::EndThroughBorrow));
                     }
                     None => Taken::Value(value, cell.start),
                 }
@@ -2420,6 +2434,7 @@ impl<'a> Parser<'a> {
     /// function's [`EFFECT_UNSEEN`].
     pub(crate) fn note_unseen(&mut self) {
         self.note_effect_bits(EFFECT_UNSEEN);
+        self.note_moves(Moves::UNKNOWN);
     }
 
     fn note_effect_bits(&mut self, bits: u64) {
@@ -2431,15 +2446,20 @@ impl<'a> Parser<'a> {
     /// that a caller sees, or that is known only when it runs, so does that code, and a held
     /// build's recording folds the callee in. A body a parse or a constructor runs while the code
     /// is read is no such call. A call through a place runs a function known only when it runs.
+    /// `hands` is what the node gives the callee's parameters.
     ///
     /// # Safety
-    /// `callee` must be null or a dyad from the store.
-    pub(crate) unsafe fn note_call_effect(&mut self, callee: DyadPtr) {
+    /// `callee` must be null or a dyad from the store, and a call in `hands` a call of it.
+    pub(crate) unsafe fn note_call_effect(&mut self, callee: DyadPtr, hands: Hands) {
         let through_place = !callee.is_null()
             && crate::identities::fn_mod::place_signature(self.types, callee).is_some();
         let bits = if through_place { EFFECT_RUNS | EFFECT_UNSEEN } else { fn_effect(callee) };
         self.note_effect_bits(bits);
-        self.await_facts(callee, facts::EFFECT);
+        if through_place && !self.is_own_function_place(callee) {
+            self.note_moves(Moves::UNKNOWN);
+        }
+        let awaited = self.await_facts(callee, facts::EFFECT | facts::MOVES);
+        self.note_moves_through(callee, hands, awaited);
         self.hear_call(callee);
     }
 
@@ -2604,6 +2624,12 @@ impl<'a> Parser<'a> {
         let mut leaves = Vec::new();
         // SAFETY: as this function's.
         unsafe { drop_model::handed_leaves(types, value, &mut leaves) };
+        // SAFETY: as this function's.
+        unsafe {
+            if self.is_own_function_place(place) {
+                self.note_handed_moves(value);
+            }
+        }
         let (shallow, near) = match self.places.held.get(&place) {
             Some(held) => held.shallow,
             None => (self.scope_depth(place), place),

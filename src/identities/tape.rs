@@ -173,6 +173,9 @@ pub(super) fn register(
     for id in [slot, cell_dyad_at, cell_value, cell_number, cell_node, cell_into] {
         cx.placings.insert(id, place_line);
     }
+    for id in [slot, cell_value, stamp_place] {
+        cx.holdings.insert(id, super::drop_model::node_holding);
+    }
     for id in [cell_type, cell_gives] {
         cx.placings.insert(id, super::place::run_now);
     }
@@ -1341,7 +1344,7 @@ pub(crate) unsafe fn constant_value(
 
 /// # Safety
 /// As [`constant_value`].
-unsafe fn constant_of(types: &Core, cell: DyadPtr, ty: DyadPtr) -> Option<i64> {
+pub(super) unsafe fn constant_of(types: &Core, cell: DyadPtr, ty: DyadPtr) -> Option<i64> {
     use super::numtype::{apply_cast, of_type_node, read_scalar};
     use super::read::{place_layout, Read};
     if ty == types.type_ {
@@ -1589,8 +1592,8 @@ pub(crate) unsafe fn slot_cell_of(
 }
 
 /// Placed, a read of a cell or line is that line itself, kept as graph for the placed node to run;
-/// inside the right side, a line lands in the type its read takes it as ([`checked_type`]), or in
-/// `type` stays the body it is ([`is_type_body`]).
+/// inside the right side, a line lands in the type its read takes it as ([`checked_type`]), and only
+/// as the word of a `type X` stays the body it is ([`is_type_body`]).
 ///
 /// # Safety
 /// `read` must be a reduced dyad from the store, of a read [`named_line`] names a line of.
@@ -1598,7 +1601,7 @@ unsafe fn place_line(_: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, R
     Ok(Placed::new(move |rt| {
         let line = named_line(rt, read).expect("a read placed as a line names one")?;
         match checked_type(rt.types(), read) {
-            Some(ty) if ty == rt.types().type_ && is_type_body(rt.types(), line) => Ok(line),
+            Some(_) if at == At::TypeWord && is_type_body(rt.types(), line) => Ok(line),
             Some(ty) if !at.is_whole() => super::place::land(rt, line, ty),
             _ => Ok(line),
         }
@@ -1629,9 +1632,10 @@ pub(crate) unsafe fn checked_type(types: &Core, read: DyadPtr) -> Option<DyadPtr
 }
 
 /// A bracket a type's `parse` hands to the call it places is the list the new value is built
-/// from, so the value owns what its lines hold: a line naming a value whose type fills a `free`
-/// puts a copy of it in (›A value owns what its elements hold and frees it‹ [[R226]]), in a new
-/// bracket of the same kind; `bracket` itself where no line takes a copy.
+/// from, so the value owns what its lines hold: a line naming a value whose type fills a `free`,
+/// or the node another `dyad` place holds, puts a copy of it in (›A value owns what its elements
+/// hold and frees it‹ [[R226]]), in a new bracket of the same kind; `bracket` itself where no line
+/// takes a copy.
 ///
 /// # Safety
 /// `bracket` must be a scope or `square_brackets` node from the store.
@@ -1643,7 +1647,15 @@ unsafe fn owned_lines(
     let lines = super::scope::exprs_of(bracket).unwrap_or(&[]);
     let taken: Vec<DyadPtr> = lines
         .iter()
-        .map(|&line| super::copy::taken(store, types, line))
+        .map(|&line| {
+            if super::read::output_type(types, line) == types.dyad_
+                && !types.is_hole(types.through(line))
+            {
+                Ok(super::dyad_place::owned(store, types, line))
+            } else {
+                super::copy::taken(store, types, line)
+            }
+        })
         .collect::<Result<_, _>>()?;
     if taken == lines {
         return Ok(bracket);

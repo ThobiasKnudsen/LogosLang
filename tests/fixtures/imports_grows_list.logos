@@ -1,0 +1,3 @@
+# a file that imports the list and calls its function
+import file «./grows_list.logos»,
+grow_there := pub fn () -> i32 ( grow() )

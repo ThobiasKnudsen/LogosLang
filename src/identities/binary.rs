@@ -451,14 +451,27 @@ unsafe fn pointer_step(
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn step_base(types: &Core, node: DyadPtr) -> DyadPtr {
+    match step_of(types, node) {
+        Some((pointer, _)) => step_base(types, pointer),
+        None => types.through(node),
+    }
+}
+
+/// The pointer the step `p + k` or `p - k` that `node` is starts from, and how many bytes it goes;
+/// `None` for any other node.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn step_of(types: &Core, node: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
     let node = types.through(node);
     let op = mint::origin(dyad::ty(node));
-    if (op == types.plus || op == types.minus)
-        && super::numtype::is_pointer_type(super::read::output_type(types, node))
+    if op != types.plus && op != types.minus
+        || !super::numtype::is_pointer_type(super::read::output_type(types, node))
     {
-        return step_base(types, *(dyad::value(node) as *const DyadPtr));
+        return None;
     }
-    node
+    let operands = dyad::value(node) as *const DyadPtr;
+    Some((*operands, *operands.add(1)))
 }
 
 /// The pointer and the index of the one step `p + k` that `node` is, `k` as written before

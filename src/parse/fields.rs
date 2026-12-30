@@ -480,6 +480,8 @@ impl<'a> Parser<'a> {
             });
         }
         with.extend(args);
+        let receives = self.takes_this(f);
+        self.refuse_ended(&in_use::Calls { callee: f, name, at: left.start, receives }, &with)?;
         if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }
@@ -1639,6 +1641,8 @@ impl<'a> Parser<'a> {
         let at = (binding, hole::type_in(field), instance::field_byte(binding));
         let of = (ty, member as u64);
         let built = crate::identities::slots::build_field(self.rt.store, types, lhs, of, slots, at);
+        // SAFETY: a slot is null or a function from the store.
+        unsafe { self.note_call_effect(slots[0], Hands::Unknown) };
         built.map(Some).map_err(ParseError::Run)
     }
 
@@ -1909,9 +1913,23 @@ impl<'a> Parser<'a> {
         if writes {
             // SAFETY: `node` is the place just built.
             unsafe {
-                crate::identities::union::select_along(self.types, node);
-                crate::identities::slots::writes_along(self.types, node);
+                let mut selected = Vec::new();
+                crate::identities::union::select_along(self.types, node, &mut selected);
+                selected.extend(crate::identities::slots::writes_along(self.types, node));
+                for &union in &selected {
+                    self.refuse_ended_address(union, left.start)?;
+                }
+                for union in selected {
+                    self.note_memory_ended(union);
+                }
+                for write in crate::identities::slots::written_by(self.types, node) {
+                    self.note_call_effect(write, Hands::Unknown);
+                }
             }
+        }
+        if let Some(key) = key.filter(|_| consumed == 0) {
+            // SAFETY: `node` is the read just built and `key` the index right of it.
+            unsafe { self.refuse_ended_by_index(node, key, left.start) }?;
         }
         let node = if writes || dotted {
             node
@@ -2145,11 +2163,17 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the bracket at `tape`'s center is a `[` right after a value, which reads an element
-    /// of it as it is lexed, as a call reads its arguments; a fresh spelling to its left is a
-    /// member name after `.`, never a value.
+    /// of it as it is lexed, as a call reads its arguments.
     pub(super) fn reads_element(&self, tape: &ParsingTape) -> bool {
         let square = tape.at(0).is_some_and(|c| self.cell_identity(c) == self.types.open_sq_);
-        square && tape.at(-1).is_some_and(|l| !l.is_fresh(self.types) && self.is_operand_cell(l))
+        square && self.indexed_cell(tape).is_some_and(|left| self.is_operand_cell(left))
+    }
+
+    /// The cell a `[` at `tape`'s center indexes: none after a member's name, whose index the
+    /// member's own read asks, nor after a spelling nothing has declared.
+    fn indexed_cell<'t>(&self, tape: &'t ParsingTape) -> Option<&'t Cell> {
+        let member = tape.at(-2).is_some_and(|c| c.reads_member(self.types));
+        tape.at(-1).filter(|left| !member && !left.is_fresh(self.types))
     }
 
     /// `[` is `(` in square brackets: the interior parsed as any bracket's,
@@ -2163,6 +2187,10 @@ impl<'a> Parser<'a> {
         let (scope, key) = self.parse_block(true, LinesEnd::Closer)?;
         let key = key.value(self.types);
         self.take_closer(self.types.open_sq_)?;
+        if let Some(left) = self.indexed_cell(tape) {
+            // SAFETY: a cell's value and `key` are reduced dyads from the store.
+            unsafe { self.refuse_ended_by_index(left.value(self.types), key, left.start) }?;
+        }
         // An index right after a tape value is the element read, a slot node
         // the identity to its left owns; after a `.` it stays a passive cell.
         if self.reads_element(tape) {
@@ -2314,6 +2342,9 @@ impl<'a> Parser<'a> {
             return Err(ParseError::UnsupportedOperands);
         }
         let types = self.types;
+        if pointee == types.dyad_ {
+            return Ok(crate::identities::dyad_place::build_pointed(self.rt.store, types, lhs));
+        }
         Ok(crate::identities::pointer::build_deref(self.rt.store, types, lhs, pointee, 0))
     }
 
@@ -2392,6 +2423,7 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         self.check_capture(node)?;
         self.hear_address(place);
+        self.note_address(place);
         let types = self.types;
         crate::identities::pointer::build_address(
             self.rt.store,
@@ -2420,6 +2452,7 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         self.check_capture(node)?;
         self.hear_address(place);
+        self.note_address(place);
         let types = self.types;
         let pointer = crate::identities::pointer::make_pointer_type(self.rt.store, types, pointee)
             .map_err(ParseError::Run)?;
@@ -2432,7 +2465,8 @@ impl<'a> Parser<'a> {
     /// holds it, or of the pointer it is read through, keeping `mut` only where `=` into the place
     /// is granted (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut`
     /// before a pointer gates the pointer itself‹ [[R382]], ›An access along a path needs every
-    /// gate on the path to grant it‹ [[R122]]).
+    /// gate on the path to grant it‹ [[R122]]). A write through a pointer ends the node a `dyad`
+    /// place held, so one into a place whose node is not its own is not granted: stand-in for #256.
     ///
     /// # Safety
     /// `operand` must be `cell`'s reduced dyad and `place` the frame's place or deref node it
@@ -2443,7 +2477,7 @@ impl<'a> Parser<'a> {
         operand: DyadPtr,
         place: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::{gate, pointer};
+        use crate::identities::{dyad_place, gate, pointer, read};
         let types = self.types;
         let name = if dyad::ty(operand) == types.binding_ {
             operand
@@ -2451,7 +2485,9 @@ impl<'a> Parser<'a> {
             self.path_of(cell).last().copied().unwrap_or(std::ptr::null_mut())
         };
         let leaf = pointer::gated_place_type(types, name, place);
-        if !gate::has(leaf, types.mut_) || self.check_write(cell).is_ok() {
+        let ends_its_node = read::output_type(types, place) != types.dyad_
+            || dyad_place::holds_its_node(types, place);
+        if !gate::has(leaf, types.mut_) || ends_its_node && self.check_write(cell).is_ok() {
             return Ok(leaf);
         }
         let (under, gates) = gate::parts(leaf);
@@ -2514,7 +2550,10 @@ impl<'a> Parser<'a> {
         // own: `@ mut @ i32` is a pointer to a writable `@i32` (›A pointer points at a gated type:
         // `&a` of a `mut i32` is `@ mut i32`, and `mut` before a pointer gates the pointer
         // itself‹ [[R382]]).
-        self.build_right_side(tape)?;
+        let was = std::mem::replace(&mut self.cx.type_position, true);
+        let built = self.build_right_side(tape);
+        self.cx.type_position = was;
+        built?;
         let Some(cell) = tape.at(1).copied() else {
             return Err(ParseError::UnsupportedOperands);
         };
@@ -2630,9 +2669,7 @@ impl<'a> Parser<'a> {
         let Some((nstart, nlen)) = member else {
             return Err(ParseError::ExpectedField);
         };
-        let dotted = self.cell_at(tape, 2)?.is_some_and(|c| {
-            !c.constructed && self.types.reads_member(Some(self.cell_identity(&c)))
-        });
+        let dotted = self.cell_at(tape, 2)?.is_some_and(|c| c.reads_member(self.types));
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.
         let from = left.reached;

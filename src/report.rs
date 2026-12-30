@@ -6,7 +6,7 @@
 //! All diagnostic text lives here; nothing prints a raw node address.
 
 use crate::compile::CompileError;
-use crate::parse::{ParseError, ResolveError, SlotKind};
+use crate::parse::{Ends, EndsBy, ParseError, ResolveError, SlotKind};
 use crate::regex_trie::RegexTrieError;
 use crate::run::RunError;
 
@@ -208,6 +208,12 @@ pub fn parse_message(e: &ParseError) -> String {
              as `i32 lossy (x)`"
                 .into()
         }
+        ParseError::PlaceOfDyad => {
+            "these types do not match: this is the address of a place that holds a dyad, an \
+             `@ own @dyad`, and an `@dyad` is the address of a dyad itself: write `@ own @dyad` for \
+             what takes it, or `@ mut own @dyad` to write through it"
+                .into()
+        }
         ParseError::UncomputableLiteral => {
             "this literal has no exact value in the type it lands in; into a number type, `lossy` \
              converts it anyway, as `f64 lossy 0.1`"
@@ -307,7 +313,10 @@ pub fn parse_message(e: &ParseError) -> String {
             "a gate word takes the nearest value to its right, and a word built after it, such as `try`, `not` or a negating `-`, is none: put that word and its value in brackets, as `x := mut (try alloc 1 of i32 5)` or `mut (not a)`".into()
         }
         ParseError::PointeeNotMutable => {
-            "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
+            "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, `m[k] = …` a `hashmap K -> mut V` (or write `m.set(k, …)`), and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
+        }
+        ParseError::DyadPointeeNotMutable => {
+            "`p@ = …` writes a `dyad` only through the address of a place that holds one, which `&` gives of a `mut dyad` name and of a list's or an `alloc`'s cell: an `@dyad` is the address of a dyad itself, and a field and a `mut` parameter hold a node nothing ends yet, so write them by name, as `q = …` or `y.v = …`".into()
         }
         ParseError::MadeNotMutable => {
             "this value is not `mut`, and the function called on it writes it: give it a `mut` name of its own first, as `v := mut …`, or make it `mut` where it is made, as `mut T (…)` or a result `-> mut T`".into()
@@ -393,7 +402,8 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::HashmapShape => {
             "`hashmap` is followed by `K -> V`: a key type, `->`, a value type, each `type`, \
-             `dyad`, `string` or an integer type, and the value type also a map, `hashmap K2 -> V2`"
+             `dyad`, `string` or an integer type, and the value type also a map, `hashmap K2 -> V2`, \
+             or one with attributes, `mut V`"
                 .into()
         }
         ParseError::ScopeKeysAreText => {
@@ -457,8 +467,8 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::DyadTakesNode => {
             "a `dyad ?` place does not take this value yet: it takes a node, or a value of a type \
-             whose value moves whole, which it holds in a new node; a field, a cell and a `mut` \
-             parameter take only a node yet"
+             whose value moves whole, which it holds in a new node; a field and a `mut` parameter \
+             take only a node yet"
                 .into()
         }
         ParseError::ContentsKeyTakesBody => {
@@ -803,13 +813,13 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::OwnNeedsPointer => {
-            "`own` stands only before a pointer, `own @T ?` or `-> own @T`; a value of any other \
-             type is owned with no word written, where its type fills `free`"
+            "`own` stands only before a pointer, `own @T ?`, `-> own @T` or `@ own @T`; a value of \
+             any other type is owned with no word written, where its type fills `free`"
                 .into()
         }
         ParseError::OwnOutsideType => {
-            "`own` marks a hole, `own @T ?`, or a function's result, `-> own @T`; `move x` moves \
-             a value"
+            "`own` marks a hole, `own @T ?`, a function's result, `-> own @T`, or what a pointer \
+             points at, `@ own @T`; `move x` moves a value"
                 .into()
         }
         ParseError::HandsOnMade(owning) => {
@@ -853,6 +863,86 @@ pub fn parse_message(e: &ParseError) -> String {
                 "`{place}` may hold {function}, written into it at {at}, which reads `{read}`, and \
                  `{read}` is dead here: it was moved or freed above"
             )
+        }
+        ParseError::EndsInUse(e) if e.by == EndsBy::Write => {
+            let may = match e.does {
+                Ends::Grows => "the `free` this write runs may grow what holds the place it writes",
+                Ends::Replaces | Ends::Inside => {
+                    "the `free` this write runs may replace or free what holds the place it writes"
+                }
+                Ends::Unknown => {
+                    "what the `free` this write runs does is not known here, and it may grow what \
+                     holds the place it writes"
+                }
+                Ends::Dyad => {
+                    "this write ends a `dyad`, and the `free` of what that holds may grow what holds \
+                     the place it writes"
+                }
+            };
+            format!(
+                "{may}, which the path finds once, by a pointer or a call that does more than find \
+                 it: write the place by a path from its name that only finds it, as `xs[i]` does"
+            )
+        }
+        ParseError::EndsInUse(e) => {
+            let called = &e.called;
+            let function = match (e.function.as_str(), e.by) {
+                (name, EndsBy::Argument) if name.is_empty() || name.contains('\n') => {
+                    "a later argument".into()
+                }
+                ("", _) => format!("the function handed to `{called}`"),
+                (name, _) => format!("`{name}`"),
+            };
+            let value = match &e.value {
+                Some(value) => format!("`{value}`"),
+                None if e.works_on => format!("the value `{called}` works on"),
+                None => format!("the value `{called}` was handed"),
+            };
+            let (place, kept) = match &e.place {
+                _ if e.itself => (value.clone(), "it".into()),
+                Some(place) => (format!("`{place}`"), value),
+                None => (format!("what holds {value}"), "it".into()),
+            };
+            let in_use = match e.itself {
+                true => format!("while `{called}` uses it"),
+                false => format!("while {kept} is in use"),
+            };
+            let ends = if e.itself { "replace or free" } else { "grow" };
+            let may = match e.does {
+                Ends::Grows => format!("{function} may grow {place} {in_use}"),
+                Ends::Replaces => format!("{function} may replace or free {place} {in_use}"),
+                Ends::Inside => format!(
+                    "{function} may replace or free something {place} owns {in_use}"
+                ),
+                Ends::Unknown => format!(
+                    "what {function} does is not known here, and it may {ends} {place} {in_use}"
+                ),
+                Ends::Dyad => format!(
+                    "{function} ends a `dyad`, and the `free` of what that holds may {ends} \
+                     {place} {in_use}"
+                ),
+            };
+            let it = if function.starts_with('`') { &function } else { "it" };
+            let again = if e.kept_pointer { "take the pointer again and " } else { "" };
+            let after = if e.kept_pointer { ", and take the pointer again after that" } else { "" };
+            let instead = match e.by {
+                EndsBy::Argument => format!(
+                    "run {it} on a line before and hand `{called}` what it gives{after}"
+                ),
+                EndsBy::Handed { kept: true } => {
+                    format!("call {it} first and keep what it gives, then {again}write")
+                }
+                EndsBy::Called if e.does == Ends::Dyad => format!(
+                    "call `{called}` on a value with a name of its own, then {again}write it back"
+                ),
+                EndsBy::Handed { .. } => {
+                    format!("call {it} before `{called}` is called, or after it{after}")
+                }
+                EndsBy::Called | EndsBy::Write => {
+                    format!("do that before `{called}` is called, or after it{after}")
+                }
+            };
+            format!("{may}: {instead}")
         }
         ParseError::FieldsNeedFree(fields) => {
             let named = fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
@@ -1206,6 +1296,10 @@ pub fn run_message(e: &RunError) -> String {
              first, `m = hashmap K -> V`"
                 .into()
         }
+        RunError::KeyOwnsMemory => "this `dyad` key owns memory: the map keeps a copy of each key, \
+                                    and the copy owns memory of its own, so no read would find it; \
+                                    use a number, a text, a type or a record of these as the key"
+            .into(),
         RunError::NoName => "this cell holds no name".into(),
         RunError::CellNotAType => {
             "this cell was checked to hold a type, but the tape changed since and it holds something else"

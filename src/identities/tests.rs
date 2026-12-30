@@ -4775,20 +4775,24 @@ fn a_long_list_asks_a_bounded_number_of_times_which_early_values_stand() {
     });
 }
 
-/// A line that runs many times holds no more early values after its last run than after its first
-/// ones where a call takes each, in the call's own line or in the line of the function that made
-/// it; where a run leaves one that nothing takes, it adds that one and none a call took.
+/// A line that runs many times, in a loop or in a function, holds no more early values after its
+/// last run than after its first ones, whether a call takes each or nothing does (›Holding is
+/// decided at the binding site, parameters included‹ [[R61]]).
 #[test]
-fn a_line_that_runs_many_times_holds_no_early_value_a_call_took() {
+fn a_line_that_runs_many_times_holds_no_early_value_of_an_earlier_run() {
     let defs = "tt := mut type ?, tt = i32, \
                 bag := type ( n := pub i32 ?, free := static fn () -> void ( ) ), \
                 k := fn (b := bag ?, z := i32 ?) -> i32 ( z ), \
                 w := fn (t := type ?, n := i32 ?) -> bag ( y := t n, bag(y) ), \
-                f := fn (a := i32 ?, b := bag ?, c := i32 ?) -> i32 ( a + c )";
-    for (line, left) in [
-        ("k(bag(i), tt 1)", 0),
-        ("k(w(i32, i), tt 1)", 0),
-        ("f(k(bag(i), tt 1), w(i32, bag(3).n), tt 0)", 1),
+                f := fn (a := i32 ?, b := bag ?, c := i32 ?) -> i32 ( a + c ), \
+                g := fn (i := i32 ?) -> i32 ( k(bag(i), tt 1) ), \
+                h := fn () -> i32 ( w(i32, 1).n + ( tt 0 ) )";
+    for line in [
+        "k(bag(i), tt 1)",
+        "k(w(i32, i), tt 1)",
+        "f(k(bag(i), tt 1), w(i32, bag(3).n), tt 0)",
+        "g(i)",
+        "h()",
     ] {
         let longest = |runs: usize| {
             let src = format!(
@@ -4802,7 +4806,7 @@ fn a_line_that_runs_many_times_holds_no_early_value_a_call_took() {
         };
         let few = longest(4);
         assert!(few > 0, "{line}: no early value was held");
-        assert_eq!(longest(100), few + 96 * left, "{line}");
+        assert_eq!(longest(100), few, "{line}");
     }
 }
 
@@ -5128,9 +5132,13 @@ fn a_write_through_a_cell_a_field_through_a_pointer_and_a_call_place_both_tiers(
 }
 
 #[test]
-fn a_cell_that_owns_takes_only_a_value_just_made_or_moved() {
-    let made = "q := try alloc 1 of mut own @i32 ?, a := try alloc 1 of i32 5";
-    assert_eq!(parse_err(&format!("( {made}, q@ = a )")), ParseError::NonOwningIntoOwning);
+fn a_cell_that_owns_takes_a_copy_or_a_value_made_or_moved() {
+    let made = "q := try alloc 1 of mut own @i32 ?, a := try alloc 1 of mut i32 5";
+    assert_eq!(run_script(&format!("{made}, q@ = a, a@ = 6, q@@ * 10 + a@")), 56);
+    assert_eq!(
+        parse_err(&format!("( {made}, x := i32 3, q@ = &x )")),
+        ParseError::NonOwningIntoOwning
+    );
     assert_eq!(run_script(&format!("{made}, q@ = move a, q@@")), 5);
 }
 
@@ -6496,7 +6504,7 @@ fn a_write_into_a_field_of_type_needs_mut_on_that_field_alone() {
     let one = "f := fn (a := i32) -> i32 ( a + 1 ), ";
     for (write, read) in [
         ("i32.add.translations.set(cr, f)", "i32.add"),
-        ("i32.translations.set(cr, i32), (i32.translations)[cr] = f", "i32"),
+        ("i32.translations.set(cr, i32), i32.translations.set(cr, f)", "i32"),
         ("t := type i32, t.add.translations.set(cr, f)", "i32.add"),
         ("w := fn (t := type) -> void ( t.translations.set(cr, f) ), w(i64), w(i32)", "i64"),
         ("w := fn (t := type) -> void ( t.add.translations.set(cr, f) ), w(i32)", "i32.add"),
@@ -8218,22 +8226,22 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         ),
         // A fixed name that holds a map holds entries that can change.
         (
-            "tab := mut hashmap i32 -> i32, tab.set(1, 10), \
+            "tab := mut hashmap i32 -> mut i32, tab.set(1, 10), \
              mk := fn () -> type ( type ( v := static pub i32 tab[1] ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
                 .to_string(),
             1020,
         ),
         (
-            "tab := mut hashmap i32 -> i32, tab.set(1, 10), get := fn () -> i32 ( tab[1] ), \
+            "tab := mut hashmap i32 -> mut i32, tab.set(1, 10), get := fn () -> i32 ( tab[1] ), \
              mk := fn () -> type ( type ( v := static pub i32 get() ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
                 .to_string(),
             1020,
         ),
         (
-            "get := fn (t := hashmap i32 -> i32 ?) -> i32 ( t[1] ), \
-             tab := mut hashmap i32 -> i32, tab.set(1, 10), \
+            "get := fn (t := hashmap i32 -> mut i32 ?) -> i32 ( t[1] ), \
+             tab := mut hashmap i32 -> mut i32, tab.set(1, 10), \
              mk := fn () -> type ( type ( v := static pub i32 get(tab) ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
                 .to_string(),
@@ -9268,6 +9276,30 @@ fn a_call_made_again_is_given_its_facts_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// write into a place that owns nothing is no fact of the function it stands in, so its callers are
+/// given no more than of a read. Each run on a thread of its own.
+#[test]
+fn a_write_that_ends_nothing_is_handed_to_no_caller() {
+    let steps = |line: &str, count: usize| {
+        let names: String = (0..count).map(|i| format!("a{i} := mut i32 1, ")).collect();
+        let lines: String = (0..count).map(|i| line.replace('@', &format!("a{i}"))).collect();
+        let src = format!(
+            "{names}t := type ( x := pub i32, c := static pub fn (k := i32) -> i32 ( \
+             if k > 0 ( return e(k - 1) ), {lines}7 ), \
+             e := static pub fn (k := i32) -> i32 ( if k > 2 ( return c(k) ), 7 ) ), t.c(i32 1)"
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    let [read, written] =
+        ["if @ > 5 ( return 0 ), ", "@ = 5, "].map(|line| steps(line, 40) - steps(line, 20));
+    assert!(read >= 20, "{read} steps");
+    assert_eq!(read, written, "steps for 20 more names read, then written");
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: of
 /// functions that each call the next and the one before, each waits for the one before. What the
 /// last one waits for is looked up along them all once, however often it is called after that.
@@ -9334,6 +9366,37 @@ fn a_write_through_a_chain_of_calls_reads_each_body_once() {
             assert!(far <= near + 8, "{first}, {ends}: {near} steps a write for 10, {far} for 40");
         }
     }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// list handed down a chain of functions, whose last makes it grow, is looked up once for each of
+/// them, and a call on an element looks up where the element lies, not what the chain does. Each
+/// run on a thread of its own.
+#[test]
+fn a_list_handed_down_a_chain_of_calls_is_looked_up_once_in_each() {
+    let steps = |functions: usize, calls: usize| {
+        let chain: String = (1..=functions)
+            .map(|i| format!("g{i} := fn (v := mut vec mut p) -> i32 ( g{}(v) ), ", i - 1))
+            .collect();
+        let src = format!(
+            "p := type ( x := pub mut i32, \
+             put := static pub fn (f := fn () -> i32) -> void ( k := f(), x = k ) ), \
+             a := mut vec mut p [mut p (1)], c := mut vec mut p [mut p (1)], \
+             g0 := fn (v := mut vec mut p) -> i32 ( v.append(mut p (3)), 5 ), {chain}\
+             five := fn () -> i32 ( 5 ), w := fn () -> i32 ( g{functions}(c) ), \
+             {}a[0].x",
+            "a[0].put(five), ".repeat(calls)
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 5, "{src}");
+            super::read::UNHELD_STEPS.with(|n| n.get())
+        })
+    };
+    let [few, many] = [10, 40].map(|functions| steps(functions, 1));
+    assert!(many > few, "{few} steps for 10 functions, {many} for 40");
+    assert!(many - few <= 8 * 30, "{few} steps for 10 functions, {many} for 40");
+    let [once, often] = [1, 40].map(|calls| steps(40, calls));
+    assert!(often - once <= 20 * 39, "{once} steps for 1 call, {often} for 40");
 }
 
 /// What a closed block keeps reads the same off a copy of its node made word for word, as
@@ -9624,6 +9687,23 @@ fn a_program_reads_a_text_a_word_at_a_time_on_both_tiers() {
                a2 := lex_next(a, &i, end), a3 := lex_next(a, &k, end),\n\
                i64 (i) * 100 + i64 (j) * 10 + i64 (k)";
     assert_eq!(over_start_file(LEXER, two), vec![Ok(431); 3]);
+}
+
+/// A word is the address of its node, whose type `@` reads, on both tiers (›A `dyad ?` place is
+/// transparent: a placeholder for a new node of any type‹ [[R293]]).
+#[test]
+fn a_word_s_type_is_read_through_its_address_on_both_tiers() {
+    let defs = format!(
+        "{LEXER},\n\
+         is_type := pub fn (w := @dyad) -> i64 ( if (w@:type == type) ( i64 1 ) else ( i64 0 ) ),\n\
+         is_scope := pub fn (w := @dyad) -> i64 ( if (w@:type == scope) ( i64 1 ) else ( i64 0 ) )"
+    );
+    let body = "text := text_number(«i32 25»), byte := mut u32 0, end := here.scope,\n\
+                a := lex_next(text, &byte, end), b := lex_next(text, &byte, end),\n\
+                c := lex_next(text, &byte, end),\n\
+                is_type(a) * 100000 + is_type(b) * 10000 + is_type(c) * 1000\n\
+                + is_scope(a) * 100 + is_scope(b) * 10 + is_scope(c)";
+    assert_eq!(over_start_file(&defs, body), vec![Ok(100001); 3]);
 }
 
 /// What a word of the first text listed is refused with, which depends on the one ending at `byte`.
@@ -10271,9 +10351,9 @@ fn over_owned_map(key: &str, value: &str, g: &str, call: &str) -> Vec<Result<i64
     after_start_file(file, &programs).expect("the file reads")
 }
 
-/// A map written in Logos finds each type of key a `hashmap` takes: a text by what it says, any
-/// other key by its bits (›An identity whose work is still done in Rust is written in Logos and
-/// calls Rust over the C ABI‹ [[R410]]).
+/// A map written in Logos finds each type of key a `hashmap` takes: a text by what it says, a
+/// `dyad` by the type and the value of its node, any other key by its bits (›An identity whose work
+/// is still done in Rust is written in Logos and calls Rust over the C ABI‹ [[R410]]).
 #[test]
 fn a_map_written_in_logos_finds_every_type_of_key() {
     let mut rows: Vec<(&str, String, &str, i64)> = Vec::new();
@@ -10302,11 +10382,100 @@ fn a_map_written_in_logos_finds_every_type_of_key() {
                  if (m.slot(i64) < 0) ( m.at(i32) * 10 + m.at(string) ) else ( 0 )";
     rows.push(("type", format!("fn () -> i64 ( {types} )"), "g()", 32));
     let nodes = "m := mut made(), m.set(a, 1), m.set(b, 2), m.set(a, 3), \
-                 if (m.slot(c) < 0) ( m.at(a) * 10 + m.at(b) ) else ( 0 )";
+                 if (m.slot(c) < 0) ( m.at(a) * 10 + m.at(b) ) else ( m.at(c) )";
     let nodes = format!("fn (a := dyad, b := dyad, c := dyad) -> i64 ( {nodes} )");
-    rows.push(("dyad", nodes, "g(1 + 2, 3 * 4, 1 + 2)", 32));
+    for (call, value) in [
+        ("g(1 + 2, 3 * 4, 5 + 2)", 32),
+        ("g(1 + 2, 3 * 4, 1 + 2)", 3),
+        ("g(i32 3, i64 3, u8 3)", 32),
+        ("g(i32, string, i64)", 32),
+        ("g(i32, string, i32)", 3),
+        ("g(string, «a text», i32 1)", 32),
+    ] {
+        rows.push(("dyad", nodes.clone(), call, value));
+    }
+    let made =
+        "m := mut made(), for i in 0..3 ( d := dyad (i64 i), m.set(d, i) ), i64 lossy (m.size)";
+    rows.push(("dyad", format!("fn () -> i64 ( {made} )"), "g()", 3));
+    let held = "m := mut made(), d := dyad (i64 5), m.set(d, 1), m.at(d)";
+    rows.push(("dyad", format!("fn () -> i64 ( {held} )"), "g()", 1));
     for (key, g, call, value) in rows {
         assert_eq!(over_owned_map(key, "i64", &g, call), vec![Ok(value); 2], "{key}: {g}");
+    }
+}
+
+/// Two `dyad` keys of a map written in Logos are one where their types and their values are the
+/// same, the fields of a record each by what it holds, and a key that owns memory is refused
+/// (›A declared hashmap is the empty map‹ [[R17]]).
+#[test]
+fn a_dyad_key_of_a_map_written_in_logos_is_its_type_and_its_value() {
+    const ONE: i64 = 22;
+    const TWO: i64 = 12;
+    let given = "fn (a := dyad, b := dyad) -> i64 ( \
+                     m := mut made(), m.set(a, 1), m.set(b, 2), m.at(a) * 10 + m.at(b) \
+                 ),\n\
+                 f1 := fn () -> i32 ( 1 ),\n\
+                 f2 := fn () -> i32 ( 1 ),\n\
+                 gap := type ( a := pub u8 ?, b := pub i64 ? ),\n\
+                 named := type ( n := pub string ?, k := pub i32 ? ),\n\
+                 typed := type ( t := pub type ? ),\n\
+                 held := type ( d := pub mut dyad ? ),\n\
+                 one_of := type union ( i := mut i32, f := mut f32, s := mut string ),\n\
+                 five := fn () -> held ( p := dyad (i32 5), held (p) ),\n\
+                 k1 := mut five(),\n\
+                 k2 := mut five(),\n\
+                 ring := type ( \
+                     parse_rank := static pub fn.parse_rank, \
+                     associativity := static pub right, \
+                     parse := static pub fn (tape := parsing_tape) -> void! ( \
+                         k1.d = tape[1], k2.d = tape[2], tape[0] = tape[1], \
+                         tape.is_constructed[0] = true, tape.remove(1), tape.remove(1) \
+                     ) \
+                 ),\n\
+                 same := fn () -> i64 ( \
+                     p := dyad (i32 5), q := dyad (i32 5), g(held (p), held (q)) \
+                 ),\n\
+                 other := fn () -> i64 ( \
+                     p := dyad (i32 5), q := dyad (u8 5), g(held (p), held (q)) \
+                 ),\n\
+                 owns := fn () -> i64 ( p := dyad (bag (1)), k := held (p), g(k, k) )";
+    for (call, value) in [
+        ("g(i32 5, i32 5)", ONE),
+        ("g(i32 5, u8 5)", TWO),
+        ("a := dyad (i32 5),\nb := dyad (i32 5),\ng(a, b)", ONE),
+        ("g(f64 0.0, f64 0.0)", ONE),
+        ("g(f64 0.0, f64 0.0 * f64 -1.0)", TWO),
+        ("g(«ab», «ab»)", ONE),
+        ("g(«ab», «ac»)", TWO),
+        ("g(i32, i32)", ONE),
+        ("g(i32, u8)", TWO),
+        ("g(f1, f1)", ONE),
+        ("g(f1, f2)", TWO),
+        ("g(gap (1, 2), gap (1, 2))", ONE),
+        ("g(gap (1, 2), gap (1, 3))", TWO),
+        ("g(named («ab», 2), named («ab», 2))", ONE),
+        ("g(named («ab», 2), named («ac», 2))", TWO),
+        ("g(typed (i32), typed (i32))", ONE),
+        ("g(typed (i32), typed (u8))", TWO),
+        ("same()", ONE),
+        ("other()", TWO),
+        ("a := mut one_of,\na.s = «ab»,\nb := mut one_of,\nb.s = «ab»,\ng(a, b)", ONE),
+        ("a := mut one_of,\na.i = 0,\nb := mut one_of,\nb.f = 0.0,\ng(a, b)", TWO),
+        ("n := ring k1 k2,\ng(k1, k2)", ONE),
+    ] {
+        assert_eq!(over_owned_map("dyad", "i64", given, call), vec![Ok(value); 2], "{call}");
+    }
+    for call in [
+        "k := bag (1),\ng(k, k)",
+        "k := mut vec i32 [1, 2],\ng(k, k)",
+        "k := mut hashmap i32 -> i32,\ng(k, k)",
+        "k := (alloc 1 of mut i32 5).value,\ng(k, k)",
+        "owns()",
+    ] {
+        for ran in over_owned_map("dyad", "i64", given, call) {
+            let refused = ran.expect_err("a key no read finds again");
+            assert!(refused.contains("this `dyad` key owns memory"), "{call}: {refused}");
+        }
     }
 }
 

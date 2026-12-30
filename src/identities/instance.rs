@@ -72,6 +72,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
     // SAFETY: `field` carries the record just built, whose roles name `record`.
     unsafe { meta::install_place_slot(field, "record") };
     cx.placings.insert(field, super::place::by_frame);
+    cx.holdings.insert(field, super::drop_model::field_holding);
 
     let sides = &["lhs", "rhs"];
     let record = meta::token_record(cx, meta::prec::TIGHT, crate::parse::Assoc::Left, sides);
@@ -266,9 +267,11 @@ pub(crate) unsafe fn build_ctor(
         let landed = super::land_held(store, types, arg, ty, holder)?;
         // A field that owns what it holds takes a copy of a value it would only borrow, as a
         // name does (›A filled `static free` is the value's teardown; one name owns each value‹
-        // [[R65]]); a `dyad` field's node is the holder's to copy.
+        // [[R65]]); a `dyad` field no one ends takes a node of its own.
         let held = if super::copy::owns(types, ty) {
             super::copy::taken(store, types, landed)
+        } else if super::dyad_place::takes_the_node(types, ty, holder) {
+            Ok(super::dyad_place::build_in_field(store, types, landed))
         } else {
             Ok(landed)
         };

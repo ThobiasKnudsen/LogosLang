@@ -11,8 +11,9 @@
 use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
-use super::place::{At, Placed};
-use super::{array, drop_model, meta, Cx};
+use super::drop_model::hold_made;
+use super::place::{self, At, Placed};
+use super::{array, meta, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad::{self, DyadPtr};
 use crate::parse::{Assoc, HeldLine};
@@ -23,8 +24,8 @@ use crate::Core;
 #[derive(Debug, Clone, Copy)]
 pub struct WaitingIds {
     /// `[text, cells, scope, frames, into, op, output_type, own]`: `into` is the type the line's
-    /// value lands in, null for a line whose value nothing takes; `own` the `own` word where it
-    /// lands in a new node, a `dyad`.
+    /// value lands in, null for a line whose value nothing takes; `own` the `own` word where
+    /// `into` says the value is made for whoever takes it.
     pub line: DyadPtr,
     pub line_leaf: DyadPtr,
 }
@@ -40,7 +41,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> WaitingIds {
     );
     let line = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(line, lower_line);
-    cx.placings.insert(line, place);
+    cx.placings.insert(line, place_line);
     let line_leaf = callable::mint_native(cx.store, cs.callable, run_line, cs.seed_native);
     WaitingIds { line, line_leaf }
 }
@@ -52,10 +53,21 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> WaitingIds {
 ///
 /// # Safety
 /// `node` must be a node from [`build_line`].
-unsafe fn place(_: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+unsafe fn place_line(_: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
     Ok(Placed::New(Box::new(move |rt| {
-        let line = rt.parse_waiting(node)?;
-        super::place::make_placed(rt, line, at)
+        run_parsed(rt, node, true, |rt, line| {
+            // A block's end frees what its placed line makes, so the running line holds of that
+            // only what runs now.
+            let in_block = at.within().block;
+            if !in_block {
+                hold_made(rt, line, true);
+            }
+            let placed = place::place(rt, line, at)?;
+            if in_block {
+                hold_made(rt, line, true);
+            }
+            place::make(rt, line, placed)
+        })
     })))
 }
 
@@ -94,8 +106,9 @@ pub(crate) fn build_line(
     store.alloc_words(types.waiting.line, &ops)
 }
 
-/// The line `node` gives a value of `into`, which its parse at run lands there: in a new node
-/// for a `dyad`, which is made for whoever takes it.
+/// The line `node` gives a value of `into`, which its parse at run lands there as a function's
+/// last value lands in its result, one it only borrows as its copy (›A last value moves out‹
+/// [[R66]]).
 ///
 /// # Safety
 /// `node` must be a node from [`build_line`] that has not run.
@@ -103,7 +116,8 @@ pub(crate) unsafe fn set_into(types: &Core, node: DyadPtr, into: DyadPtr) {
     let ops = dyad::value(node) as *mut DyadPtr;
     *ops.add(INTO) = into;
     *ops.add(LINE_OUTPUT) = into;
-    *ops.add(OWN) = if into == types.dyad_ { types.own_ } else { std::ptr::null_mut() };
+    let own = super::drop_model::made_for_taker(types, into);
+    *ops.add(OWN) = if own { types.own_ } else { std::ptr::null_mut() };
 }
 
 /// Where `value` ends in a line held for the run, itself, a block's last line or an `if`'s arm,
@@ -170,15 +184,10 @@ pub(crate) unsafe fn run_unlanded(
     rt: &mut Runtime,
     node: DyadPtr,
 ) -> Result<Option<i64>, RunError> {
-    let built = rt.parse_waiting(node)?;
     let (text, line, ..) = line_parts(node);
-    let gave = run_built(rt, line, built, |rt| {
-        let made = drop_model::makes(rt.types(), built, false);
-        let mark = rt.line_mark();
-        rt.push_plan(&made);
-        let ran = rt.run_line(built);
-        rt.pop_plan();
-        drop_model::end_line(rt, mark, ran)
+    let gave = run_parsed(rt, node, false, |rt, built| {
+        hold_made(rt, built, false);
+        run_built(rt, line, built, |rt| rt.run_line(built))
     })?;
     if gave.is_none() {
         return Ok(None);
@@ -195,9 +204,31 @@ pub(crate) unsafe fn run_unlanded(
 fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `build_line`, whose op slot holds this leaf.
     unsafe {
-        let built = rt.parse_waiting(node)?;
-        run_built(rt, line_parts(node).1, built, |rt| rt.run(built))
+        let line = line_parts(node).1;
+        run_parsed(rt, node, false, |rt, built| {
+            hold_made(rt, built, true);
+            run_built(rt, line, built, |rt| rt.run(built))
+        })
     }
+}
+
+/// `run` over what `node` is parsed as, `placed` where a write keeps that. What the parse ran
+/// early and nothing took, the running line holds to its end as it holds what its other parts make
+/// (›Holding is decided at the binding site, parameters included‹ [[R61]]).
+///
+/// # Safety
+/// `node` must be a node from [`build_line`].
+unsafe fn run_parsed<T>(
+    rt: &mut Runtime,
+    node: DyadPtr,
+    placed: bool,
+    run: impl FnOnce(&mut Runtime, DyadPtr) -> Result<T, RunError>,
+) -> Result<T, RunError> {
+    let mark = rt.line_mark();
+    let mut stood = Vec::new();
+    let ran = rt.parse_waiting(node, placed, &mut stood).and_then(|built| run(rt, built));
+    rt.hold_stood(mark, stood);
+    ran
 }
 
 /// `run`, which runs `built`, what `line` was parsed as: asked as the node the line stands in was,

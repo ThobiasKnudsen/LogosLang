@@ -141,14 +141,15 @@ impl<'a> Parser<'a> {
     /// granted by what the pointer points at, as each field after it grants its own step
     /// (›An access along a path needs every gate on the path to grant it‹ [[R122]]), but for the
     /// first write of the cell past a type's last element ([`Self::is_slot_past_size`]). A call
-    /// that ends in a dereference, `a[0]`, is that dereference (›`a[k]` is an application,
+    /// that ends in a dereference, `a[0]`, is that dereference, and an entry of a map, `m[k]`, is
+    /// granted by the map's value type as an element is by its own (›`a[k]` is an application,
     /// exactly as `a(k)`‹ [[R227]]).
     ///
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
     unsafe fn check_through_pointer(&self, node: DyadPtr) -> Result<(), ParseError> {
-        use crate::identities::read::{place_of, Place};
-        use crate::identities::{pointer, this};
+        use crate::identities::read::{self, place_of, Place};
+        use crate::identities::{dyad_place, gate, pointer, this};
         let types = self.types;
         let mut at = node;
         while !at.is_null() {
@@ -168,7 +169,22 @@ impl<'a> Parser<'a> {
                 if into_result || first_write || pointer::writes_through(types, at) {
                     return Ok(());
                 }
-                return Err(ParseError::PointeeNotMutable);
+                return Err(if read::output_type(types, at) == types.dyad_ {
+                    ParseError::DyadPointeeNotMutable
+                } else {
+                    ParseError::PointeeNotMutable
+                });
+            }
+            // What an `@dyad` points at is the dyad itself, no place that holds one.
+            if dyad_place::pointed_through(types, at).is_some() {
+                return Err(ParseError::DyadPointeeNotMutable);
+            }
+            if dyad::ty(at) == types.hashmap.get {
+                return if gate::has(read::given_type(types, at), types.mut_) {
+                    Ok(())
+                } else {
+                    Err(ParseError::PointeeNotMutable)
+                };
             }
             let Some((into, _)) = this::field_step(types, at) else { break };
             at = into;
@@ -251,20 +267,6 @@ impl<'a> Parser<'a> {
             }
             self.fields_to(node).1
         }
-    }
-
-    /// The bindings a write into what `node` reads must be granted by: the name it starts at, but
-    /// for the value a body is about, which has none, then each field.
-    ///
-    /// # Safety
-    /// `node` must be a reduced dyad from the store.
-    unsafe fn path_to(&self, node: DyadPtr) -> Vec<DyadPtr> {
-        let (root, mut path) = self.fields_to(node);
-        let about = self.cx.definitions.iter().any(|d| d.this_param == root);
-        if !root.is_null() && dyad::ty(root) == self.types.binding_ && !about {
-            path.insert(0, root);
-        }
-        path
     }
 
     /// What the fields `node` is read through start at, and those fields' bindings in order.
@@ -366,19 +368,19 @@ impl<'a> Parser<'a> {
             Some(Unheld::Value) => return Err(ParseError::MadeNotMutable),
             None => {}
         }
-        let holder = crate::identities::hashmap::outermost_map(self.types, node);
-        // stand-in for #1153
-        if holder != node && read::output_type(self.types, node) == self.types.dyad_ {
-            return Err(ParseError::BadAssignTarget);
-        }
-        // A map kept in another is written through the place that holds the outer one.
-        let path = if holder == node { self.path_of(receiver) } else { self.path_to(holder) };
+        let path = self.path_of(receiver);
         if !path.is_empty() {
             self.check_gates(&path)?;
         } else if !self.cx.member_root.is_null() {
             self.check_gates(&[self.cx.member_root])?;
         }
-        self.check_through_pointer(receiver.value(self.types))
+        self.check_through_pointer(receiver.value(self.types))?;
+        // stand-in for #1231
+        let entry = dyad::ty(node) == self.types.hashmap.get;
+        if entry && read::output_type(self.types, node) == self.types.dyad_ {
+            return Err(ParseError::BadAssignTarget);
+        }
+        Ok(())
     }
 
     /// `=` over a field of the value a `static` function is reading.
@@ -1880,7 +1882,9 @@ impl<'a> Parser<'a> {
                 let place = self.place_for(binding, t, width);
                 // What it holds, now or once written, is the name's to end: `a := r` of a record
                 // whose body fills `free`, `a := own @T` and `d := dyad`.
-                match teardown_of_type(self.types, t) {
+                let ends = teardown_of_type(self.types, t);
+                self.check_end(ends).map_err(|e| self.fail_at(at, e))?;
+                match ends {
                     t if t.of_record() => self.hold_node(binding),
                     Teardown::Nothing => {}
                     _ => self.hold(binding),

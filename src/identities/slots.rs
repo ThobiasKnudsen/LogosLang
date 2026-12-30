@@ -165,12 +165,12 @@ pub(crate) unsafe fn fails_within(types: &Core, node: DyadPtr) -> bool {
 
 /// Makes each slot step on the path to the place `node` reaches a write, so `=` asks `write` of
 /// every type on the path that declares it, and each union step selects its member as
-/// [`super::union::select_along`] does.
+/// [`super::union::select_along`] does. The unions a step selects a member of.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-pub(crate) unsafe fn writes_along(types: &Core, node: DyadPtr) {
-    set_along(types, node, Access::Write);
+pub(crate) unsafe fn writes_along(types: &Core, node: DyadPtr) -> Vec<DyadPtr> {
+    set_along(types, node, Access::Write)
 }
 
 /// Makes each slot step on the path to the place `node` reaches run no slot: the place is taken,
@@ -184,7 +184,8 @@ pub(crate) unsafe fn places_along(types: &Core, node: DyadPtr) {
 
 /// # Safety
 /// As [`writes_along`].
-unsafe fn set_along(types: &Core, node: DyadPtr, access: Access) {
+unsafe fn set_along(types: &Core, node: DyadPtr, access: Access) -> Vec<DyadPtr> {
+    let mut selected = Vec::new();
     walk_along(types, node, &mut |at| {
         if let Some(slot) = slot_of(types, at) {
             let word = access_word(slot);
@@ -192,9 +193,10 @@ unsafe fn set_along(types: &Core, node: DyadPtr, access: Access) {
                 std::ptr::write_unaligned(word, access as u64);
             }
         } else if access == Access::Write && is_member_step(types, at) {
-            super::union::select_along(types, at);
+            super::union::select_along(types, at, &mut selected);
         }
     });
+    selected
 }
 
 /// Gives `visit` each step on the path to the place `node` reaches, `node` first, down through
@@ -230,7 +232,7 @@ pub(crate) unsafe fn read_from(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
 
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-unsafe fn is_member_step(types: &Core, node: DyadPtr) -> bool {
+pub(super) unsafe fn is_member_step(types: &Core, node: DyadPtr) -> bool {
     dyad::ty(node) == types.deref_ && dyad::ty(pointer::deref_parts(node).0) == types.union.member
 }
 
@@ -269,6 +271,35 @@ unsafe fn base_in(node: DyadPtr) -> DyadPtr {
 /// `node` must be a valid dyad from the store.
 pub(crate) unsafe fn enters_from(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
     (dyad::ty(node) == types.slots.slot).then(|| base_in(node))
+}
+
+/// The function the slot node `node` runs; `None` where it runs none, and for any other node.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn run_by(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    if dyad::ty(node) != types.slots.slot {
+        return None;
+    }
+    let ops = dyad::value(node) as *const DyadPtr;
+    let slot = match std::ptr::read_unaligned(access_word(node)) {
+        0 => *ops.add(1),
+        1 => *ops.add(2),
+        _ => std::ptr::null_mut(),
+    };
+    (!slot.is_null()).then_some(slot)
+}
+
+/// Each `write` that a write of the place `node` runs, once [`writes_along`] made it one.
+///
+/// # Safety
+/// As [`writes_along`].
+pub(crate) unsafe fn written_by(types: &Core, node: DyadPtr) -> Vec<DyadPtr> {
+    let mut found = Vec::new();
+    walk_along(types, node, &mut |at| {
+        found.extend(slot_of(types, at).and_then(|slot| run_by(types, slot)));
+    });
+    found
 }
 
 /// # Safety
@@ -323,13 +354,7 @@ unsafe fn enter(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<i64, Run
     if at.is_null() {
         return Err(RunError::NullPointer);
     }
-    let ops = dyad::value(node) as *const DyadPtr;
-    let slot = match std::ptr::read_unaligned(access_word(node)) {
-        0 => *ops.add(1),
-        1 => *ops.add(2),
-        _ => std::ptr::null_mut(),
-    };
-    if !slot.is_null() {
+    if let Some(slot) = run_by(rt.types(), node) {
         if let Some(room) = ask(rt, slot, at, member_in(node))? {
             return Err(super::error::handed_on(rt, std::ptr::read_unaligned(room.cast()))?);
         }

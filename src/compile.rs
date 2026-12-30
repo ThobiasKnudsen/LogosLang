@@ -13,6 +13,7 @@ use cranelift_codegen::ir::{
     types, AbiParam, Block, Endianness, InstBuilder, MemFlagsData, StackSlot, StackSlotData,
     StackSlotKind, Value,
 };
+use cranelift_codegen::isa::TargetFrontendConfig;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -23,7 +24,7 @@ use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::identities::cranelift::{guarded, translate};
 use crate::identities::numtype::{is_void_type, of_type_node, CmpOp, LogicOp, NumType};
-use crate::identities::read::{denoted_kind, Dispatch, Read};
+use crate::identities::read::{denoted_kind, Dispatch, Path, Read};
 use crate::identities::start::Starts;
 use crate::identities::{by_copy, mint, operand_of, operands, Operand};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER};
@@ -342,8 +343,9 @@ pub struct Lowerer<'a, 'f> {
 }
 
 /// What a node of a path gave when it was lowered ahead of the path's place
-/// ([`crate::identities::read::run_ahead`]).
-enum Ran {
+/// ([`crate::identities::read::path_of`]).
+#[derive(Clone, Copy)]
+pub(crate) enum Ran {
     Value(Value),
     /// The argument block of a finder's call, its receiver not found yet.
     Arguments(StackSlot),
@@ -1465,7 +1467,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
 
     /// Copy `width` bytes from `src` to `dst`.
     pub(crate) fn copy_bytes(&mut self, dst: Value, src: Value, width: usize) {
-        emit_copy(self.builder, self.flags, dst, src, width);
+        emit_copy(self.builder, self.module.target_config(), self.flags, dst, src, width);
     }
 
     /// Write `width` zero bytes `offset` past `dst`.
@@ -1838,6 +1840,24 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         Ok(self.close_target())
     }
 
+    /// Lowers `step`, which runs again for as long as the word it gives is not 0; what it lowered
+    /// last is reached by what follows.
+    pub(crate) fn repeat(
+        &mut self,
+        step: impl FnOnce(&mut Self) -> Result<Value, CompileError>,
+    ) -> Result<(), CompileError> {
+        let again = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.ins().jump(again, &[]);
+        self.builder.switch_to_block(again);
+        let more = step(self)?;
+        self.builder.ins().brif(more, again, &[], done, &[]);
+        self.builder.seal_block(again);
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        Ok(())
+    }
+
     /// The header re-evaluates the condition, the body jumps back, and the header seals only
     /// after that back-edge exists; a value the body gives ends the loop and passes out to the
     /// innermost target.
@@ -2097,12 +2117,12 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         let front = usize::from(!crate::identities::meta::is_function(callee));
         // Each argument the call holds is ended at its end, or by a `return` in a later one.
         let held_from = self.unwind.len();
+        let ran = self.ran_arguments(node);
         let argv = if front + words == 0 {
             self.builder.ins().iconst(self.ptr_ty, 0)
         } else {
             let slots: Vec<_> = by_copy::slots(core, callee).collect();
             let receiver = crate::identities::is_receiver(callee, 0);
-            let ran = self.ran_arguments(node);
             let given_ahead = ran.is_some();
             let block = ran.unwrap_or_else(|| self.argument_block(front + words));
             match dest {
@@ -2137,10 +2157,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                 }
             }
             if let Some(ahead) = ahead {
-                let open = self.ahead.len();
-                self.ahead.extend(ahead);
-                self.lower_arg(&slots[0], args[0], block, front)?;
-                debug_assert_eq!(self.ahead.len(), open, "a path's node was lowered twice");
+                self.with_ahead(&ahead, |lw| lw.lower_arg(&slots[0], args[0], block, front))?;
             }
             self.builder.ins().stack_addr(self.ptr_ty, block, (front * 8) as i32)
         };
@@ -2232,19 +2249,45 @@ impl<'a, 'f> Lowerer<'a, 'f> {
     ///
     /// # Safety
     /// `receiver` must be a reduced dyad from the store.
-    unsafe fn lower_ahead(
+    pub(crate) unsafe fn lower_ahead(
         &mut self,
         receiver: DyadPtr,
     ) -> Result<Option<Vec<(DyadPtr, Ran)>>, CompileError> {
-        use crate::identities::read::{run_ahead, Ahead};
-        let Some(steps) = run_ahead(self.types, receiver) else {
-            return Ok(None);
+        match self.path_of(receiver) {
+            Some(path) => self.lower_steps(path.ahead).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// # Safety
+    /// As [`Self::lower_ahead`].
+    unsafe fn path_of(&self, place: DyadPtr) -> Option<Path<crate::identities::read::Ahead>> {
+        let ran = |node| {
+            let node = self.types.through(node);
+            self.ahead.iter().any(|(of, ran)| *of == node && matches!(ran, Ran::Value(_)))
         };
+        let shows = |f| crate::parse::fn_effect(f) != 0;
+        crate::identities::read::path_of(self.types, place, ran, shows)
+    }
+
+    /// [`crate::run::Runtime::run_steps`]' compiled half.
+    ///
+    /// # Safety
+    /// `steps` must be what a path from the store runs before its place is found.
+    unsafe fn lower_steps(
+        &mut self,
+        steps: Vec<crate::identities::read::Ahead>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, CompileError> {
+        use crate::identities::read::Ahead;
         let mut ran = Vec::new();
         for step in steps {
             ran.push(match step {
                 Ahead::Value(node) => (self.types.through(node), Ran::Value(self.lower(node)?)),
                 Ahead::Arguments { call, finder } => {
+                    if let Some(block) = self.ran_arguments(call) {
+                        ran.push((call, Ran::Arguments(block)));
+                        continue;
+                    }
                     let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
                     let given = by_copy::block(self.types, finder);
                     let block = self.argument_block(given.words);
@@ -2256,7 +2299,73 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                 }
             });
         }
-        Ok(Some(ran))
+        Ok(ran)
+    }
+
+    /// [`crate::run::Runtime::run_path`]'s compiled half.
+    ///
+    /// # Safety
+    /// As [`Self::lower_ahead`].
+    pub(crate) unsafe fn lower_path(
+        &mut self,
+        place: DyadPtr,
+    ) -> Result<Path<(DyadPtr, Ran)>, CompileError> {
+        if let Some(path) = self.path_of(place) {
+            return Ok(Path { ahead: self.lower_steps(path.ahead)?, once: path.once });
+        }
+        let value = crate::identities::scope::value_node(self.types, place);
+        let ran = (self.types.through(value), Ran::Value(self.lower(value)?));
+        Ok(Path { ahead: vec![ran], once: None })
+    }
+
+    /// [`crate::run::Runtime::run_once`]'s compiled half.
+    ///
+    /// # Safety
+    /// `path` must come from [`Self::lower_path`].
+    pub(crate) unsafe fn lower_once(
+        &mut self,
+        path: Path<(DyadPtr, Ran)>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, CompileError> {
+        let Path { mut ahead, once } = path;
+        if let Some((step, takes)) = once {
+            let taken: Vec<_> = ahead.drain(takes).collect();
+            // SAFETY: the step is a node of the path, from the store.
+            let gave = self.with_ahead(&taken, |lw| unsafe { lw.lower(step) })?;
+            ahead.push((self.types.through(step), Ran::Value(gave)));
+        }
+        Ok(ahead)
+    }
+
+    /// Lowers `find`, which finds the place whose path was lowered as `ahead`: each node of it takes
+    /// what it gave then.
+    pub(crate) fn with_ahead(
+        &mut self,
+        ahead: &[(DyadPtr, Ran)],
+        find: impl FnOnce(&mut Self) -> Result<Value, CompileError>,
+    ) -> Result<Value, CompileError> {
+        let open = self.ahead.len();
+        self.ahead.extend_from_slice(ahead);
+        let found = find(self)?;
+        debug_assert_eq!(self.ahead.len(), open, "a path's node was lowered twice");
+        Ok(found)
+    }
+
+    /// Lowers `rest` while `value`, which gave `this`, is held by nothing yet: a fault in it ends
+    /// that value.
+    ///
+    /// # Safety
+    /// `value` must be a reduced dyad from the store whose value `this` is.
+    pub(crate) unsafe fn holding(
+        &mut self,
+        value: DyadPtr,
+        this: Value,
+        rest: impl FnOnce(&mut Self) -> Result<Value, CompileError>,
+    ) -> Result<Value, CompileError> {
+        let at = self.unwind.len();
+        self.unwind.push(Unwind::Held { arg: value, this, first: true });
+        let given = rest(self)?;
+        self.unwind.truncate(at);
+        Ok(given)
     }
 
     /// The value `node` gave ahead, taken.
@@ -2573,6 +2682,7 @@ unsafe fn build_pass(
     let types = rt.types();
     let mut module = JITModule::new(host_builder(&[]).map_err(cl)?);
     let ptr_ty = module.isa().pointer_type();
+    let config = module.target_config();
     let mut ctx = module.make_context();
     // The one compiled signature, `(context, argv, argc) -> i64` (`crate::run::MachineFn`).
     ctx.func.signature.params.push(AbiParam::new(ptr_ty));
@@ -2676,7 +2786,7 @@ unsafe fn build_pass(
                 let slot = frame_slot.expect("parameters occupy the frame, so a frame slot exists");
                 let dst = builder.ins().stack_addr(ptr_ty, slot, off as i32);
                 let src = builder.ins().iadd_imm(argv, i64::from(at));
-                emit_copy(&mut builder, MemFlagsData::new(), dst, src, width);
+                emit_copy(&mut builder, config, MemFlagsData::new(), dst, src, width);
                 continue;
             }
             let v = builder.ins().load(types::I64, MemFlagsData::new(), argv, at);
@@ -2695,7 +2805,8 @@ unsafe fn build_pass(
             } else {
                 let dst = builder.ins().stack_addr(ptr_ty, slot, off as i32);
                 let src = builder.ins().iadd_imm(argv, i64::from(at));
-                emit_copy(&mut builder, MemFlagsData::new(), dst, src, s.own.min(size_of::<i64>()));
+                let width = s.own.min(size_of::<i64>());
+                emit_copy(&mut builder, config, MemFlagsData::new(), dst, src, width);
             }
         }
 
@@ -2737,7 +2848,7 @@ unsafe fn build_pass(
         // copied into the caller's slot; a `-> void` body ran for effect and returns unit.
         let ret64 = match (ret_dest, ret) {
             (Some((dest, width)), _) => {
-                emit_copy(&mut builder, MemFlagsData::new(), dest, value, width);
+                emit_copy(&mut builder, config, MemFlagsData::new(), dest, value, width);
                 dest
             }
             (None, Some(nt)) => widen_to_i64(&mut builder, value, nt),
@@ -2793,16 +2904,28 @@ pub(crate) fn narrow_from_i64(b: &mut FunctionBuilder, v: Value, nt: NumType) ->
     }
 }
 
-/// `width` bytes from `src` to `dst`, widest loads first, no alignment assumed.
+/// The most pieces [`emit_copy`] holds in registers: more would spill, which costs more than a
+/// call of `memmove`.
+const PIECES_HELD: usize = 14;
+
+/// `width` bytes from `src` to `dst`, no alignment assumed. The two may share bytes, so every
+/// load comes before the first store.
 pub(crate) fn emit_copy(
     b: &mut FunctionBuilder,
+    config: TargetFrontendConfig,
     flags: MemFlagsData,
     dst: Value,
     src: Value,
     width: usize,
 ) {
-    for (ty, at) in pieces(width) {
-        let v = b.ins().load(ty, flags, src, at as i32);
+    if pieces(width).nth(PIECES_HELD).is_some() {
+        let size = b.ins().iconst(config.pointer_type(), width as i64);
+        b.call_memmove(config, dst, src, size);
+        return;
+    }
+    let held: Vec<_> =
+        pieces(width).map(|(ty, at)| (b.ins().load(ty, flags, src, at as i32), at)).collect();
+    for (v, at) in held {
         b.ins().store(flags, v, dst, at as i32);
     }
 }

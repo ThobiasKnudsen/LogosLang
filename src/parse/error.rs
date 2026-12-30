@@ -214,6 +214,9 @@ pub enum ParseError {
     TypeMismatch,
     /// A [`ParseError::TypeMismatch`] of a number into a number type, which `lossy` converts.
     NumberMayLose,
+    /// A [`ParseError::TypeMismatch`] of the address of a place that holds a `dyad` into `@dyad`,
+    /// which takes a dyad's own address.
+    PlaceOfDyad,
     /// A number literal had no exact value in the type it was committed to.
     UncomputableLiteral,
     /// Arithmetic on plain numbers with no value: a division by zero, or past an `i64` fraction.
@@ -281,6 +284,9 @@ pub enum ParseError {
     /// `p@ = …` through a pointer whose target type is not `mut`, an `@i32`, or `a[0] = …` into
     /// the element of an `array i32`, which such a pointer reaches.
     PointeeNotMutable,
+    /// `p@ = …` through a pointer to a `dyad` place that is not `mut`, or that holds no node of
+    /// its own to end, or through an `@dyad`, which points at no place.
+    DyadPointeeNotMutable,
     /// A `static` function that writes its value, called on one just made whose type is not `mut`.
     MadeNotMutable,
     /// `x.:lex_rank = …` written outside the scope that declares `x`; carries the name.
@@ -470,7 +476,7 @@ pub enum ParseError {
     EndUnderFree(Box<(String, String)>),
     /// `own` before a type that is no plain pointer.
     OwnNeedsPointer,
-    /// `own` before anything but a hole or a function's result: the word names a state, the
+    /// `own` before a value, or before a type outside a type position: the word names a state, the
     /// act is `move`.
     OwnOutsideType,
     /// A function hands on a value made in it, as its last value or through a `return`, and its
@@ -494,6 +500,8 @@ pub enum ParseError {
     ReadEndsFirst { read: Box<String>, place: Box<String>, holder: Option<Box<String>> },
     /// A call through a place may run a function written into it that reads a name dead here.
     DeadThroughPlace(Box<ThroughPlace>),
+    /// A call works on a value in memory that it, or a function it is handed, may end meanwhile.
+    EndsInUse(Box<EndsInUse>),
     /// A type body whose fields, named here, own what they hold, and no `free` to free it.
     FieldsNeedFree(Vec<String>),
     /// A name of a `{ … }` whose value its scope's end runs a teardown for, or that does not
@@ -626,6 +634,53 @@ pub struct ThroughPlace {
     pub function: Option<String>,
     pub at: String,
     pub read: String,
+}
+
+/// How a function ends the memory a value lies in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends {
+    /// It gives the value that owns the memory another block.
+    Grows,
+    /// It frees a place the value lies in, or writes over it.
+    Replaces,
+    /// What it does is known only when it runs.
+    Unknown,
+    /// It ends a `dyad`, and with it what only the run knows.
+    Dyad,
+    /// It ends something the value itself owns.
+    Inside,
+}
+
+/// Who ends the memory a value lies in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndsBy {
+    /// The function called.
+    Called,
+    /// A function the call hands it; `kept` where the program can keep what that one gives and
+    /// write it into the value.
+    Handed { kept: bool },
+    /// An argument the call takes after the value.
+    Argument,
+    /// A `free` that a write runs.
+    Write,
+}
+
+/// The call of `called`, or the write, [`ParseError::EndsInUse`] refuses: the function that may
+/// end the memory, spelled, or empty for one no name holds, or the argument that does; whether the
+/// place it ends is the value's own; whether the value is the one `called` works on; whether a
+/// pointer kept on the path points into the memory; that place and the value the call uses, each as
+/// written, where they are written as a path. Of a write, only what its `free` does is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndsInUse {
+    pub does: Ends,
+    pub itself: bool,
+    pub works_on: bool,
+    pub function: String,
+    pub by: EndsBy,
+    pub kept_pointer: bool,
+    pub called: String,
+    pub place: Option<String>,
+    pub value: Option<String>,
 }
 
 /// Where the file's fields of `type` and the seed's record part: the `k`th field each lays out,

@@ -348,6 +348,7 @@ impl Core {
             extents: BTreeMap::new(),
             choosers: BTreeMap::new(),
             placings: BTreeMap::new(),
+            holdings: BTreeMap::new(),
             lower: HashMap::new(),
         };
         let mut numtypes: [DyadPtr; 10] = [std::ptr::null_mut(); 10];
@@ -581,11 +582,14 @@ impl Core {
         );
         op_leaves.scope_ = scope::register_exec(&mut cx, scope_, &callables);
 
-        // Every constructor, extent reader, chooser and placing moves onto a callable leaf in its
-        // record; the tables drop before any parsing runs.
-        let Cx { store, trie, natives, metas, extents, choosers, placings, lower, .. } = cx;
-        // SAFETY: every key in `metas`, `extents`, `choosers` and `placings` has its record built,
-        // and each entry is a `ConstructFn`, an `ExtentFn`, a `ChooseFn` or a `PlaceFn`.
+        // Every constructor, extent reader, chooser, placing and holding moves onto a callable leaf
+        // in its record; the tables drop before any parsing runs.
+        let Cx {
+            store, trie, natives, metas, extents, choosers, placings, holdings, lower, ..
+        } = cx;
+        // SAFETY: every key in `metas`, `extents`, `choosers`, `placings` and `holdings` has its
+        // record built, and each entry is a `ConstructFn`, an `ExtentFn`, a `ChooseFn`, a `PlaceFn`
+        // or a `HoldFn`.
         unsafe {
             for (&id, &construct) in &metas {
                 let leaf = callable::mint(
@@ -623,11 +627,21 @@ impl Core {
                 );
                 meta::install_placing(id, leaf);
             }
+            for (&id, &holding) in &holdings {
+                let leaf = callable::mint(
+                    store,
+                    callables.callable,
+                    holding as usize,
+                    callables.seed_hold,
+                );
+                meta::install_holding(id, leaf);
+            }
         }
         drop(metas);
         drop(extents);
         drop(choosers);
         drop(placings);
+        drop(holdings);
         let core = Core {
             type_,
             logos,
@@ -962,6 +976,7 @@ pub(crate) struct Cx<'a> {
     extents: BTreeMap<DyadPtr, crate::parse::ExtentFn>,
     choosers: BTreeMap<DyadPtr, mint::ChooseFn>,
     placings: BTreeMap<DyadPtr, place::PlaceFn>,
+    holdings: BTreeMap<DyadPtr, drop_model::HoldFn>,
     lower: LowerTable,
 }
 
@@ -1388,7 +1403,10 @@ unsafe fn land_leaf(
         _ => false,
     };
     if !fits {
-        return Err(ParseError::TypeMismatch);
+        let of_place = place == read::Read::Pointer(types.dyad_)
+            && numtype::is_pointer_type(from)
+            && pointer::is_dyad_place_type(types, gate::under(numtype::gated_pointee_of(from)));
+        return Err(if of_place { ParseError::PlaceOfDyad } else { ParseError::TypeMismatch });
     }
     // Landed, the value is the place's type's, so a gate a gate word gave it has had its say:
     // `f64 lossy (x)` of an `f64` is a plain `f64`.
@@ -1467,7 +1485,7 @@ pub(crate) fn no_value(store: &mut Store, types: &Core) -> DyadPtr {
 
 /// # Safety
 /// `node` must be a valid dyad from the store.
-unsafe fn is_no_value(types: &Core, node: DyadPtr) -> bool {
+pub(crate) unsafe fn is_no_value(types: &Core, node: DyadPtr) -> bool {
     dyad::ty(node) == types.dyad_ && dyad::head(node).is_null()
 }
 

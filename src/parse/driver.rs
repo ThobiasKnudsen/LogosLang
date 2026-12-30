@@ -464,6 +464,16 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// The word at the center, built now by its own constructor for a word to its left, the value it
+    /// reads to its right built already.
+    pub(crate) fn build_center(&mut self, tape: &mut ParsingTape) -> Result<(), ParseError> {
+        let Some(id) = tape.at(0).map(|c| self.cell_identity(c)) else { return Ok(()) };
+        match self.ctor_of(id) {
+            Some(construct) => self.run_ctor(construct, id, tape, false),
+            None => Ok(()),
+        }
+    }
+
     /// At the boundary: the unconstructed cells built highest parse_rank first,
     /// associativity breaking ties, no lookahead. Before each, the comment cells
     /// built so far are lifted out, one a constructor built here included; what
@@ -530,8 +540,8 @@ impl<'a> Parser<'a> {
             match self.under_try(operand, cell.start)? {
                 read if read == operand => {
                     reduced.set_node(operand);
-                    if held_name {
-                        reduced.held_name = operand;
+                    if let Some(name) = held_name {
+                        reduced.read_name = (operand, name);
                     }
                 }
                 read => reduced.over(read),
@@ -933,7 +943,7 @@ impl<'a> Parser<'a> {
                     return Err(e);
                 }
                 // SAFETY: as above.
-                unsafe { self.note_call_effect(callee) };
+                unsafe { self.note_call_effect(callee, Hands::Call(cell.value(self.types))) };
             }
             let ran = self.run_type_where_built(tape, false)?.is_some();
             if ran {
@@ -1278,8 +1288,19 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 unsafe { self.check_call_reads(place) }?;
             }
+            let listed = args.len();
             // SAFETY: `id` is the resolved callee, a reduced dyad.
             let args = unsafe { self.with_receiver(id, &cell, args) }?;
+            // SAFETY: `id` is the resolved callee.
+            let called = unsafe { self.types.through(id) };
+            let call = in_use::Calls {
+                callee: if place != id && signed.is_some() { place } else { called },
+                name: cell.spelling(),
+                at: cell.start,
+                receives: args.len() > listed,
+            };
+            // SAFETY: the callee and `args` are reduced dyads.
+            unsafe { self.refuse_ended(&call, &args) }?;
             // A call for a type runs where it is built, so what stands before it runs first.
             // SAFETY: `id` is the resolved callee.
             if self.in_pass_order() && unsafe { self.returns_type(id) } {
@@ -2066,9 +2087,11 @@ impl<'a> Parser<'a> {
     unsafe fn parse_waiting_host(
         parser: *mut (),
         node: DyadPtr,
+        placed: bool,
+        stood: &mut Vec<DyadPtr>,
     ) -> Result<i64, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.parse_waiting(node).map(|d| d as i64)
+        p.parse_waiting(node, placed, stood).map(|d| d as i64)
     }
 
     /// The runtime's way back into the parser running it: construct `ty` applied to `value`

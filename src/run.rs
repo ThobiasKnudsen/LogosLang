@@ -16,7 +16,7 @@ use crate::identities::by_copy;
 use crate::identities::cranelift::way_out::WayOut;
 use crate::identities::meta::{self, WrittenFields};
 use crate::identities::numtype::NumType;
-use crate::identities::read::{denoted_kind, Dispatch, Read};
+use crate::identities::read::{denoted_kind, Dispatch, Path, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
 
 #[cfg(test)]
@@ -68,6 +68,8 @@ pub enum RunError {
     MissingKey,
     /// `m[k]` or `m[k] = v` where `m` holds `?`, no map.
     UnknownMap,
+    /// A `dyad` key that owns memory, whose copy, which a map's entry keeps, is another key.
+    KeyOwnsMemory,
     /// `t[k].:name` on a cell holding no named binding.
     NoName,
     /// A tape cell checked to hold a type holds something else by the time it is read.
@@ -520,6 +522,14 @@ pub(crate) struct Depth {
     constructing: u32,
 }
 
+/// The nodes whose values a line being run holds to its end.
+struct Plan {
+    /// Those the line was read as making.
+    made: *const [DyadPtr],
+    /// Those a part of it makes that is known only once it runs.
+    parsed: Vec<DyadPtr>,
+}
+
 /// A running evaluation. Operand computation rides the Rust call stack; the
 /// [`FrameStack`] holds each in-flight interpreted call's frame.
 pub struct Runtime<'a> {
@@ -553,9 +563,8 @@ pub struct Runtime<'a> {
     /// The fresh node a type's own `parse` is running over, whose placed calls take a copy
     /// of it made each time they run.
     fresh_this: Option<Fresh>,
-    /// The nodes whose values the line being run holds to its end, one list per scope, `defer`
-    /// line or pass line being run, innermost last.
-    plans: Vec<*const [DyadPtr]>,
+    /// One plan per scope, `defer` line or pass line being run, innermost last.
+    plans: Vec<Plan>,
     /// What each line being run made that nothing took, each node with the value it gave,
     /// innermost line's last; a line's end frees its own.
     line_values: Vec<(DyadPtr, i64)>,
@@ -586,8 +595,9 @@ pub struct Runtime<'a> {
 }
 
 /// What a node of a path gave when it ran ahead of the path's place
-/// ([`crate::identities::read::run_ahead`]).
-enum Ran {
+/// ([`crate::identities::read::path_of`]).
+#[derive(Clone)]
+pub(crate) enum Ran {
     Value(i64),
     /// The argument block of a finder's call, its receiver not found yet.
     Arguments(Vec<i64>),
@@ -624,8 +634,10 @@ pub(crate) struct Host {
     /// constructs a segment, yielding the one node they come to.
     pub(crate) construct: unsafe fn(*mut (), DyadPtr, DyadPtr) -> Result<i64, RunError>,
     /// Parses a line that waits for the run (`identities::waiting`) over the nodes its `dyad`
-    /// names hold now, yielding the node to run.
-    pub(crate) parse_waiting: unsafe fn(*mut (), DyadPtr) -> Result<i64, RunError>,
+    /// names hold now, yielding the node to run, or to place where the flag is set, and in the
+    /// list what it ran early.
+    pub(crate) parse_waiting:
+        unsafe fn(*mut (), DyadPtr, bool, &mut Vec<DyadPtr>) -> Result<i64, RunError>,
     /// Reads the cell `k` right of a tape's center, for itself, its type or what it gives, as the
     /// parse reads what an operation takes, yielding the node it stands for.
     pub(crate) read_tape: unsafe fn(
@@ -775,12 +787,20 @@ impl<'a> Runtime<'a> {
     /// From here until [`Self::pop_plan`], a node of `plan` that runs gives a value the line
     /// being run holds to its end.
     pub(crate) fn push_plan(&mut self, plan: &[DyadPtr]) {
-        self.plans.push(plan);
+        self.plans.push(Plan { made: plan, parsed: Vec::new() });
     }
 
     /// The plan pushed last is `plan` from here.
     pub(crate) fn set_plan(&mut self, plan: &[DyadPtr]) {
-        *self.plans.last_mut().expect("a plan is pushed before it is set") = plan;
+        *self.plans.last_mut().expect("a plan is pushed before it is set") =
+            Plan { made: plan, parsed: Vec::new() };
+    }
+
+    /// The line being run holds what the nodes of `made` give too.
+    pub(crate) fn add_to_plan(&mut self, made: Vec<DyadPtr>) {
+        if let Some(plan) = self.plans.last_mut() {
+            plan.parsed.extend(made);
+        }
     }
 
     pub(crate) fn pop_plan(&mut self) {
@@ -819,6 +839,19 @@ impl<'a> Runtime<'a> {
     /// Something takes the value `node` stands for: `false` where something took it already.
     pub(crate) fn take_stood(&mut self, node: DyadPtr) -> bool {
         self.stood.remove(&node)
+    }
+
+    /// The line being run holds to its end each value `nodes` stand for that nothing took, as
+    /// made at `mark`, before what it made since.
+    ///
+    /// # Safety
+    /// `nodes` must be nodes from `ran::build`.
+    pub(crate) unsafe fn hold_stood(&mut self, mark: usize, mut nodes: Vec<DyadPtr>) {
+        #[cfg(test)]
+        crate::parse::LONGEST_STOOD.with(|n| n.set(n.get().max(mark + nodes.len())));
+        nodes.retain(|&node| self.take_stood(node));
+        let left = nodes.into_iter().map(|node| (node, crate::identities::ran::word(node)));
+        self.line_values.splice(mark..mark, left);
     }
 
     /// How many frames are in flight, the program's included.
@@ -1111,16 +1144,23 @@ impl<'a> Runtime<'a> {
         (host.fn_step)(host.parser, step)
     }
 
-    /// Parse `node`, a line that waits for the run, through the parser running the pass.
+    /// Parse `node`, a line that waits for the run, through the parser running the pass; `placed`:
+    /// the write running now keeps what the parse makes of it. `stood` is given the values with an
+    /// end of their own the parse ran early that still stand, one that failed included.
     ///
     /// # Safety
     /// `node` must be a node `identities::waiting` built.
-    pub(crate) unsafe fn parse_waiting(&mut self, node: DyadPtr) -> Result<DyadPtr, RunError> {
+    pub(crate) unsafe fn parse_waiting(
+        &mut self,
+        node: DyadPtr,
+        placed: bool,
+        stood: &mut Vec<DyadPtr>,
+    ) -> Result<DyadPtr, RunError> {
         let Some(host) = self.lexer.and_then(|l| l.host) else {
             return Err(RunError::NoParser);
         };
         // SAFETY: as `mint_held`.
-        (host.parse_waiting)(host.parser, node).map(|p| p as usize as DyadPtr)
+        (host.parse_waiting)(host.parser, node, placed, stood).map(|p| p as usize as DyadPtr)
     }
 
     /// Until the matching [`Runtime::leave_constructor`], `caller.scope` answers and a
@@ -1696,11 +1736,15 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// As [`Runtime::planned`].
     unsafe fn held_as(&self, node: DyadPtr) -> Option<DyadPtr> {
-        // SAFETY: a plan is a scope's `held` array in the store, or the pass's line's list,
+        let plan = self.plans.last()?;
+        // SAFETY: `made` is a scope's `held` array in the store, or the pass's line's list,
         // live until its pop.
-        let plan = self.plans.last().map(|&plan| &*plan).filter(|plan| !plan.is_empty())?;
+        let made = &*plan.made;
+        if made.is_empty() && plan.parsed.is_empty() {
+            return None;
+        }
         let maker = crate::binding::maker(self.types, node);
-        plan.contains(&maker).then_some(maker)
+        (made.contains(&maker) || plan.parsed.contains(&maker)).then_some(maker)
     }
 
     /// The value a line being run holds for `node`, which ran in it before: read again there
@@ -1843,19 +1887,43 @@ impl<'a> Runtime<'a> {
     ///
     /// # Safety
     /// `receiver` must be a reduced dyad from the store.
-    unsafe fn run_ahead(
+    pub(crate) unsafe fn run_ahead(
         &mut self,
         receiver: DyadPtr,
     ) -> Result<Option<Vec<(DyadPtr, Ran)>>, RunError> {
-        use crate::identities::read::{run_ahead, Ahead};
-        let Some(steps) = run_ahead(self.types, receiver) else {
-            return Ok(None);
+        match self.path_of(receiver) {
+            Some(path) => self.run_steps(path.ahead).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// # Safety
+    /// As [`Self::run_ahead`].
+    unsafe fn path_of(&self, place: DyadPtr) -> Option<Path<crate::identities::read::Ahead>> {
+        let ran = |node| {
+            let node = self.types.through(node);
+            self.ahead.iter().any(|(of, ran)| *of == node && matches!(ran, Ran::Value(_)))
         };
+        let shows = |f| crate::parse::fn_effect(f) != 0;
+        crate::identities::read::path_of(self.types, place, ran, shows)
+    }
+
+    /// # Safety
+    /// `steps` must be what a path from the store runs before its place is found.
+    unsafe fn run_steps(
+        &mut self,
+        steps: Vec<crate::identities::read::Ahead>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
+        use crate::identities::read::Ahead;
         let mut ran = Vec::new();
         for step in steps {
             ran.push(match step {
                 Ahead::Value(node) => (self.types.through(node), Ran::Value(self.run(node)?)),
                 Ahead::Arguments { call, finder } => {
+                    if let Some(values) = self.ran_arguments(call) {
+                        ran.push((call, Ran::Arguments(values)));
+                        continue;
+                    }
                     let block = by_copy::block(self.types, finder);
                     let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
                     let mut values = vec![0i64; block.words];
@@ -1867,12 +1935,48 @@ impl<'a> Runtime<'a> {
                 }
             });
         }
-        Ok(Some(ran))
+        Ok(ran)
+    }
+
+    /// Runs what the path `place` runs before the step that runs once, for [`Self::run_once`]: for a
+    /// value that no place holds, that value.
+    ///
+    /// # Safety
+    /// As [`Self::run_ahead`].
+    pub(crate) unsafe fn run_path(
+        &mut self,
+        place: DyadPtr,
+    ) -> Result<Path<(DyadPtr, Ran)>, RunError> {
+        if let Some(path) = self.path_of(place) {
+            return Ok(Path { ahead: self.run_steps(path.ahead)?, once: path.once });
+        }
+        let value = crate::identities::scope::value_node(self.types, place);
+        let ran = (self.types.through(value), Ran::Value(self.run(value)?));
+        Ok(Path { ahead: vec![ran], once: None })
+    }
+
+    /// Runs the step of `path` that runs once, so [`Self::with_ahead`] finds the place as often as a
+    /// write asks.
+    ///
+    /// # Safety
+    /// `path` must come from [`Self::run_path`].
+    pub(crate) unsafe fn run_once(
+        &mut self,
+        path: Path<(DyadPtr, Ran)>,
+    ) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
+        let Path { mut ahead, once } = path;
+        if let Some((step, takes)) = once {
+            let taken = ahead.drain(takes).collect();
+            // SAFETY: the step is a node of the path, from the store.
+            let gave = self.with_ahead(taken, |rt| unsafe { rt.run(step) })?;
+            ahead.push((self.types.through(step), Ran::Value(gave)));
+        }
+        Ok(ahead)
     }
 
     /// Runs `find`, which finds the place whose path ran `ahead`: each node of it takes what it
     /// gave then.
-    fn with_ahead<T>(
+    pub(crate) fn with_ahead<T>(
         &mut self,
         ahead: Vec<(DyadPtr, Ran)>,
         find: impl FnOnce(&mut Self) -> Result<T, RunError>,

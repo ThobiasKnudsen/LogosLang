@@ -1190,7 +1190,7 @@ mod tests {
                       none := pub type ( ), bare := pub static dyad (none ()), \
                       owner := pub static dyad (try alloc 1 of (dyad 9)), \
                       cells := pub mut vec dyad [dyad 5, dyad (i32 6)], \
-                      at := pub fn () -> @dyad ( &V ), \
+                      at := pub fn () -> @ own @dyad ( &V ), \
                       count := pub fn () -> i64 ( n := static mut dyad 1, was := i64 n, \
                       n = dyad (was + 1), was ), \
                       M := pub mut dyad 5";
@@ -1203,7 +1203,7 @@ mod tests {
             ("owner@ + 1", "10"),
             ("cells.at(0) + cells.at(1)", "11"),
             ("at()@ + 1", "6"),
-            ("f := fn () -> @dyad ( at() ), f.compile(), f()@ + 1", "6"),
+            ("f := fn () -> @ own @dyad ( at() ), f.compile(), f()@ + 1", "6"),
             ("f := fn () -> dyad ( V ), f.compile(), f() + 1", "6"),
             ("count()", "1"),
             ("count()", "2"),
@@ -1216,6 +1216,35 @@ mod tests {
         assert_carried(source, &programs);
     }
 
+    /// A dyad that nothing but an `@dyad` reaches is carried whole with that address (›A start's
+    /// addresses are found by one walk from the root; each holder's type places what it holds‹
+    /// [[R404]]).
+    #[test]
+    fn a_dyad_is_carried_with_the_address_that_reaches_it() {
+        let source = "mk := fn () -> @dyad ( here.scope ), at := pub static mk()";
+        let programs = [("at@:type == scope", "true"), ("at.back@:type == scope", "true")];
+        assert_carried(source, &programs);
+    }
+
+    /// A node written into a `vec`'s cell or a record's field while the start is read is carried
+    /// with the place that holds it, after the name it was written from has ended.
+    #[test]
+    fn a_node_written_into_a_cell_or_a_field_is_carried_with_it() {
+        let source = "cells := pub mut vec dyad [dyad 5], cells.append(dyad 6), \
+                      r := pub type ( d := pub mut dyad ? ), \
+                      mk := fn () -> r ( x := dyad 5, r (x) ), R := pub mut mk(), \
+                      Y := pub static dyad 9";
+        let programs = [
+            ("cells.at(0) + 1", "6"),
+            ("cells.at(1) + 1", "7"),
+            ("R.d + 1", "6"),
+            ("f := fn () -> dyad ( cells.at(1) ), f.compile(), f() + 1", "7"),
+            ("cells.append(dyad 7), cells.at(1) + cells.at(2)", "13"),
+            ("Y + 1", "10"),
+        ];
+        assert_carried(source, &programs);
+    }
+
     /// A node that is its type word alone is carried as one node, told from any other by its
     /// address, wherever the place that holds it stands: at the top, in a type, in a function or
     /// in a `vec`'s cell.
@@ -1223,9 +1252,9 @@ mod tests {
     fn a_node_that_holds_nothing_is_carried_as_one_node() {
         let source = "mark := pub static dyad void, kept := pub static &mark, \
                       t := pub type ( V := static dyad void, W := static pub mut dyad 5, \
-                      at := static pub fn () -> @dyad ( &V ), \
-                      is_v := static pub fn (p := @dyad) -> bool ( p == &V ) ), \
-                      once := pub fn () -> @dyad ( S := static dyad void, &S ), \
+                      at := static pub fn () -> @ own @dyad ( &V ), \
+                      is_v := static pub fn (p := @ own @dyad) -> bool ( p == &V ) ), \
+                      once := pub fn () -> @ own @dyad ( S := static dyad void, &S ), \
                       cells := pub mut vec dyad [dyad void, dyad 5], \
                       M := pub static mut dyad void";
         let programs = [
