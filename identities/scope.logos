@@ -1,4 +1,8 @@
-import file «parse_tape.logos»
+import file «parse_tape.logos»,
+
+error.unconstructed := «When a line has a word that nothing took»,
+error.not_closed := «When the text ends inside a scope»,
+error.unknown_name := «When a line has a name that nothing declares»,
 
 text_view := pub type (
     # which text, its number in the list of all texts
@@ -28,33 +32,108 @@ scope := pub type (
     # where its code stands; a macro that changes the code points it at a new text
     text := pub mut text_view,
 
+    free := static pub fn () -> void ( dyads.free() ),
+
+    # A dyad that is a scope: its type word, then the address of its fields, of which `dyads` is the first.
+    _row := static pub type ( kind := pub @dyad, dyads := pub @mut parse_tape ),
+    _address := static pub type ( as_dyad := offset 0 pub mut @dyad, as_row := offset 0 pub mut @_row ),
     # Scope doesnt need parse_rank and associativity because 
     # its parse is started directly by «(»
-    parse := static pub fn (tape:=parsing_tape_view) -> void! (
-        first := mut u64 1
-        i := mut 1
-        while true (
-            if tape[i] == lex«)»[0] or tape[i] == lex«,»[0] (
-                while true (
-                    k := try unparsed_highest_rank(tape, first, i),
-                    try tape[k].parse(tape.new_view(k))
-                )
-                for k in first..i (
-                    if not tape.is_constructed[k]
-                        error.unconstructed «unconstructed node at a segment boundary»,
-                    dyads.append(tape[k])
-                )
-                if tape[i] == lex «)»[0] break
-                first = i + 1
-            ) else if tape[i].parse_rank >= lex«(»[0].parse_rank (
-                tape[i].parse(tape.new_view(i))
+    # `parse_on` is `parse`: stand-in for #1100.
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        address := mut _address,
+        address.as_dyad = tape.tape@.get(tape.origin, 0),
+        lines := address.as_row@.dyads,
+        line := parse_tape_view (lines, 0),
+        try lines@.start(try tape.tape@.position_after(tape.origin)),
+        i := mut (lines@.first()),
+        open := mut true,
+        while open (
+            if i == parse_tape.VOID_INDEX
+                error.not_closed «this bracket is never closed»,
+            if (lines@.ends_line_at(i)) (
+                k := mut (try unparsed_highest_rank(line, lines@.first(), i)),
+                while k != parse_tape.VOID_INDEX (
+                    try _parse_word(line, k),
+                    k = try unparsed_highest_rank(line, lines@.first(), i)
+                ),
+                finished := lines@.size,
+                open = lines@.get(i, 0) != CLOSER,
+                try lines@.end_line(i),
+                if lines@.size > finished + 1
+                    error.unconstructed «expected one expression, found more»,
+                if lines@.size > finished (
+                    built := try lines@.at(finished),
+                    if (built@:type) == unknown_name (
+                        error.unknown_name «unknown name»
+                    )
+                ),
+                if open ( i = lines@.first() )
+            ) else (
+                before := lines@.index_of(i, -1),
+                if _rank(lines@.get(i, 0)) >= _rank(OPENER) ( try _parse_word(line, i) )
+                else ( try _stand_alone(line, i) ),
+                # A word may have taken itself off the tape.
+                if (lines@.is_dyad_at(i)) ( i = lines@.index_of(i, 1) )
+                else if before == parse_tape.VOID_INDEX ( i = lines@.first() )
+                else ( i = lines@.index_of(before, 1) )
             )
-            i = i + 1
-        )
-        tape.is_constructed[0] = true
-        for k in 1..i+1 ( tape.remove(1) )
-    )
-    unparsed_highest_rank := static fn (tape:=parse_tape_view, start:=i32, end:=i32) -> i32! (
+        ),
+        try tape.tape@.set_parsed_at(tape.origin, true),
+        try tape.tape@.read_on(tape.origin, try lines@.stop())
+    ),
 
+    # 0 for what has no `parse` of its own.
+    _rank := static fn (d := @dyad) -> f64 (
+        if (d@:type == type) ( return f64 (d@.parse_rank) ),
+        return f64 0
+    ),
+    # A word with no `parse` is its own value from the start. One that cannot be read holds its error.
+    _stand_alone := static fn (tape := parse_tape_view, k := i32) -> void! (
+        d := tape.tape@.get(k, 0),
+        if (d@:type == error) (
+            unread := d@,
+            error.unreadable_word «{unread[0].message}»
+        ),
+        if _rank(d) == 0 ( try tape.tape@.set_parsed_at(k, true) )
+    ),
+    # Runs the `parse` of the word at `k`, and reads off its place what became of it.
+    _parse_word := static fn (tape := parse_tape_view, k := i32) -> void! (
+        lines := tape.tape,
+        word := lines@.get(k, 0),
+        edits := lines@.edits,
+        try word@.parse_on(parse_tape_view (lines, k)),
+        if (lines@.is_dyad_at(k)) and not (lines@.is_parsed_at(k)) (
+            if (lines@.get(k, 0) != word) (
+                # Handed on to another identity, whose turn it is.
+                try _stand_alone(tape, k)
+            ) else if lines@.edits == edits (
+                # It found nothing to take, and stands as its own value.
+                try lines@.set_parsed_at(k, true)
+            ) else (
+                error.unconstructed «a word's `parse` changed the tape and neither finished its word nor handed it on»
+            )
+        )
+    ),
+    # The word from `start` up to `end` whose turn it is: the highest `parse_rank`, and of several with that rank the
+    # last one that groups `right`, or else the first. `VOID_INDEX` when every word is parsed.
+    unparsed_highest_rank := static fn (tape:=parse_tape_view, start:=i32, end:=i32) -> i32! (
+        best := mut parse_tape.VOID_INDEX,
+        best_rank := mut f64 0,
+        k := mut start,
+        while k != end (
+            if not (tape.tape@.is_parsed_at(k)) (
+                d := tape.tape@.get(k, 0),
+                rank := _rank(d),
+                if best_rank == 0 or rank < best_rank (
+                    best = k,
+                    best_rank = rank
+                ) else if rank == best_rank and rank > 0 (
+                    if (d@.associativity == right) ( best = k )
+                )
+            ),
+            k = tape.tape@.index_of(k, 1)
+        ),
+        return best
     )
 )

@@ -9656,6 +9656,223 @@ fn a_byte_no_word_ended_at_has_nothing_to_its_left() {
     assert_eq!(at(2), (core.negate, 3));
 }
 
+/// `node` as text: an operation is `[lhs word rhs]`, and a scope `(a, b)`. `words` names the type
+/// of each word the test declares.
+///
+/// # Safety
+/// `node` must be a dyad that either parser made of those words.
+unsafe fn graph_text(core: &Core, words: &[(DyadPtr, &str)], node: DyadPtr) -> String {
+    use crate::reflect::{describe, Shape};
+    let name = |ty: DyadPtr| words.iter().find(|(word, _)| *word == ty).map(|(_, name)| *name);
+    let node = core.through(node);
+    let ty = core.logos_of(node);
+    if ty == core.scope {
+        let lines = scope::exprs_of(node).unwrap_or(&[]).iter();
+        let lines: Vec<_> = lines.map(|&line| graph_text(core, words, line)).collect();
+        return format!("({})", lines.join(", "));
+    }
+    if let Some(word) = name(node) {
+        return word.to_string();
+    }
+    let Some(word) = name(ty) else {
+        return match describe(core, node) {
+            Shape::Fraction => (dyad::value(node) as *const i64).read_unaligned().to_string(),
+            shape => format!("{shape:?}"),
+        };
+    };
+    let [first, second] = (dyad::value(node) as *const [DyadPtr; 2]).read_unaligned();
+    if word != "lines" {
+        let first = graph_text(core, words, first);
+        return format!("[{first} {word} {}]", graph_text(core, words, second));
+    }
+    // A scope the driver written in Logos read, as `listed` gives it: a line, then the rest.
+    let line = if first == core.void_ { String::new() } else { graph_text(core, words, first) };
+    if second == core.void_ {
+        return format!("({line})");
+    }
+    format!("({line}, {}", &graph_text(core, words, second)[1..])
+}
+
+/// What each of `texts` parses to, or its refusal: by the parser built in Rust, then by the driver
+/// in identities/scope.logos, both over the words of tests/fixtures/driver_words.logos.
+fn both_drivers(texts: &[&str]) -> Vec<[Result<String, String>; 2]> {
+    const WORDS: [&str; 6] = ["^", "*", "+", "onto", "shy", "lines"];
+    let scope = include_str!("../../identities/scope.logos");
+    let scope = scope.lines().filter(|line| !line.starts_with("import "));
+    // The driver's own `+` is the language's, so the test's words stand in a scope inside.
+    let declared = [
+        scope.collect::<Vec<_>>().join("\n"),
+        include_str!("../../tests/fixtures/driver_words.logos").to_string(),
+    ];
+    const READ: usize = 2 + WORDS.len();
+    let mut lines = declared.to_vec();
+    lines.extend(WORDS.map(|word| format!("lexed(«{word}»)")));
+    for text in texts {
+        lines.push(format!("1 + ({text})"));
+        lines.push(format!("try listed(try read(«open {})»))", text.replace('(', "open ")));
+    }
+    let files = || {
+        tape_files(
+            "lexed := pub fn (text := string) -> @dyad (\n    \
+                byte := mut u32 0,\n    \
+                return lex_next(text_number(text), &byte, &void)\n\
+             )",
+        )
+    };
+    on_work_stack(move || {
+        let (mut store, mut trie, core) = new_core();
+        carried::read_after_start(&mut store, &mut trie, &core, &files()).unwrap();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        // SAFETY: the open scope is the root, a scope node from the store.
+        unsafe { scopes.open_new(&mut store, core.scope) };
+        let mut places = Default::default();
+        let mut words = Vec::new();
+        let mut given = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            let mut p = Parser::new(line, &mut store, &mut trie, &core, scopes)
+                .with_places(std::mem::take(&mut places))
+                .with_lower(&core.lower);
+            // The Rust parser's own graph is its line, which is never run. An operand keeps its bracket's
+            // scope, where a whole line hands on what the bracket gives.
+            let of_rust = n >= READ && (n - READ) % 2 == 0;
+            let outcome = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|tail| {
+                if of_rust {
+                    let (cell, _) = tail.expect("the text is a line");
+                    // SAFETY: the line is an `+` of the test's words, two dyads.
+                    return Ok(unsafe { *(dyad::value(cell.node()) as *const DyadPtr).add(1) });
+                }
+                let bits = p.finish()?.map_or(0, |(_, bits)| bits);
+                Ok(bits as DyadPtr)
+            });
+            if (2..READ).contains(&n) {
+                let word = *outcome.as_ref().expect("a word's address");
+                // SAFETY: the lexer gave the word's binding.
+                words.push((unsafe { core.through(word) }, WORDS[n - 2]));
+            }
+            // SAFETY: the node is one of the words', and the store lives.
+            let shown = outcome.map(|node| match n >= READ {
+                true => unsafe { graph_text(&core, &words, node) },
+                false => String::new(),
+            });
+            let freed = match shown {
+                Ok(_) => {
+                    p.hand_exit();
+                    Vec::new()
+                }
+                Err(_) => {
+                    let freed = p.end_failed_earlier_holds();
+                    p.exit_after_fault();
+                    freed
+                }
+            };
+            places = p.take_places();
+            scopes = p.into_scopes();
+            if shown.is_ok() {
+                scopes.commit();
+            } else {
+                scopes.rollback(&mut trie, &freed);
+                scopes.truncate(3);
+            }
+            if n == 0 {
+                // SAFETY: the session's scope is open.
+                unsafe { scopes.open_new(&mut store, core.scope) };
+            }
+            let shown = shown.map_err(|e| match e {
+                ParseError::Run(e) => crate::report::run_message(&e),
+                e => crate::report::parse_message(&e),
+            });
+            if n >= READ {
+                given.push(shown);
+            } else {
+                shown.expect("the words are read");
+            }
+        }
+        given.chunks_exact(2).map(|both| [both[0].clone(), both[1].clone()]).collect()
+    })
+}
+
+/// The driver written in Logos builds the graph the parser built in Rust builds, and refuses what it
+/// refuses (›The driver lexes a segment whole and builds it highest `parse_rank` first‹ [[R169]]).
+#[test]
+fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
+    const BUILT: [(&str, &str); 26] = [
+        ("1 + 2 * 3", "([1 + [2 * 3]])"),
+        ("1 * 2 + 3", "([[1 * 2] + 3])"),
+        ("1 + 2 + 3", "([[1 + 2] + 3])"),
+        ("2 ^ 3 ^ 2", "([2 ^ [3 ^ 2]])"),
+        ("(1 + 2) * 3", "([([1 + 2]) * 3])"),
+        ("1 + 2, 3 * 4", "([1 + 2], [3 * 4])"),
+        ("1 + 2, 3 * 4,", "([1 + 2], [3 * 4])"),
+        ("1 + (2, 3 * 4) * 5", "([1 + [(2, [3 * 4]) * 5]])"),
+        ("1 * (2 + 3, 4 * 5,)", "([1 * ([2 + 3], [4 * 5])])"),
+        ("", "()"),
+        ("()", "(())"),
+        ("1 + ()", "([1 + ()])"),
+        // Two words of one rank that group each their way.
+        ("1 + 2 onto 3", "([1 + [2 onto 3]])"),
+        ("1 onto 2 + 3", "([[1 onto 2] + 3])"),
+        ("1 + 2 onto 3 + 4", "([[1 + [2 onto 3]] + 4])"),
+        ("1 onto 2 onto 3", "([1 onto [2 onto 3]])"),
+        // A word that takes nothing, one that hands its place on, and one that takes itself off.
+        ("shy", "(shy)"),
+        ("1 + shy", "([1 + shy])"),
+        ("+", "(+)"),
+        ("2 by 3 + 4", "([[2 * 3] + 4])"),
+        ("gone 1 + 2", "([1 + 2])"),
+        ("1 + 2 gone", "([1 + 2])"),
+        ("1 gone + 2", "([1 + 2])"),
+        ("gone", "()"),
+        // An unknown name as an operand is its word's to refuse.
+        ("1 + nope", "([1 + Text])"),
+        ("nope + 1", "([Text + 1])"),
+    ];
+    // A line that is a bracket of one line: Rust hands on what the bracket holds, and scope.logos the
+    // bracket's scope.
+    const BRACKETS: [(&str, &str, &str); 2] = [
+        ("((1 + 2) * (3 + 4))", "([([1 + 2]) * ([3 + 4])])", "(([([1 + 2]) * ([3 + 4])]))"),
+        ("(+)", "(+)", "((+))"),
+    ];
+    const UNFINISHED: &str = "the constructor of `stuck` edited the tape but left its own cell \
+        unconstructed: place what it built and set `tape.is_constructed[0] = true`, hand the cell to \
+        another identity, remove it, or set the flag on the untouched cell to stand as itself";
+    const NEITHER: &str = "error.unconstructed: a word's `parse` changed the tape and neither \
+        finished its word nor handed it on";
+    const REFUSED: [(&str, &str, &str); 11] = [
+        ("1 +", RUST_SIDES, SIDES),
+        ("+ 1", RUST_SIDES, SIDES),
+        ("1 2 + 3", MORE, "error.unconstructed: expected one expression, found more"),
+        ("1 + 2 3", MORE, "error.unconstructed: expected one expression, found more"),
+        ("(1 + 2", OPEN, "error.not_closed: this bracket is never closed"),
+        ("1 + (2, 3", OPEN, "error.not_closed: this bracket is never closed"),
+        ("nope", "unknown name `nope`", "error.unknown_name: unknown name"),
+        ("5mango", MANGO, "error.unreadable_word: 1:6: unknown name `5mango`"),
+        ("1 + 5mango", MANGO, "error.unreadable_word: 1:10: unknown name `5mango`"),
+        ("stuck 2", UNFINISHED, NEITHER),
+        ("1 + stuck 2 3", UNFINISHED, NEITHER),
+    ];
+    const RUST_SIDES: &str =
+        "this identity's constructor failed while parsing: error.operands: this \
+        needs a value on each side";
+    const SIDES: &str = "error.operands: this needs a value on each side";
+    const MORE: &str = "expected one expression, found more";
+    const OPEN: &str = "this bracket is never closed";
+    const MANGO: &str = "unknown name `5mango`";
+
+    let built = BUILT.iter().map(|&(text, graph)| (text, graph, graph)).chain(BRACKETS);
+    let built = built.map(|(text, rust, logos)| (text, [Ok(rust.into()), Ok(logos.into())]));
+    let refused =
+        REFUSED.iter().map(|&(text, rust, logos)| (text, [Err(rust.into()), Err(logos.into())]));
+    let (texts, expected): (Vec<_>, Vec<_>) = built.chain(refused).unzip();
+    let given = both_drivers(&texts);
+    let wrong: Vec<_> = texts
+        .iter()
+        .zip(given.iter().zip(expected))
+        .filter(|(_, (given, expected))| *given != expected)
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The two functions the lexer is reached by from a file the start reads.
 const LEXER: &str = "text_number := pub extern «logos_text_number» fn (text := string) -> u32,\n\
     lex_next := pub extern «logos_lex_next» fn (text := u32, byte := @mut u32, end := @dyad) -> @dyad";
@@ -9705,9 +9922,8 @@ fn tape_files(names: &str) -> Vec<carried::File> {
     ]
 }
 
-/// The tape written in Logos gives the answers written in tests/fixtures/parse_tape_cases.logos (›The tape is
-/// a cheap view with a movable center, over a `vec` of nodes with holes; a dyad may have several
-/// nexts and prevs (a doubly linked list until 20 December 2026)‹ [[R250]]).
+/// The tape written in Logos gives the answers written in tests/fixtures/parse_tape_cases.logos
+/// (›The tape is a cheap view with a movable center …‹ [[R250]]).
 #[test]
 fn the_tape_written_in_logos_answers_the_written_cases() {
     // A file names no category of another, so what raises each one stands in the tape's own.
@@ -9733,7 +9949,7 @@ fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
     let gives = |line: &str| {
         let program = format!(
             "nodes := mut vec mut node [],\n\
-             t := mut parse_tape (nodes, 0, true),\n\
+             t := mut parse_tape (nodes, 0, true, 0),\n\
              at := mut node,\n\
              try at.set_position(text_number(«1 2 3»), 0),\n\
              try t.start(at),\n\

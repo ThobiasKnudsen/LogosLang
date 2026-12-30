@@ -11,7 +11,7 @@ told := fn (got := bool, want := bool, step := i32) -> void! (
 
 case_6283 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -105,7 +105,7 @@ case_6283 := fn () -> void! (
 
 case_6864 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -159,7 +159,7 @@ case_6864 := fn () -> void! (
 
 case_7065 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -192,7 +192,7 @@ case_7065 := fn () -> void! (
 
 case_7322 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, false),
+    t := mut parse_tape (nodes, 0, false, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -228,7 +228,7 @@ case_7322 := fn () -> void! (
 
 case_6497 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -244,7 +244,7 @@ case_6497 := fn () -> void! (
 
 case_6547 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -291,7 +291,7 @@ case_6547 := fn () -> void! (
 
 case_7076 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, false),
+    t := mut parse_tape (nodes, 0, false, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -334,7 +334,7 @@ case_7076 := fn () -> void! (
 
 case_7499 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, false),
+    t := mut parse_tape (nodes, 0, false, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -347,7 +347,7 @@ case_7499 := fn () -> void! (
 
 case_7430 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, false),
+    t := mut parse_tape (nodes, 0, false, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -368,7 +368,7 @@ case_7430 := fn () -> void! (
 
 case_7379 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -377,7 +377,7 @@ case_7379 := fn () -> void! (
 
 case_6776 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, false),
+    t := mut parse_tape (nodes, 0, false, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -419,7 +419,7 @@ case_6776 := fn () -> void! (
 
 case_6939 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -443,7 +443,7 @@ case_6939 := fn () -> void! (
 
 case_6477 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -471,7 +471,7 @@ case_6477 := fn () -> void! (
 
 case_6751 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -506,7 +506,7 @@ case_6751 := fn () -> void! (
 
 case_6971 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -584,7 +584,7 @@ case_6971 := fn () -> void! (
 
 case_6577 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -650,7 +650,7 @@ case_6577 := fn () -> void! (
 
 case_6658 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -696,7 +696,7 @@ case_6658 := fn () -> void! (
 
 case_7212 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -796,7 +796,7 @@ case_7212 := fn () -> void! (
 
 case_6008 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, false),
+    t := mut parse_tape (nodes, 0, false, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),
@@ -846,7 +846,7 @@ case_6008 := fn () -> void! (
 
 case_6788 := fn () -> void! (
     nodes := mut vec mut node [],
-    t := mut parse_tape (nodes, 0, true),
+    t := mut parse_tape (nodes, 0, true, 0),
     w := text_number(«1 2 3 4 5 6 7 8»),
     at0 := mut node, try at0.set_position(w, 0), try t.start(at0),
     try counted(t.first(), 1, 1),

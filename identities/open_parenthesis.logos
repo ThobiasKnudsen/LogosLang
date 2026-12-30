@@ -8,12 +8,10 @@
 # cell still unconstructed afterwards is the checked error. the constructed cells, in order, are the scope's
 # expressions, the array the scope dyad's value references. no holding, no re-invocation.
 
-error.unconstructed := «a cell is still unconstructed where its segment ends»
-
 lex «(» = pub type (
     parse_rank := static pub f64 ?,
     associativity := static pub right,
-    parse := static pub fn (tape:=parsing_tape_view) -> void! (
+    parse := static pub fn (tape:=parse_tape_view) -> void! (
         tape[0]:type = scope,
         tape[0].parse(tape)
     )

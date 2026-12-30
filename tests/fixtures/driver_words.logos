@@ -1,0 +1,206 @@
+# The words both drivers read: each has a `parse` for the tape built in Rust, and a `parse_on`, the same work on the
+# tape written in Logos (stand-in for #1100).
+
+error.operands := «When an operation lacks a side»,
+
+# A made dyad: its type word, then its fields. Its address is read as the row's.
+row := pub type ( kind := pub @dyad, lhs := pub @dyad, rhs := pub @dyad ),
+address := pub type ( as_row := offset 0 pub mut @row, as_dyad := offset 0 pub mut @dyad ),
+# The type a word on the tape names, the first field of its binding. `&(+)` is that address, stand-in for #703.
+binding_row := pub type ( kind := pub @dyad, dyad_named := pub @dyad ),
+word_address := pub type ( as_dyad := offset 0 pub mut @dyad, as_binding := offset 0 pub mut @binding_row ),
+named := fn (word := @dyad) -> @dyad (
+    at := mut word_address,
+    at.as_dyad = word,
+    return at.as_binding@.dyad_named
+),
+made_row := fn (kind := @dyad, lhs := @dyad, rhs := @dyad) -> @dyad (
+    made := mut address,
+    made.as_row = (alloc 1 of row (kind, lhs, rhs)).value,
+    return made.as_dyad
+),
+# An operation with neither side stands as its own value, as `(+)` does.
+has_sides := fn (left := bool, right := bool) -> bool! (
+    if left != right
+        error.operands «this needs a value on each side»,
+    return left
+),
+infix := fn (tape := parse_tape_view) -> void! (
+    left := tape.index_of(-1),
+    right := tape.index_of(1),
+    if (try has_sides(left != parse_tape.VOID_INDEX, right != parse_tape.VOID_INDEX)) (
+        word := named(tape.tape@.get(tape.origin, 0)),
+        made := made_row(word, tape.tape@.get(left, 0), tape.tape@.get(right, 0)),
+        try tape.set_dyad(made),
+        try tape.tape@.set_parsed_at(tape.origin, true),
+        try tape.tape@.remove(right),
+        try tape.tape@.remove(left)
+    )
+),
+lex «^» := type (
+    lhs := pub mut dyad,
+    rhs := pub mut dyad,
+    parse_rank := static pub f64 71,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (try has_sides((tape[-1]:type) != void, (tape[1]:type) != void)) (
+            tape[0].type = (^),
+            tape[0].lhs = tape[-1],
+            tape[0].rhs = tape[1],
+            tape.is_constructed[0] = true,
+            tape.remove(1),
+            tape.remove(-1)
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try infix(tape) )
+),
+lex «*» := type (
+    lhs := pub mut dyad,
+    rhs := pub mut dyad,
+    parse_rank := static pub f64 70,
+    associativity := static pub left,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (try has_sides((tape[-1]:type) != void, (tape[1]:type) != void)) (
+            tape[0].type = (*),
+            tape[0].lhs = tape[-1],
+            tape[0].rhs = tape[1],
+            tape.is_constructed[0] = true,
+            tape.remove(1),
+            tape.remove(-1)
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try infix(tape) )
+),
+lex «+» := type (
+    lhs := pub mut dyad,
+    rhs := pub mut dyad,
+    parse_rank := static pub f64 60,
+    associativity := static pub left,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (try has_sides((tape[-1]:type) != void, (tape[1]:type) != void)) (
+            tape[0].type = (+),
+            tape[0].lhs = tape[-1],
+            tape[0].rhs = tape[1],
+            tape.is_constructed[0] = true,
+            tape.remove(1),
+            tape.remove(-1)
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try infix(tape) )
+),
+# Of the rank of `+`, and groups the other way.
+onto := type (
+    lhs := pub mut dyad,
+    rhs := pub mut dyad,
+    parse_rank := static pub f64 60,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (try has_sides((tape[-1]:type) != void, (tape[1]:type) != void)) (
+            tape[0].type = onto,
+            tape[0].lhs = tape[-1],
+            tape[0].rhs = tape[1],
+            tape.is_constructed[0] = true,
+            tape.remove(1),
+            tape.remove(-1)
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try infix(tape) )
+),
+# Takes nothing, and stands as its own value.
+shy := type (
+    parse_rank := static pub f64 65,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( )
+),
+# Hands its place on to `*`.
+by := type (
+    parse_rank := static pub f64 72,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = (*) ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try tape.set_dyad(lexed(«*»)) )
+),
+# Takes itself off the tape.
+gone := type (
+    parse_rank := static pub f64 72,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try tape.tape@.remove(tape.origin) )
+),
+# Takes the word after it, and never finishes.
+stuck := type (
+    parse_rank := static pub f64 72,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(1) ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try tape.tape@.remove(tape.index_of(1)) )
+),
+# `open` stands where a text has `(`, whose own `parse` only the tape built in Rust runs.
+# A dyad that is a scope: its type word, then the address of its fields. A row that owns one is held the same way.
+scope_row := pub type (
+    kind := pub @dyad,
+    value := pub mut scope,
+    free := static pub fn () -> void ( value.free() )
+),
+scope_address := pub type (
+    as_dyad := offset 0 pub mut @dyad,
+    as_scope := offset 0 pub mut @scope,
+    as_held := offset 0 pub mut @mut scope_row,
+    as_holder := offset 0 pub mut @ @dyad
+),
+in_scope := fn (tape := parse_tape_view) -> void! (
+    nodes := mut vec mut node [],
+    lines_read := mut parse_tape (nodes, 0, false, 0),
+    around := mut scope_address,
+    around.as_dyad = &void,
+    code := mut text_view (0, 0, 0),
+    inside := mut scope (lines_read, around.as_scope, 0, 0, code),
+    whole := mut scope_row (&scope, inside),
+    made := mut scope_address,
+    made.as_held = (alloc 1 of mut whole).value,
+    try tape.set_dyad(made.as_holder@),
+    row := made.as_held,
+    try row@.value.parse_on(tape)
+),
+open := type (
+    parse_rank := static pub f64 90,
+    associativity := static pub right,
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try in_scope(tape) )
+),
+# The scope that the first word of `text`, an `open`, starts.
+read := fn (text := string) -> @dyad! (
+    nodes := mut vec mut node [],
+    around := mut parse_tape (nodes, 0, false, 0),
+    start := mut node,
+    try start.set_position(text_number(text), 0),
+    try around.start(start),
+    try open.parse_on(parse_tape_view (&around, around.first())),
+    return around.get(around.first(), 0)
+),
+# What `d` holds, with each scope as a chain of its lines, which Rust reads as it reads an operation: `()` is one with
+# no line and no rest.
+lines := type ( line := pub mut dyad, rest := pub mut dyad ),
+is_operation := fn (kind := @dyad) -> bool (
+    if kind == named(lexed(«+»)) ( return true ),
+    if kind == named(lexed(«*»)) ( return true ),
+    if kind == named(lexed(«^»)) ( return true ),
+    return kind == named(lexed(«onto»))
+),
+listed := fn (d := @dyad) -> @dyad! (
+    at := mut address,
+    at.as_dyad = d,
+    r := at.as_row,
+    if r@.kind == &scope (
+        holder := d,
+        held := mut scope_address,
+        held.as_holder = &holder,
+        s := held.as_held,
+        count := s@.value.dyads.size,
+        link := named(lexed(«lines»)),
+        if count == 0 ( return made_row(link, &void, &void) ),
+        rest := mut @dyad &void,
+        for i in 0..count ( rest = made_row(link, try listed(try s@.value.dyads.at(count - 1 - i)), rest) ),
+        return rest
+    ),
+    if is_operation(r@.kind) ( return made_row(r@.kind, try listed(r@.lhs), try listed(r@.rhs)) ),
+    return d
+)
