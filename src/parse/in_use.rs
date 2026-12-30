@@ -1287,6 +1287,11 @@ impl<'a> Parser<'a> {
         let mut running = self.rt.innermost_running();
         while let Some(at) = running {
             let (f, node) = (at.f, at.node);
+            // SAFETY: nothing returned since `innermost_running` gave the first.
+            running = at.around();
+            if asked.contains(&(f, node)) {
+                continue;
+            }
             // What `f` ends as its caller sees it, and as that caller does it, where one of its own
             // names tells them apart.
             let named = !f.is_null() && moves.iter().any(|moves| self.is_named_by(f, moves.root));
@@ -1304,10 +1309,7 @@ impl<'a> Parser<'a> {
             if told.is_empty() {
                 return None;
             }
-            let uses = match asked.contains(&(f, node)) {
-                true => Vec::new(),
-                false => self.kept.uses.get(&node).cloned().unwrap_or_default(),
-            };
+            let uses = self.kept.uses.get(&node).cloned().unwrap_or_default();
             for Kept { g, in_use } in uses {
                 let handed =
                     g.is_null() || matches!(in_use.by, By::Handed | By::Argument(Hands::Unknown));
@@ -1332,8 +1334,6 @@ impl<'a> Parser<'a> {
                 moves = callers;
                 asked.clear();
             }
-            // SAFETY: nothing returned since `innermost_running` gave the first.
-            running = at.around();
         }
         None
     }
