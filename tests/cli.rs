@@ -41339,6 +41339,48 @@ fn a_field_of_a_type_with_a_parse_is_written_as_a_plain_record_s_is() {
     assert_runs_on_any_heap(&[(program(""), &want), (program(parse), &want)]);
 }
 
+/// A field no line has written starts with what its type starts with, on both tiers: a record's
+/// defaults and the empty map, written part by part as a plain record's are, each value its own
+/// (›A value of several fields is filled one field at a time‹ [[R105]]).
+#[test]
+fn a_field_of_a_type_with_a_parse_starts_as_a_plain_record_s_does() {
+    let defs = |parse: &str| {
+        format!(
+            "{PRINTING_BAG}, pd := type ( n := pub mut i32 7, k := pub mut i32 ), \
+             fd := type ( n := pub mut i32 3, free := static pub fn () -> void ( print «end {{n}}» ) ), \
+             in2 := type ( a := pub mut pd, z := pub mut i32 ), \
+             l := type ( v := pub mut in2, m := pub mut hashmap i32 -> mut i32, w := pub mut fd, \
+             free := static pub fn () -> void ( w.free() ){parse} )"
+        )
+    };
+    let body = "for i in 0..2 ( x := mut l, x.v.a.k = 1, x.v.z = 2, x.m.set(3, 4), \
+                print «{x.v.a.n} {x.v.a.k} {x.v.z} {(x.m)[3]} {x.w.n}», x.v.a.n = 5 )";
+    let row = "7 1 2 4 3|end 3";
+    for parse in [
+        "",
+        ", parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )",
+    ] {
+        assert_runs_in_every_scope(&defs(parse), &[(body, format!("{row}|{row}"))]);
+    }
+}
+
+/// A type that holds itself, and one that holds another through a record, starts with the defaults
+/// its own fields declare and no value further in, so a start ends.
+#[test]
+fn a_type_with_a_parse_that_holds_itself_starts_with_an_end() {
+    let parse =
+        "parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )";
+    let defs = format!(
+        "l := type ( n := pub mut i32 7, next := pub mut l, {parse} ), \
+         m := type ( n := pub mut i32 5, {parse} ), \
+         pq := type ( q := pub mut m, k := pub mut i32 2 ), h := type ( r := pub mut pq, {parse} )"
+    );
+    assert_runs_in_every_scope(
+        &defs,
+        &[("a := mut l, print «{a.n}»", "7"), ("a := mut h, print «{a.r.q.n} {a.r.k}»", "5 2")],
+    );
+}
+
 /// A slot that still holds the operand its `parse` put there holds no value: nothing is ended for
 /// it, by the field or by a write over it, and a name placed there keeps its own.
 #[test]
