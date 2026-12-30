@@ -2596,10 +2596,11 @@ impl<'a> Parser<'a> {
 
     /// `arm`, read at `at`, each node that gives its value landed in `ty`, as a function's result
     /// lands in its `->` type; every path through it gives one or leaves. A line held for the run
-    /// lands in a pointer that only lends, whether `ty` owns or not: no copy stands in for a pointer
-    /// the line borrows, so who owns it would show only when it runs.
+    /// and a `dyad` the arm only borrows land in a pointer that only lends, whether `ty` owns or
+    /// not: no copy stands in for a pointer the line borrows, so who owns it would show only when it
+    /// runs.
     fn land_arm(&mut self, arm: DyadPtr, ty: DyadPtr, at: usize) -> Result<DyadPtr, ParseError> {
-        use crate::identities::{numtype, pointer, waiting};
+        use crate::identities::{drop_model, numtype, pointer, waiting};
         let (store, types) = (&mut *self.rt.store, self.types);
         let mut arm = arm;
         // SAFETY: `arm` is the reduced dyad just parsed; `ty` is a type node from the store.
@@ -2616,7 +2617,10 @@ impl<'a> Parser<'a> {
                 if dyad::ty(leaf) == types.waiting.line {
                     return Ok(leaf);
                 }
-                crate::identities::land(store, types, leaf, ty)
+                let borrows = crate::identities::read::output_type(types, leaf) == types.dyad_
+                    && drop_model::teardown_of(types, leaf) == drop_model::Teardown::Nothing;
+                let into = if borrows { held_into } else { ty };
+                crate::identities::land(store, types, leaf, into)
             })
         };
         match flow {
