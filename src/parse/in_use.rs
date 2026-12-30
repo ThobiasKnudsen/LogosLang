@@ -170,6 +170,17 @@ impl Lists {
         self.open = around;
     }
 
+    /// Code that runs elsewhere is read next, in no list that is open here: what
+    /// [`Self::back_in`] takes.
+    pub(super) fn leave(&mut self) -> (ListsMark, Option<OpenList>) {
+        (self.mark(), self.open(usize::MAX))
+    }
+
+    pub(super) fn back_in(&mut self, (mark, around): (ListsMark, Option<OpenList>)) {
+        self.back_to(mark);
+        self.close(around);
+    }
+
     /// The bracket `list`, read, holds `parts`.
     pub(super) fn keep(&mut self, list: DyadPtr, parts: Vec<Part>) {
         if !parts.is_empty() {
@@ -607,15 +618,22 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `place` must be a reduced dyad from the store.
     pub(crate) unsafe fn note_memory_ended(&mut self, place: DyadPtr) {
-        self.note_ended_in(place, output_type(self.types, place));
+        self.note_ended_in(place, output_type(self.types, place), None);
     }
 
-    /// [`Self::note_memory_ended`] of the place of type `ty` that is `within` or reached from it.
+    /// [`Self::note_memory_ended`] of the place of type `ty` that is `within` or reached from it, by
+    /// `field` where that is known.
     ///
     /// # Safety
-    /// `within` must be a reduced dyad from the store, and `ty` null or a type node.
-    pub(super) unsafe fn note_ended_in(&mut self, within: DyadPtr, ty: DyadPtr) {
-        self.note_left_in(within, ty);
+    /// `within` must be a reduced dyad from the store, `ty` null or a type node, and `field` a
+    /// field's binding.
+    pub(super) unsafe fn note_ended_in(
+        &mut self,
+        within: DyadPtr,
+        ty: DyadPtr,
+        field: Option<DyadPtr>,
+    ) {
+        self.note_left_in(within, ty, field);
         let ty = crate::identities::gate::under(ty);
         self.note_end(drop_model::teardown_of_type(self.types, ty));
     }
@@ -625,14 +643,14 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `place` must be a reduced dyad from the store.
     pub(crate) unsafe fn note_memory_left(&mut self, place: DyadPtr) {
-        self.note_left_in(place, output_type(self.types, place));
+        self.note_left_in(place, output_type(self.types, place), None);
     }
 
-    /// [`Self::note_memory_left`] of the place of type `ty` that is `within` or reached from it.
+    /// [`Self::note_memory_left`] of the place [`Self::note_ended_in`] names.
     ///
     /// # Safety
-    /// As [`Self::note_ended_in`].
-    unsafe fn note_left_in(&mut self, within: DyadPtr, ty: DyadPtr) {
+    /// As that function's.
+    unsafe fn note_left_in(&mut self, within: DyadPtr, ty: DyadPtr, field: Option<DyadPtr>) {
         if self.hearing().is_none() && !self.in_argument() {
             return;
         }
@@ -642,7 +660,7 @@ impl<'a> Parser<'a> {
         }
         let itself = crate::identities::gate::under(output_type(self.types, within)) == ty;
         let Holders { roots, last, .. } = self.holders_of(within);
-        let last = last.filter(|_| itself);
+        let last = field.map(LastStep::Field).or(last.filter(|_| itself));
         for root in roots {
             self.note_moves(Moves { root, ty, last });
         }

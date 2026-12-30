@@ -2884,7 +2884,7 @@ impl<'a> Parser<'a> {
                     self.note_handed_moves(value);
                 }
                 Use::Makes(teardown) => self.check_end(teardown)?,
-                Use::Ends(place, ty) => self.note_ended_in(place, ty),
+                Use::Ends(place, ty, field) => self.note_ended_in(place, ty, field),
                 Use::Line => self.note_effect(),
                 Use::Unseen => self.note_unseen(),
             }

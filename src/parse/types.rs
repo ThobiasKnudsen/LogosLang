@@ -1529,12 +1529,17 @@ impl<'a> Parser<'a> {
             // A field's value runs for each new value of the type (›Two muts, and the storage
             // partition‹ [[R129]]), a `static` one once, here.
             let (each, from) = (self.cx.each_value, self.cx.pos);
-            if relaxed && !self.static_ahead() {
+            let elsewhere = relaxed && !self.static_ahead();
+            let lists = elsewhere.then(|| self.cx.lists.leave());
+            if elsewhere {
                 self.cx.each_value.get_or_insert(self.cx.open.len());
             }
             let settled =
                 if relaxed { self.read_body_line(binding) } else { self.read_field_value(binding) };
             self.cx.each_value = each;
+            if let Some(lists) = lists {
+                self.cx.lists.back_in(lists);
+            }
             self.cx.field_hole = outer;
             let mut settled = match settled {
                 Err(ParseError::WaitsForRun(_)) if relaxed => {

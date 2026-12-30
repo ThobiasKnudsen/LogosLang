@@ -325,6 +325,20 @@ pub(crate) unsafe fn field_binding_of(types: &Core, read: DyadPtr) -> DyadPtr {
     *ops.add(if dyad::ty(read) == types.this.slot { 2 } else { 3 })
 }
 
+/// The binding of the field a write reaches; `None` for any other node, and for a write to a field
+/// found by its name at run.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn field_written(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    let at = match dyad::ty(node) {
+        ty if ty == types.this.write => 4,
+        ty if ty == types.this.store => 5,
+        _ => return None,
+    };
+    Some(*(dyad::value(node) as *const DyadPtr).add(at)).filter(|field| !field.is_null())
+}
+
 /// What a field read, or the block of a place, reaches into; `None` for any other node.
 ///
 /// # Safety

@@ -34,8 +34,9 @@ pub(crate) enum Use {
     Handed(DyadPtr),
     /// It makes a value or a place that this ends.
     Makes(Teardown),
-    /// It ends a value of this type, held in this place or reached from it.
-    Ends(DyadPtr, DyadPtr),
+    /// It ends a value of this type, held in this place or reached from it, by this field where that
+    /// is known.
+    Ends(DyadPtr, DyadPtr, Option<DyadPtr>),
     /// It runs a line for what the line does, not for its value.
     Line,
     /// It does what is known only when it runs.
@@ -156,7 +157,7 @@ impl Asked<'_> {
         } else if ty == types.declare_ {
             self.outside.own.insert(declare::binding_of(node));
         } else if let Some((place, ended)) = drop_model::memory_ended(types, node) {
-            self.note(Use::Ends(place, ended));
+            self.note(Use::Ends(place, ended, this::field_written(types, node)));
             if mint::origin(ty) == types.assign {
                 self.ask_written(place, *(dyad::value(node) as *const DyadPtr).add(1));
             }
@@ -166,7 +167,7 @@ impl Asked<'_> {
             self.outside.own.extend(made.own);
         }
         if let Some(union) = union::selected_in(types, node) {
-            self.note(Use::Ends(union, read::output_type(types, union)));
+            self.note(Use::Ends(union, read::output_type(types, union), None));
         }
         self.ask_made(drop_model::made_end(types, node));
         if let Some(slot) = slots::run_by(types, node) {

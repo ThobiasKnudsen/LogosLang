@@ -39310,6 +39310,68 @@ fn a_call_on_a_value_runs_where_nothing_it_runs_ends_the_value() {
     );
 }
 
+/// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for what a field's
+/// default ends: it runs where a value of its type is made (›Two muts, and the storage partition‹
+/// [[R129]]), so the call that has one made answers for it, and nothing does where the type is only
+/// written.
+#[test]
+fn a_call_on_a_value_is_refused_where_a_default_it_runs_ends_the_value() {
+    let defs = format!(
+        "{ENDED}, e := type ( n := pub i32, free := static pub fn () -> void ( v = bag (n) ) ), \
+         bc := type ( y := pub i32 g() ), hc := fn () -> i32 ( q := mut bc, q.y ), \
+         bv := type ( y := pub i32 (( v = bag (7), 1 )) ), \
+         be := type ( y := pub i32 (e (6)).n ), \
+         br := type ( y := pub i32 gr() ), hr := fn () -> i32 ( q := mut br, q.y ), \
+         bw := type ( y := pub i32 (( w = bag (7), 1 )) )"
+    );
+    for (body, says) in [
+        (
+            "k(v, ( q := mut bc, q.y )).free()",
+            "`( q := mut bc, q.y )` may replace or free `v` while `k` uses it",
+        ),
+        ("k(v, ( q := mut bv, q.y )).free()", "may replace or free `v` while `k` uses it"),
+        ("k(v, ( q := mut be, q.y )).free()", "may replace or free `v` while `k` uses it"),
+        ("k(v, hc()).free()", "`hc()` may replace or free `v` while `k` uses it"),
+        ("kf(v, hc).free()", "`hc` may replace or free `v` while `kf` uses it"),
+        ("r.put(hr)", "`hr` may replace or free `r` while `put` uses it"),
+    ] {
+        assert_refused_on_both_tiers(&defs, says, &[body]);
+    }
+    // The default itself calls one so.
+    assert_refused(&[(
+        &format!("{ENDED}, b := type ( y := pub i32 k(v, g()) )"),
+        "`g()` may replace or free `v` while `k` uses it",
+    )]);
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            ("print «{k(v, ( q := mut bw, q.y ))} {w.n}»", "5 7\n"),
+            ("n := hc(), print «{k(v, n)}»", "8\n"),
+        ],
+    );
+    assert_runs(&[
+        (
+            format!("{defs}, print «{{k(v, ( b := type ( y := pub i32 g() ), 1 ))}} {{v.n}}»"),
+            "5 4\n",
+        ),
+        // The write of another field of the value.
+        (
+            format!(
+                "{defs}, b := type ( y := pub i32 (( r.ys = z1, 1 )) ), \
+                 print «{{kx(r.xs, ( q := mut b, q.y ))}} {{r.ys[0]}}»"
+            ),
+            "2 8\n",
+        ),
+    ]);
+    assert_refused(&[(
+        &format!(
+            "{defs}, b := type ( y := pub i32 (( r.xs = z1, 1 )) ), \
+             print «{{kx(r.xs, ( q := mut b, q.y ))}}»"
+        ),
+        "may replace or free `r.xs` while `kx` uses it",
+    )]);
+}
+
 /// ›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]: an element handed on
 /// is the call's own copy, which nothing the call runs ends, read early for a later argument or not.
 #[test]
