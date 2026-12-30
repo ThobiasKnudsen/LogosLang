@@ -228,7 +228,9 @@ unsafe fn run_parsed<T>(
 ) -> Result<T, RunError> {
     let mark = rt.line_mark();
     let mut stood = Vec::new();
-    let ran = rt.parse_waiting(node, placed, &mut stood).and_then(|built| run(rt, built));
+    let ran = rt.while_running(std::ptr::null_mut(), node, |rt| {
+        rt.parse_waiting(node, placed, &mut stood).and_then(|built| run(rt, built))
+    });
     rt.hold_stood(mark, stood);
     ran
 }

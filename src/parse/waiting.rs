@@ -1199,6 +1199,7 @@ impl<'a> Parser<'a> {
             uses.push(binding);
         }
         // What the line calls and does is known only once it is parsed where it runs.
+        let deeds = self.cx.lists.deeds();
         self.note_unseen();
         self.cx.pos = end;
         let kept = Kept { cells, ..kept };
@@ -1228,6 +1229,7 @@ impl<'a> Parser<'a> {
             scope,
             &frames,
         );
+        self.cx.lists.done_by(deeds, node);
         if let Some(place) = place {
             self.note_write(node, &place);
         }
@@ -1631,21 +1633,24 @@ impl<'a> Parser<'a> {
         cx.placed_side = placed.then_some(cx.open.len());
         let (lays_out, right_side) = (line.lays_out, line.right_side);
         let began = crate::regex_trie::cut_changes();
-        let g = self.enter(cx);
-        let built = g.0.parse_sequence_cell().and_then(|cell| {
-            let value = cell.value(types);
-            if !right_side {
-                return Ok(value);
-            }
-            // The gates of a type known only here grant nothing: the parse checked every write.
-            Ok(g.0.declared_place(cell)?.map_or(value, |(place, _)| place))
-        });
-        let built_pos = g.0.cx.pos;
-        // SAFETY: the text is the line's own string node, which lives as long as the store, as
-        // the line does.
-        line.keep_pairs(std::mem::replace(&mut g.0.cx.pairs, Pairs::new("")), text, began);
-        stood.extend(g.0.cx.open.iter_mut().flat_map(OpenScope::take_stood));
-        drop(g);
+        let mut built_pos = 0;
+        let built = self.parse_as_it_runs(in_use::LineEnds::of_line(text), |p| {
+            let g = p.enter(cx);
+            let built = g.0.parse_sequence_cell().and_then(|cell| {
+                let value = cell.value(types);
+                if !right_side {
+                    return Ok(value);
+                }
+                // The gates of a type known only here grant nothing: the parse checked every write.
+                Ok(g.0.declared_place(cell)?.map_or(value, |(place, _)| place))
+            });
+            built_pos = g.0.cx.pos;
+            // SAFETY: the text is the line's own string node, which lives as long as the store, as
+            // the line does.
+            line.keep_pairs(std::mem::replace(&mut g.0.cx.pairs, Pairs::new("")), text, began);
+            stood.extend(g.0.cx.open.iter_mut().flat_map(OpenScope::take_stood));
+            built
+        })?;
         let built = built.and_then(|line| {
             if into.is_null() {
                 return Ok(line);

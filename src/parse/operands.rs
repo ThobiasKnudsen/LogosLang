@@ -1847,7 +1847,7 @@ impl<'a> Parser<'a> {
             }
             let stood = dyad_place::stable(self.rt.store, types, held);
             if stood != held {
-                self.cx.lists.stands_for(stood, node);
+                self.kept.stands_for(stood, node);
             }
             if stood == held || !ends {
                 return Ok(stood);
@@ -1882,7 +1882,7 @@ impl<'a> Parser<'a> {
             _ if ends => self.stand_ran(word, given),
             _ => ran::build(self.rt.store, types, word, false, given),
         };
-        self.cx.lists.stands_for(stood, node);
+        self.kept.stands_for(stood, node);
         Ok(stood)
     }
 
@@ -2868,8 +2868,13 @@ impl<'a> Parser<'a> {
         outside: crate::identities::default::Outside,
     ) -> Result<(), ParseError> {
         let around = std::mem::replace(&mut self.made_there, outside.own);
-        // SAFETY: as this function's.
-        let used = outside.uses.into_iter().try_for_each(|used| unsafe { self.use_here(used) });
+        let used = outside.uses.into_iter().try_for_each(|(used, by)| {
+            let deeds = self.cx.lists.deeds();
+            // SAFETY: as this function's.
+            unsafe { self.use_here(used) }?;
+            self.cx.lists.done_by(deeds, by);
+            Ok(())
+        });
         self.made_there = around;
         used
     }

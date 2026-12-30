@@ -3289,11 +3289,12 @@ impl<'a> Parser<'a> {
                 .map_err(ParseError::Resolve)?;
         fragment.origin = Some(self.origin_at(from));
         // What its construction reads and does is known only once it is built where it runs.
+        let deeds = self.cx.lists.deeds();
         self.note_unseen();
         let cells = self.hold_type_line(fragment);
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
         let frames: Vec<DyadPtr> = self.cx.frames.iter().map(|f| f.frame).collect();
-        Ok(crate::identities::held_type::build(
+        let node = crate::identities::held_type::build(
             self.rt.store,
             types,
             text,
@@ -3302,7 +3303,9 @@ impl<'a> Parser<'a> {
             &frames,
             own_name,
             former,
-        ))
+        );
+        self.cx.lists.done_by(deeds, node);
+        Ok(node)
     }
 
     /// The held `type (…)` `node` now, inside the run that reached it: the mint its key finds, or
@@ -3361,21 +3364,22 @@ impl<'a> Parser<'a> {
             ..Context::nested(&self.cx, text, nested)
         };
         let began = crate::regex_trie::cut_changes();
-        let g = self.enter(cx);
-        let built = match g.0.construct_line(vec![former, body]) {
-            Ok(cell) => g.0.settle_key(cell.identity(g.0.types)),
-            Err(e) => Err(crate::run::RunError::MintFailed(Box::new(crate::report::render(
-                "type body",
-                text,
-                g.0.cx.pos,
-                &crate::report::parse_message(&e),
-            )))),
-        };
-        // SAFETY: the text is the held type's own string node, which lives as long as the store,
-        // as its line does.
-        (*line).keep_pairs(std::mem::replace(&mut g.0.cx.pairs, Pairs::new("")), text, began);
-        drop(g);
-        let ty = built?;
+        let ty = self.parse_as_it_runs(in_use::LineEnds::of_type(text), |p| {
+            let g = p.enter(cx);
+            let built = match g.0.construct_line(vec![former, body]) {
+                Ok(cell) => g.0.settle_key(cell.identity(g.0.types)),
+                Err(e) => Err(crate::run::RunError::MintFailed(Box::new(crate::report::render(
+                    "type body",
+                    text,
+                    g.0.cx.pos,
+                    &crate::report::parse_message(&e),
+                )))),
+            };
+            // SAFETY: the text is the held type's own string node, which lives as long as the store,
+            // as its line does.
+            (*line).keep_pairs(std::mem::replace(&mut g.0.cx.pairs, Pairs::new("")), text, began);
+            built
+        })??;
         self.take_bracket_builder(ty);
         Ok(ty)
     }
@@ -3635,7 +3639,9 @@ impl<'a> Parser<'a> {
             self.cx.pos = at;
             return Err(e);
         }
+        let deeds = self.cx.lists.deeds();
         self.note_call_effect(spec, Hands::Unknown);
+        self.cx.lists.done_by(deeds, node);
         if let Some(folded) = self.fold_comptime_node(ty, node, spec, word)? {
             return Ok(Some(folded));
         }

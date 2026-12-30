@@ -46,8 +46,8 @@ pub(crate) enum Use {
 /// What a default does in the code that runs it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Outside {
-    /// Each thing once.
-    pub uses: Vec<Use>,
+    /// Each thing once, with the call or the line that waits whose run does it, or null.
+    pub uses: Vec<(Use, DyadPtr)>,
     /// Each name a line or a loop in it declares.
     pub own: HashSet<DyadPtr>,
 }
@@ -70,7 +70,7 @@ struct Asked<'a> {
     /// Each node asked (›Reading a program takes time in step with its size; no walk runs once per
     /// path‹ [[R170]]).
     seen: HashSet<DyadPtr>,
-    noted: HashSet<Use>,
+    noted: HashSet<(Use, DyadPtr)>,
     outside: Outside,
 }
 
@@ -93,14 +93,19 @@ pub(crate) unsafe fn outside(
     };
     asked.ask(value)?;
     let Outside { mut uses, own } = asked.outside;
-    uses.retain(|used| !matches!(used, Use::Name(name) if own.contains(name)));
+    uses.retain(|(used, _)| !matches!(used, Use::Name(name) if own.contains(name)));
     Ok(Outside { uses, own })
 }
 
 impl Asked<'_> {
     fn note(&mut self, used: Use) {
-        if self.noted.insert(used) {
-            self.outside.uses.push(used);
+        self.note_by(std::ptr::null_mut(), used);
+    }
+
+    /// The run of `node` does `used`.
+    fn note_by(&mut self, node: DyadPtr, used: Use) {
+        if self.noted.insert((used, node)) {
+            self.outside.uses.push((used, node));
         }
     }
 
@@ -127,7 +132,7 @@ impl Asked<'_> {
         }
         if ty == types.waiting.line {
             // What its text calls is known only once it is parsed, where it runs.
-            self.note(Use::Unseen);
+            self.note_by(node, Use::Unseen);
             let line = &*waiting::line_parts(node).1;
             for &used in line.uses() {
                 self.note(Use::Handed(used));
@@ -151,7 +156,7 @@ impl Asked<'_> {
             return self.ask(pointer::deref_parts(node).0);
         }
         if ty == types.held_type.held_type {
-            self.note(Use::Unseen);
+            self.note_by(node, Use::Unseen);
         } else if ty == types.for_ {
             self.outside.own.insert(for_mod::counter_of(node));
         } else if ty == types.declare_ {
@@ -163,7 +168,7 @@ impl Asked<'_> {
             }
         } else if let Some(t) = start::started(types, node) {
             let made = start::of_type(self.starts, types, t).outside(self.starts, types);
-            made.uses.into_iter().for_each(|used| self.note(used));
+            made.uses.into_iter().for_each(|(used, by)| self.note_by(by, used));
             self.outside.own.extend(made.own);
         }
         if let Some(union) = union::selected_in(types, node) {
@@ -171,17 +176,17 @@ impl Asked<'_> {
         }
         self.ask_made(drop_model::made_end(types, node));
         if let Some(slot) = slots::run_by(types, node) {
-            self.note(Use::Call(slot, Hands::Unknown));
+            self.note_by(node, Use::Call(slot, Hands::Unknown));
         }
         let Some((layout, words)) = words_of(types, node) else { return Ok(()) };
         if layout == Layout::Call {
             self.ask(ty)?;
-            self.note(Use::Call(ty, Hands::Call(node)));
+            self.note_by(node, Use::Call(ty, Hands::Call(node)));
             for (_, function) in fn_mod::handed(types, ty, &words) {
-                self.note(Use::Handed(function));
+                self.note_by(node, Use::Handed(function));
             }
         } else if let Read::Executable(Dispatch::Call(f)) = read_kind(types, node) {
-            self.note(Use::Call(f, Hands::Unknown));
+            self.note_by(node, Use::Call(f, Hands::Unknown));
         }
         self.ask_each(&words)
     }

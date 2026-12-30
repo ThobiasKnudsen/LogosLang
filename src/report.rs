@@ -919,8 +919,8 @@ pub fn parse_message(e: &ParseError) -> String {
                 }
             };
             format!(
-                "{may}, which the path finds once, by an address it takes or a call that does more \
-                 than find it: write the place by a path that only finds it, as `xs[i]` does"
+                "{may}, which the path finds once, by a pointer or a call that does more than find \
+                 it: write the place by a path from its name that only finds it, as `xs[i]` does"
             )
         }
         ParseError::EndsInUse(e) => {
@@ -947,6 +947,12 @@ pub fn parse_message(e: &ParseError) -> String {
                 false => format!("while {kept} is in use"),
             };
             let ends = if e.itself { "replace or free" } else { "grow" };
+            let it = if function.starts_with('`') { function.clone() } else { "it".into() };
+            let function = match e.line.as_deref() {
+                Some(line) if line.contains('\n') => "this line".into(),
+                Some(line) => format!("`{line}`"),
+                None => function,
+            };
             let may = match e.does {
                 Ends::Grows => format!("{function} may grow {place} {in_use}"),
                 Ends::Replaces => format!("{function} may replace or free {place} {in_use}"),
@@ -961,7 +967,6 @@ pub fn parse_message(e: &ParseError) -> String {
                      {place} {in_use}"
                 ),
             };
-            let it = if function.starts_with('`') { &function } else { "it" };
             let again = if e.kept_pointer { "take the pointer again and " } else { "" };
             let after = if e.kept_pointer { ", and take the pointer again after that" } else { "" };
             let instead = match e.by {

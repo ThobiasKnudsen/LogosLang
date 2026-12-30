@@ -42,6 +42,7 @@ pub(crate) use exit_list::HOLD_STEPS;
 pub(crate) use facts::FACT_STEPS;
 pub(crate) use fields::role_index;
 pub(crate) use in_use::Hands;
+pub use in_use::KeptUses;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
 #[cfg(test)]
@@ -128,6 +129,9 @@ pub struct Parser<'a> {
     /// While what code read elsewhere does here is checked: the names that code makes as it runs,
     /// which only a function written in it reads.
     made_there: HashSet<DyadPtr>,
+    kept: KeptUses,
+    /// What the line being parsed as it runs may end; `None` outside one.
+    line_ends: Option<in_use::LineEnds<'a>>,
 }
 
 /// Everything a sub-parse (a held `type (…)`, a run body, an `import`) sets aside and puts
@@ -531,6 +535,8 @@ impl<'a> Parser<'a> {
             fallible: HashSet::new(),
             places: PlaceFunctions::default(),
             made_there: HashSet::new(),
+            kept: KeptUses::default(),
+            line_ends: None,
         }
     }
 
@@ -597,6 +603,16 @@ impl<'a> Parser<'a> {
 
     pub fn take_places(&mut self) -> PlaceFunctions {
         std::mem::take(&mut self.places)
+    }
+
+    /// The REPL's, as [`Parser::with_places`]: a function written on one line runs on another.
+    pub fn with_kept_uses(mut self, kept: KeptUses) -> Self {
+        self.kept = kept;
+        self
+    }
+
+    pub fn take_kept_uses(&mut self) -> KeptUses {
+        std::mem::take(&mut self.kept)
     }
 
     pub(crate) fn store(&mut self) -> &mut Store {
