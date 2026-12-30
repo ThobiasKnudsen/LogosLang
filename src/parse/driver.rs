@@ -98,7 +98,7 @@ fn instances_constructor(
         let name = tape.at(0).filter(|c| !c.constructed).map(|c| (c.node(), c.identity(p.types)));
         let (instance, held) = match name {
             Some((_, place)) if place != id && p.is_dyad_place(place) => {
-                let held = p.stood_on(id);
+                let held = p.stood_on(id, place);
                 (held, Some((held, p.through_place(place, held))))
             }
             _ => (id, None),
@@ -1308,8 +1308,19 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 unsafe { self.check_call_reads(place) }?;
             }
+            let listed = args.len();
             // SAFETY: `id` is the resolved callee, a reduced dyad.
             let args = unsafe { self.with_receiver(id, &cell, args) }?;
+            // SAFETY: `id` is the resolved callee.
+            let called = unsafe { self.types.through(id) };
+            let call = in_use::Calls {
+                callee: if place != id && signed.is_some() { place } else { called },
+                name: cell.spelling(),
+                at: cell.start,
+                receives: args.len() > listed,
+            };
+            // SAFETY: the callee and `args` are reduced dyads.
+            unsafe { self.refuse_ended(&call, &args) }?;
             // A call for a type runs where it is built, so what stands before it runs first.
             // SAFETY: `id` is the resolved callee.
             if self.in_pass_order() && unsafe { self.returns_type(id) } {

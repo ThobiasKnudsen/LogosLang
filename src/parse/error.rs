@@ -647,21 +647,38 @@ pub enum Ends {
     Unknown,
     /// It ends a `dyad`, and with it what only the run knows.
     Dyad,
+    /// It ends something the value itself owns.
+    Inside,
 }
 
-/// The call or the write [`ParseError::EndsInUse`] refuses: the function that may end the memory,
-/// spelled, or empty for one no name holds; whether the call hands it to `member`, the function
-/// called, empty for a write that runs a `free`, and whether it gives a value; whether a pointer
-/// kept on the path points into the memory; the place whose memory it ends and the value the call
-/// works on, each as written, where they are written as a path.
+/// Who ends the memory a value lies in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndsBy {
+    /// The function called.
+    Called,
+    /// A function the call hands it; `kept` where the program can keep what that one gives and
+    /// write it into the value.
+    Handed { kept: bool },
+    /// An argument the call takes after the value.
+    Argument,
+    /// A `free` that a write runs.
+    Write,
+}
+
+/// The call of `called`, or the write, [`ParseError::EndsInUse`] refuses: the function that may
+/// end the memory, spelled, or empty for one no name holds, or the argument that does; whether the
+/// place it ends is the value's own; whether the value is the one `called` works on; whether a
+/// pointer kept on the path points into the memory; that place and the value the call uses, each as
+/// written, where they are written as a path. Of a write, only what its `free` does is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndsInUse {
     pub does: Ends,
+    pub itself: bool,
+    pub works_on: bool,
     pub function: String,
-    pub handed: bool,
-    pub gives: bool,
+    pub by: EndsBy,
     pub kept_pointer: bool,
-    pub member: String,
+    pub called: String,
     pub place: Option<String>,
     pub value: Option<String>,
 }

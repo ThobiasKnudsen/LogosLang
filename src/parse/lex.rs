@@ -327,9 +327,7 @@ fn left_of<'c>(
 ) -> Left {
     let bytes = text.as_bytes();
     let mut before = before.into_iter().peekable();
-    let after_dot = before
-        .peek()
-        .is_some_and(|c| !c.constructed && types.reads_member(Some(c.identity(types))));
+    let after_dot = before.peek().is_some_and(|c| c.reads_member(types));
     if after_dot {
         Left::Member
     } else if bytes[start] == b'.' {
@@ -681,8 +679,7 @@ impl<'a> Parser<'a> {
         };
         let types = self.types;
         let before = tape.iter_back().next().copied();
-        let member =
-            before.is_some_and(|c| !c.constructed && types.reads_member(Some(c.identity(types))));
+        let member = before.is_some_and(|c| c.reads_member(types));
         let prev = before.map(|c| self.cell_identity(&c));
         let mut cell = if self.cx.feed.is_some() {
             let Some(cell) = self.feed_take() else { return Ok(None) };
@@ -828,18 +825,26 @@ impl<'a> Parser<'a> {
         let Some(held) = self.held_in(place)? else { return Ok(None) };
         // What is placed runs when the place may be gone, so it stands on a node of its own.
         if self.cx.placed_side.is_none() {
-            return Ok(Some(self.stood_on(held)));
+            return Ok(Some(self.stood_on(held, place)));
         }
         // SAFETY: `held` is the live node the place holds now.
-        unsafe { crate::identities::dyad_place::keep(&mut self.rt, held) }
-            .map(Some)
-            .map_err(ParseError::Run)
+        let kept = unsafe { crate::identities::dyad_place::keep(&mut self.rt, held) }
+            .map_err(ParseError::Run)?;
+        if kept != held {
+            self.cx.lists.stands_for(kept, place);
+        }
+        Ok(Some(kept))
     }
 
-    /// `held`, the live node a `dyad` place holds, as a line stands on it.
-    pub(super) fn stood_on(&mut self, held: DyadPtr) -> DyadPtr {
+    /// `held`, the live node the `dyad` place `place` holds, as a line stands on it.
+    pub(super) fn stood_on(&mut self, held: DyadPtr, place: DyadPtr) -> DyadPtr {
         // SAFETY: `held` is a live node.
-        unsafe { crate::identities::dyad_place::stable(self.rt.store, self.types, held) }
+        let stood =
+            unsafe { crate::identities::dyad_place::stable(self.rt.store, self.types, held) };
+        if stood != held {
+            self.cx.lists.stands_for(stood, place);
+        }
+        stood
     }
 
     /// The node `place` holds, as [`Self::held_now`] says, itself: a line may outlive it.
