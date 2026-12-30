@@ -1263,7 +1263,7 @@ pub(crate) unsafe fn land_read(
     ty: DyadPtr,
     lossy: bool,
 ) -> Result<DyadPtr, ParseError> {
-    land_with(store, types, value, ty, Landing { lossy, faults: true, ..Landing::default() })
+    land_with(store, types, value, ty, Landing { lossy, at_run: true, ..Landing::default() })
 }
 
 /// As [`land`], into a place `holder` holds, which ends what it takes: a `dyad ?` place takes a
@@ -1286,9 +1286,9 @@ pub(crate) unsafe fn land_held(
 struct Landing {
     lossy: bool,
     holder: dyad_place::Holder,
-    /// A float converted into an integer type faults where it has no whole number, rather than
-    /// being refused as a `T!` the place cannot hold.
-    faults: bool,
+    /// The value is a node only the run knows: a float converted into an integer type faults where
+    /// it has no whole number, rather than being refused as a `T!` the place cannot hold.
+    at_run: bool,
 }
 
 /// # Safety
@@ -1369,7 +1369,7 @@ unsafe fn land_leaf(
                 // (›A type's `parse` decides what converts into it; unwritten, a value converts
                 // only into a type that holds it exactly‹ [[R155]]). Refused on a `try`'s right
                 // too, where the `try` would read the `ty!`: stand-in for #159.
-                if !how.faults && convert::may_fail(types, from, ty) {
+                if !how.at_run && convert::may_fail(types, from, ty) {
                     let place = message_type_name(types, gate::under(ty));
                     return Err(ParseError::UnwrittenWholeNumber(Box::new(place)));
                 }
@@ -1381,7 +1381,16 @@ unsafe fn land_leaf(
             }
             from == ty
         }
-        read::Read::Pointer(_) => subset::includes(types, from, ty) == Some(true),
+        read::Read::Pointer(_) => {
+            let lands = subset::includes(types, from, ty) == Some(true);
+            // The line that takes what the run lands knows it by the place's type, so only this
+            // sees that the value's own type owns no block an owner could copy or free.
+            let owns = |t| drop_model::teardown_of_type(types, t) != drop_model::Teardown::Nothing;
+            if how.at_run && lands && owns(ty) && !owns(from) {
+                return Err(ParseError::NonOwningIntoOwning);
+            }
+            lands
+        }
         read::Read::Container(t) if t == types.type_ => {
             // The box takes the node a `dyad` holds, which its line has only when it runs
             // (›A `type ?` place is a box, written any number of times‹ [[R291]]).

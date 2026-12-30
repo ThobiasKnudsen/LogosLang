@@ -16843,9 +16843,61 @@ fn a_write_over_an_element_through_a_dyad_place_ends_each_value_once() {
     }
 }
 
+/// An owning place, however it is written, takes out of a `dyad` a pointer that owns its block, by a
+/// copy or a move, and refuses a plain address, which owns none (›A filled `free` is the value's
+/// teardown; one name owns each value‹ [[R65]]).
+#[test]
+fn an_owning_place_refuses_a_plain_address_a_dyad_gives() {
+    let x = "y := mut i64 4, x := mut (alloc 1 of i64 (7)).value";
+    let call = "y := mut i64 4, h := fn () -> dyad ( &y )";
+    let record =
+        "r := type ( p := pub mut own @i64 ?, free := static pub fn () -> void ( p.free() ) )";
+    let union = "u := type union ( p := mut own @i64 ?, i := mut i32 ), o := mut u ?";
+    let made = "h := fn () -> dyad ( (alloc 1 of i64 (4)).value )";
+    let field =
+        format!("{made}, {record}, o := mut r (h()), f := fn (q := dyad) -> void ( o.p = q )");
+    let item = "v := mut vec i64 [100000000, 100000000, 100000000, 100000000, 5], \
+                x := mut (alloc 1 of i64 (7)).value, f := fn (q := dyad) -> void ( x = q ), f(&v[4])";
+    for src in [
+        format!("{x}, f := fn (q := dyad) -> void ( x = q ), f(&y)"),
+        format!("{x}, p := &x, f := fn (q := dyad) -> void ( p@ = q ), f(&y)"),
+        format!("{x}, g := fn () -> void ( d := mut dyad ?, d = &y, x = d ), g()"),
+        format!("{x}, d := mut dyad ?, d = &y, x = d"),
+        format!("{LISTS}, {item}"),
+        format!("{call}, x := mut (alloc 1 of i64 (7)).value, x = h()"),
+        format!("{call}, x := mut own @i64 ?, x = h()"),
+        format!("{call}, k := fn () -> own @i64 ( h() ), x := k()"),
+        format!("{call}, {record}, o := mut r (h())"),
+        format!("{field}, y := mut i64 4, g := fn () -> dyad ( &y ), o.p = g()"),
+        format!("{field}, y := mut i64 4, f(&y)"),
+        format!("{call}, {union}, o.p = h()"),
+        format!("{call}, {union}, f := fn (q := dyad) -> void ( o.p = q ), f(&y)"),
+    ] {
+        assert_refused(&[(&src, "this place owns what it holds")]);
+    }
+    let z = "z := (alloc 1 of i64 (4)).value, x := mut (alloc 1 of i64 (7)).value";
+    // A `catch` over a name that owns only lends, so its arm may lend a plain address.
+    let lent = "error.big := «big», y := mut i64 4, \
+                l := fn (n := i64) -> (own @i64)! ( if n > 1 ( error.big «x» ), (alloc 1 of i64 n).value ), \
+                k := fn (p := @i64) -> i64 ( p@ ), \
+                h := fn (n := i64, q := dyad) -> i64 ( e := l(n), k(e catch ( q )) )";
+    assert_runs_on_any_heap(&[
+        (
+            format!("{z}, f := fn (q := dyad) -> void ( x = q ), f(z), print «{{x@}} {{z@}}»"),
+            "4 4\n",
+        ),
+        (format!("{z}, d := mut dyad ?, d = move z, x = d, print «{{x@}}»"), "4\n"),
+        (format!("{made}, x := mut (alloc 1 of i64 (7)).value, x = h(), print «{{x@}}»"), "4\n"),
+        (format!("{made}, k := fn () -> own @i64 ( h() ), x := k(), print «{{x@}}»"), "4\n"),
+        (format!("{made}, {record}, o := mut r (h()), print «{{o.p@}}»"), "4\n"),
+        (format!("{lent}, print «{{h(2, &y)}} {{h(1, &y)}}»"), "4 1\n"),
+        (format!("{z}, {field}, f(z), print «{{o.p@}} {{z@}}»"), "4 4\n"),
+    ]);
+}
+
 /// An element of a list and a union's member take a copy of the list a `dyad` holds, however the
-/// `dyad` is written, so each list is freed once (›A filled `static free` is the value's teardown;
-/// one name owns each value‹ [[R65]]).
+/// `dyad` is written, so each list is freed once (›A filled `free` is the value's teardown; one name
+/// owns each value‹ [[R65]]).
 #[test]
 fn an_element_and_a_union_member_take_a_copy_of_a_dyads_list() {
     let bags = "a := mut LIST mut LIST bag [LIST bag [bag (5)]]";
@@ -16856,6 +16908,11 @@ fn an_element_and_a_union_member_take_a_copy_of_a_dyads_list() {
             ("a[0] = ( d ), print «{a[0][0].n}»", once),
             ("z := d, a[0] = z, print «{a[0][0].n}»", "freed 5\n1\nfreed 1\nfreed 1\nfreed 1\n"),
             ("c := mut bool true, a[0] = if c ( d ) else ( d ), print «{a[0][0].n}»", once),
+            (
+                "b := LIST bag [bag (2)], c := mut bool true, a[0] = if c ( d ) else ( b ), \
+                 print «{a[0][0].n}»",
+                "freed 5\n1\nfreed 2\nfreed 1\nfreed 1\n",
+            ),
             ("a[0] = d, d = i32 3, print «{a[0][0].n} {d}»", "freed 5\nfreed 1\n1 3\nfreed 1\n"),
             ("a[0] = move d, print «{a[0][0].n}»", "freed 5\n1\nfreed 1\n"),
         ];
