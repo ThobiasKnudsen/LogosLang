@@ -37684,7 +37684,11 @@ fn a_line_parsed_as_it_runs_is_refused_where_it_ends_what_a_call_around_it_uses(
          made := fn () -> i32 ( l := mut last (1), 2 ), \
          h := mut k, d := mut dyad ?, d = vec mut i32 [5, 6], \
          wd := fn () -> i32 ( d = vec mut i32 [8, 9], 0 ), at := fn (q := dyad) -> i32 ( q[wd()] ), \
-         at2 := fn (q := dyad) -> i32 ( at(q) )";
+         at2 := fn (q := dyad) -> i32 ( at(q) ), \
+         old := type ( z := pub mut i32, free := static pub fn () -> void ( b = bag (7) ) ), \
+         l := mut dyad (i32 1), l = vec mut old [mut old (1)], l2 := mut old (2), \
+         wl := fn (x := dyad) -> i32 ( x[0] = l2, 1 ), \
+         kl := fn (q := bag) -> i32 ( n := wl(l), n + q.x )";
     let by = |name: &str| {
         format!(
             "error: `x.end()` may replace or free `b` while `{name}` uses it: \
@@ -37726,6 +37730,8 @@ fn a_line_parsed_as_it_runs_is_refused_where_it_ends_what_a_call_around_it_uses(
         ("print «{kn(b, gp(v, b))}»", "`x.put(w, 1)` may replace or free `b` while `kn`".into()),
         ("print «{at(d)}»", "`q[wd()]` may replace or free `d` while `at` uses it".into()),
         ("print «{at2(d)}»", "`q[wd()]` may replace or free `d` while `at2` uses it".into()),
+        // A write over an element runs the `free` of the value it takes the place of.
+        ("print «{kl(b)}»", "`x[0] = l2` may replace or free `b` while `kl` uses it".into()),
     ];
     for (body, says) in &refused {
         let held = format!("f := fn () -> void ( {body} )");
@@ -37771,6 +37777,7 @@ fn a_line_parsed_as_it_runs_is_refused_where_it_ends_what_a_call_around_it_uses(
         ("print «{g(v)} {b.x} {b.get(g(v))}»", "1 7 8\n"),
         ("n := g(v), print «{kn(b, n)}»", "8\n"),
         ("print «{kt(c, i32)} {kn(c, made())}»", "6 7\n"),
+        ("print «{kl(c)} {b.x}»", "6 7\n"),
         // The arm that holds the line is not taken.
         ("print «{kn(b, one(v))}»", "5\n"),
         (
