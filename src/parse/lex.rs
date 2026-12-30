@@ -775,8 +775,9 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// `cell`, which spells `id`: the running call's slot is that call's value (DESIGN ›A type is
-    /// a comptime value‹), so a use of it in the held body stands for the type it holds.
+    /// `cell`, which spells `id`: the running call's slot is that call's value (›A type is a
+    /// comptime value, resolved in the pass; what the pass decides is the elaboration, not the
+    /// value‹ [[R290]]), so a use of it in the held body stands for the type it holds.
     fn read_call_slot(&self, cell: &mut Cell, id: DyadPtr) {
         // SAFETY: `id` is the binding the trie resolved, or the fresh spelling's node.
         if self.is_live_call_slot(unsafe { self.types.denoted(id) }) {

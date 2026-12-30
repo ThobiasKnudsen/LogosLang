@@ -28867,6 +28867,13 @@ fn a_default_that_waits_with_no_type_written_first_is_refused() {
         ("(d == 5)", "bool", "(d == 5)", "true false"),
         ("d == 5", "bool", "(d == 5)", "true false"),
         ("i32 lossy d == 5", "bool", "(i32 lossy d == 5)", "true false"),
+        // A type and a gate word take no operation, so an operator after them gives the value.
+        ("i32 lossy d + 1", "i32", "(i32 lossy d + 1)", "6 9"),
+        ("i32 lossy d + i64 2", "i64", "(i32 lossy d + i64 2)", "7 10"),
+        ("i32 c 5 + 2", "i32", "(i32 c 5 + 2)", "7 7"),
+        ("i32 c 5 + i64 2", "i64", "(i32 c 5 + i64 2)", "7 7"),
+        ("i32 g(d + 1) + 2", "i32", "(i32 g(d + 1) + 2)", "9 12"),
+        ("i32 5 + c 5", "i32", "(i32 5 + c 5)", "10 10"),
         ("(not db)", "bool", "(not db)", "false false"),
         ("(db and true)", "bool", "(db and true)", "true true"),
         ("(n == 2 and d == 5)", "bool", "(n == 2 and d == 5)", "true false"),
@@ -28893,6 +28900,9 @@ fn a_default_that_waits_with_no_type_written_first_is_refused() {
         (&of("mut ( q := c 5, q )"), "as in `x := pub mut T (( q := c 5, q ))`"),
         (&of("offset 32 mut (d + 1)"), "as in `x := pub offset 32 mut T (d + 1)`"),
         (&of("offset (16 + 16) d"), "as in `x := pub offset (16 + 16) T d`"),
+        (&of("offset 0 i32 c 5 + 2"), "as in `x := pub offset 0 T (i32 c 5 + 2)`"),
+        (&of("mut i32 c 5 + 2"), "as in `x := pub mut T (i32 c 5 + 2)`"),
+        (&of("i32 g(d + 1) == 7"), "as in `x := pub T (i32 g(d + 1) == 7)`"),
         (&of("(\n    d + 1\n)"), "as in `x := pub T (( … ))`"),
     ]);
     // A type with fields takes them in its bracket, so a function gives a whole value of it.
@@ -28941,8 +28951,8 @@ fn a_default_takes_the_type_written_first_on_its_line() {
         ("i32 lossy d", "", "5 8"),
         ("mut i32 lossy d", "", "5 8"),
         ("offset (16 + 16) i32 lossy d", "", "5 8"),
-        ("i32 lossy d + 1", "", "6 9"),
         ("i32 c 5", "", "5 5"),
+        ("offset 0 i32 (c 5 + 2)", "", "7 7"),
         ("i32 lossy mkt(3) 5", "", "5 5"),
         ("# «hi» i32 g(d + 1)", "", "7 10"),
         ("i32 # «hi» g(d + 1)", "", "7 10"),
@@ -28984,6 +28994,26 @@ fn a_default_takes_the_type_written_first_on_its_line() {
     // value nearest to it.
     assert_runs(&[(format!("{}, {}", of("(i32 d == 5)"), two_values("")), "true false\n")]);
     assert_refused(&[(&format!("{}, v := t, v.x", of("i32 d == 5")), "`x` is not `pub`")]);
+    // An operator before the type takes what the type makes.
+    for (default, want) in [
+        ("-i32 g(d + 1)", "-7 -10"),
+        ("g(5) + i32 g(d + 1)", "13 16"),
+        ("i32 1 + i32 (d + 1)", "7 10"),
+    ] {
+        assert_runs_uncompiled(
+            &format!(
+                "{DEFAULT_READS}, t := type ( x := {default}, get := static pub fn () -> i32 ( x ) )"
+            ),
+            &[("v := t, d = i32 8, w := t, print «{v.get()} {w.get()}»", want)],
+        );
+    }
+    // A `?` after the type gives no value, in brackets or not.
+    for default in ["i32 c ?", "mut i32 c ?", "i32 (c ?)"] {
+        let t = of(default);
+        let says = "a record or hole is not read as one value";
+        assert_refused(&[(&format!("{t}, v := t, print «{{v.x}}»"), says)]);
+        assert_runs_in_every_scope(&t, &[("v := t (4), print «{v.x} {t.size_bytes}»", "4 4")]);
+    }
     // The type a `dyad` holds is the field's own where the line names it before the value.
     for (default, want) in [
         ("d:type 5", "5 5"),
@@ -29192,6 +29222,12 @@ fn the_type_of_a_default_is_made_at_the_types_line_and_in_order() {
              t := type ( e := static pub fn () -> i32 ( q := c, q.n ), x := pub ( k := g(), k + e() ) ), \
              print «made», v := t, print «{v.x}»",
             "made\ng\n7",
+        ),
+        // The call that makes a type before a bracket runs once, whatever the bracket waits for.
+        (
+            "d := mut dyad (i32 5), n := mut i32 0, nd := fn () -> type ( n = n + 1, type ( v := pub i32 ) ), \
+             t := type ( x := pub nd() (d + 1) ), v := t, w := t, print «{v.x.v} {w.x.v} {n}»",
+            "6 6 1",
         ),
         // A `static` value is made once, at the type's line.
         (

@@ -126,8 +126,6 @@ impl Asked<'_> {
             return self.ask_scope(node);
         }
         if ty == types.waiting.line {
-            // What its text calls is known only once it is parsed, where it runs.
-            self.note(Use::Unseen);
             let line = &*waiting::line_parts(node).1;
             for &used in line.uses() {
                 self.note(Use::Handed(used));

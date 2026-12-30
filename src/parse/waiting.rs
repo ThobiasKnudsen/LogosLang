@@ -910,7 +910,7 @@ impl<'a> Parser<'a> {
     fn hold_segment(
         &mut self,
         tape: &mut ParsingTape,
-        (kept, stay): (Vec<Cell>, usize),
+        (kept, mut stay): (Vec<Cell>, usize),
         cut: usize,
         place: Option<Cell>,
     ) -> Result<(), ParseError> {
@@ -921,7 +921,16 @@ impl<'a> Parser<'a> {
             None => self.segment_end(tape.segment.last_lexed.unwrap_or(from))?,
         };
         let end = from + self.cx.source[from..boundary].trim_end().len();
-        let first = if self.names_field_type() { self.written_first(tape)? } else { None };
+        let field = self.names_field_type();
+        let first = if field { self.written_first(tape)? } else { None };
+        if field && first.is_none() && stay > 0 {
+            self.cx.pos = cut;
+            let words = self.words_left()?;
+            // No word that stays takes an operator after what waits: stand-in for #1261.
+            if self.has_operator(&words) {
+                stay = 0;
+            }
+        }
         let (kept, stay, cut) = match &first {
             // The type is read once, where it is written, so no run reads its words again.
             Some(ty) if kept.len() < ty.cells.end => {
@@ -979,7 +988,7 @@ impl<'a> Parser<'a> {
             self.refuse_held_words(cell.end(), 0)?;
         }
         let kept = Kept { cells: kept, prose };
-        let lays_out = value && hole;
+        let lays_out = value && hole && first.is_none();
         let mut held = self.hold_text(start, end, cut, kept, place, lays_out)?;
         if value {
             let line = held.value(types);
@@ -1000,8 +1009,10 @@ impl<'a> Parser<'a> {
 
     /// The type written first on the line of a field's default on `tape`, which waits: the line
     /// gives a value of it (›Two muts, and the storage partition‹ [[R129]]). `None` where no type
-    /// stands first, or where a comparison or a word that binds looser takes what the type makes of
-    /// the value after it, or any word does after the bracket of a type that takes one.
+    /// stands first, or where an operator takes what the type makes of the value after it, as a type
+    /// and a gate word take no operation (›A gate word reads the nearest value to its right and gives
+    /// it with its type gated‹ [[R102]]; stand-in for #1261), or any word does after the bracket of a
+    /// type that takes one.
     fn written_first(&mut self, tape: &ParsingTape) -> Result<Option<WrittenType>, ParseError> {
         let types = self.types;
         let cells = tape.cells();
@@ -1027,13 +1038,20 @@ impl<'a> Parser<'a> {
         let after = cells.get(last + 1).map_or(self.cx.pos, |c| c.start);
         self.cx.pos = after;
         let words = self.words_left()?;
-        let looser =
-            |&w: &DyadPtr| self.is_left_reader(w) && self.precedence_of_cell(w) <= prec::COMPARE;
         let bracket = self.precedence_of_cell(gives) == prec::APPLY;
-        if words.iter().flatten().any(looser) || bracket && words.len() > 1 {
+        if self.has_operator(&words) || bracket && words.len() > 1 {
             return Ok(None);
         }
         Ok(Some(WrittenType { cells: first..last + 1, after, gives }))
+    }
+
+    /// Whether an operator stands among `words`, the end of a line, which takes what a type or a
+    /// gate word before them makes.
+    fn has_operator(&self, words: &[Option<DyadPtr>]) -> bool {
+        words
+            .iter()
+            .flatten()
+            .any(|&w| self.is_left_reader(w) && self.precedence_of_cell(w) < prec::ONE_RANK)
     }
 
     /// Where the segment ends, read on from its word at `from`: at its `,`, the closer that

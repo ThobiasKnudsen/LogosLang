@@ -658,9 +658,8 @@ impl<'a> Parser<'a> {
         if drop_model::teardown_of_type(self.types, ty) == drop_model::Teardown::Nothing {
             return;
         }
-        let itself = crate::identities::gate::under(output_type(self.types, within)) == ty;
         let Holders { roots, last, .. } = self.holders_of(within);
-        let last = field.map(LastStep::Field).or(last.filter(|_| itself));
+        let last = field.map(LastStep::Field).or(last);
         for root in roots {
             self.note_moves(Moves { root, ty, last });
         }
