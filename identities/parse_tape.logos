@@ -1,6 +1,7 @@
 
 import file «parse_node.logos»,
 
+error.view_outside_tape := «When a new view's origin lies past either end of the tape»,
 error.tape_index_not_valid := «When an index is not the index of a dyad in the line being read»,
 error.index_out_of_range := «When an index is not the index of a finished line»,
 error.no_such_link := «When a dyad has fewer nexts or prevs than the one asked for»,
@@ -102,12 +103,14 @@ parse_tape := pub type (
         return n
     ),
     next_count := static pub fn (idx := i32) -> i32 (
+        if idx == VOID_INDEX ( return 0 ),
         if (_tape[idx].is_position()) ( return 0 ),
         n := _next_links(idx),
         if n == 0 ( return 1 ),
         return n
     ),
     prev_count := static pub fn (idx := i32) -> i32 (
+        if idx == VOID_INDEX ( return 0 ),
         n := _prev_links(idx),
         if n == 0 ( return 1 ),
         return n
@@ -231,8 +234,9 @@ parse_tape := pub type (
     # origin is needed because it makes lookups faster
     # and all parse_tape_views has an origin
     # Moves `delta` steps, each along the only link: positive goes to the nexts, negative to the prevs.
-    # `VOID_INDEX` past either end. Where a step has more than one link to take, `many` is the read.
+    # `VOID_INDEX` past either end, and from there. Where a step has more than one link to take, `many` is the read.
     index_of := static pub fn (origin := i32, delta := i32) -> i32 (
+        if origin == VOID_INDEX ( return VOID_INDEX ),
         if not is_dyad_at(origin)
             abort «origin is {origin} and tape.size is {_tape.size}»,
         idx := mut origin,
@@ -270,6 +274,7 @@ parse_tape := pub type (
     ),
     # Every dyad `delta` steps away along any path, each once. `VOID_INDEX`, once, where a path ends before that.
     many := static pub fn (origin := i32, delta := i32) -> (vec i32) (
+        if origin == VOID_INDEX ( return vec i32 [VOID_INDEX] ),
         if not is_dyad_at(origin)
             abort «origin is {origin} and tape.size is {_tape.size}»,
         here := mut vec i32 [origin],
@@ -509,6 +514,8 @@ parse_tape_view := pub type (
     # Runs the `parse` of the word at the center, and reads off its place what became of it.
     # `parse_on` is `parse`: stand-in for #1100.
     parse_word := static pub fn () -> void! (
+        # After a read ahead that failed, what stands here may be a word that was never built.
+        try tape@.failed,
         word := tape@.get(origin, 0),
         edits := tape@.edits,
         outcome := _run(word),
@@ -548,7 +555,10 @@ parse_tape_view := pub type (
         next := mut (_lex_unread(idx, k)),
         while next != parse_tape.VOID_INDEX (
             read := parse_tape_view (tape, next),
+            # What is built as it is read was read, not edited: the `parse` that looked has changed nothing.
+            edits := tape@.edits,
             outcome := read._build_ahead(),
+            tape@.edits = edits,
             tape@.failed = outcome,
             next = _lex_unread(idx, k)
         )
@@ -564,10 +574,10 @@ parse_tape_view := pub type (
         return idx
     ),
 
-    new_view := static pub fn (offset := i32) -> parse_tape_view (
+    new_view := static pub fn (offset := i32) -> parse_tape_view! (
         idx := index_of(offset),
         if idx == parse_tape.VOID_INDEX
-            abort «Cannot make a view {offset} dyads from origin {origin}»,
+            error.view_outside_tape «Cannot make a view {offset} dyads from origin {origin}»,
         return parse_tape_view (tape, idx)
     ),
 

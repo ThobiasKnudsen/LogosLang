@@ -9772,7 +9772,48 @@ const INFIX: [[&str; 5]; 13] = [
     ["also", "94", "left", "has_sides", "(tape.many(1))[0]"],
 ];
 
-/// The words of tests/fixtures/driver_words.logos, with those of [`INFIX`] in their places.
+/// The test's words that take one or two values to their right, and refuse to stand without them: the
+/// word, its `parse_rank`, the last value it takes, and how it finds `first` and `second` on the tape
+/// written in Logos. One that takes a single value holds it twice, so it reads as an operation.
+const PREFIX: [[&str; 4]; 8] = [
+    ["neg", "75", "1", "first := tape.index_of(1), second := first"],
+    ["pair", "73", "2", "first := tape.index_of(1), second := tape.index_of(2)"],
+    ["twin", "94", "2", "first := tape.index_of(1), second := tape.index_of(2)"],
+    // At the rank of `import`, from which a read ahead builds the word it lexes.
+    ["eager", "95", "1", "first := tape.index_of(1), second := first"],
+    [
+        "views",
+        "94",
+        "2",
+        "one := try tape.new_view(1), two := try one.new_view(1),\n        \
+         first := one.origin, second := two.origin",
+    ],
+    [
+        "roams",
+        "94",
+        "1",
+        "far := tape.many(3), near := tape.many(1), first := near[0], second := first",
+    ],
+    [
+        "builds",
+        "94",
+        "1",
+        "first := tape.index_of(1), second := first, read := parse_tape_view (tape.tape, first),\n        \
+         if not (read.is_parsed(0)) ( try read.parse_word() )",
+    ],
+    // Reads on from its second value before it asks whether there is one.
+    [
+        "trusts",
+        "94",
+        "2",
+        "first := tape.index_of(1), second := tape.index_of(2), lines := tape.tape,\n        \
+         past := lines@.get(second, 0), on := lines@.many(second, 1), back := lines@.index_of(second, -1),\n        \
+         links := lines@.next_count(second) + lines@.prev_count(second)",
+    ],
+];
+
+/// The words of tests/fixtures/driver_words.logos, with those of [`INFIX`] and [`PREFIX`] in their
+/// places.
 fn driver_words() -> String {
     let word = |[word, rank, groups, sides, right]: [&str; 5]| {
         let is_name = word.chars().all(char::is_alphabetic);
@@ -9811,12 +9852,43 @@ fn driver_words() -> String {
 ),\n"
         )
     };
-    let is_operation = INFIX.iter().map(|[word, ..]| *word).chain(["neg"]);
+    let prefix = |[word, rank, last, found]: [&str; 4]| {
+        format!(
+            "{word} := type (
+    lhs := pub mut dyad,
+    rhs := pub mut dyad,
+    parse_rank := static pub f64 {rank},
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (try needs_sides((tape[1]:type) != void, (tape[{last}]:type) != void)) (
+            tape[0].type = {word},
+            tape[0].lhs = tape[1],
+            tape[0].rhs = tape[{last}],
+            tape.is_constructed[0] = true,
+            for i in 0..{last} ( tape.remove(1) )
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        {found},
+        if (try needs_sides(first != parse_tape.VOID_INDEX, second != parse_tape.VOID_INDEX)) (
+            word := named(tape.tape@.get(tape.origin, 0)),
+            try tape.set_dyad(made_row(word, tape.tape@.get(first, 0), tape.tape@.get(second, 0))),
+            try tape.tape@.set_parsed_at(tape.origin, true),
+            try tape.tape@.remove(first),
+            if second != first ( try tape.tape@.remove(second) )
+        )
+    )
+),\n"
+        )
+    };
+    let is_operation =
+        INFIX.iter().map(|[word, ..]| *word).chain(PREFIX.iter().map(|[word, ..]| *word));
     let is_operation = is_operation
         .map(|word| format!("    if kind == named(lexed(«{word}»)) ( return true ),\n"))
         .collect::<String>();
     include_str!("../../tests/fixtures/driver_words.logos")
         .replace("# INFIX WORDS\n", &INFIX.map(word).concat())
+        .replace("# PREFIX WORDS\n", &PREFIX.map(prefix).concat())
         .replace(
             "# IS OPERATION\n",
             &format!(
@@ -9828,8 +9900,12 @@ fn driver_words() -> String {
 /// What each of `texts` parses to, or its refusal: by the parser built in Rust, then by the driver
 /// in identities/scope.logos, both over the test's words.
 fn both_drivers(texts: &[&str]) -> Vec<[Result<String, String>; 2]> {
-    let named: Vec<&str> =
-        INFIX.iter().map(|[word, ..]| *word).chain(["neg", "shy", "lines"]).collect();
+    let named: Vec<&str> = INFIX
+        .iter()
+        .map(|[word, ..]| *word)
+        .chain(PREFIX.iter().map(|[word, ..]| *word))
+        .chain(["shy", "look", "wipes", "lines"])
+        .collect();
     let read = 2 + named.len();
     let scope = include_str!("../../identities/scope.logos");
     let scope = scope.lines().filter(|line| !line.starts_with("import "));
@@ -9902,10 +9978,30 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         ("gone", "()"),
         ("early 1", "(1)"),
         ("early", "()"),
+        ("1 erases 2", "(2)"),
+        ("1 + 2 erases 3", "([1 + 3])"),
+        ("1 lays shy", "(1)"),
         // A word that refuses to stand alone is asked once.
         ("neg 1", "([1 neg 1])"),
         ("(neg 1) + 2", "([([1 neg 1]) + 2])"),
         ("1 strict 2", "([1 strict 2])"),
+        // To look at what follows is no change, though the look builds it.
+        ("look + 2", "([look + 2])"),
+        ("1 + look", "([1 + look])"),
+        ("look, 2", "(look, 2)"),
+        ("look early + 2", "([look + 2])"),
+        ("pair look 2", "([look pair 2])"),
+        ("pair look (2 + 3)", "([look pair ([2 + 3])])"),
+        // Words that find what they take in other ways.
+        ("pair 1 2", "([1 pair 2])"),
+        ("twin 1 (2)", "([1 twin (2)])"),
+        ("views 1 (2)", "([1 views (2)])"),
+        ("roams (1) + 2", "([[(1) roams (1)] + 2])"),
+        ("builds 1", "([1 builds 1])"),
+        ("trusts 1 2", "([1 trusts 2])"),
+        ("wipes 1 (2) 3", "(wipes)"),
+        ("digs (1 + 2, 3)", "([1 + 2])"),
+        ("1 soon eager 2", "([1 soon [2 eager 2]])"),
         // Every rank has its turn.
         ("1 zero 2", "([1 zero 2])"),
         ("1 least 2", "([1 least 2])"),
@@ -9961,6 +10057,19 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         ("1 soon 5mango", MANGO, "error.unreadable_word: 1:13: unknown name `5mango`"),
         ("soon 5mango", MANGO, "error.unreadable_word: 1:11: unknown name `5mango`"),
         ("soon (1 +)", RUST_SIDES, SIDES),
+        ("views (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("views (, 5mango) 2", MANGO, "error.unreadable_word: 1:19: unknown name `5mango`"),
+        ("builds 5mango", MANGO, "error.unreadable_word: 1:13: unknown name `5mango`"),
+        ("builds (, 1 2)", MORE, "error.unconstructed: expected one expression, found more"),
+        ("twin 5mango 2", MANGO, "error.unreadable_word: 1:11: unknown name `5mango`"),
+        ("digs (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("pair (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("trusts (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("trusts 5mango", MANGO, "error.unreadable_word: 1:13: unknown name `5mango`"),
+        ("wipes (1 +) 2", RUST_SIDES, SIDES),
+        ("roams (1 +) + (2)", RUST_SIDES, SIDES),
+        ("1 soon eager (2 +)", RUST_SIDES, SIDES),
+        ("trusts 1", RUST_SIDES, SIDES),
         ("1 then (2, 3", OPEN, "error.not_closed: this bracket is never closed"),
         ("1 also (stuck 2)", UNFINISHED, NEITHER),
         ("(1 soon ()", OPEN, "error.not_closed: this bracket is never closed"),
@@ -10097,7 +10206,7 @@ fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
             "far := i32 -2147483648, v := parse_tape_view (&t, first),\n\
              a := t.many(first, far), b := v.many(far),\n\
              gone := t.index_of(first, far) == -1 and v.index_of(far) == -1,\n\
-             if gone and a[0] == -1 and b[0] == -1 and not (t.ends_line_at(99) or t.ends_line_at(-1)) (\n    \
+             if gone and a[0] == -1 and b[0] == -1 and not (t.ends_line_at(99) or t.ends_line_at(-1) or t.is_unread(99, 0)) (\n    \
                  i32 1\n\
              ) else ( i32 0 )",
             Ok(1),
@@ -10131,8 +10240,8 @@ fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
             Err("not_a_position: reading has started already, or it was given no position"),
         ),
         (
-            "v := parse_tape_view (&t, first), w := v.new_view(-1), w.origin",
-            Err("Cannot make a view -1 dyads from origin 1"),
+            "v := parse_tape_view (&t, first), w := try v.new_view(-1), w.origin",
+            Err("view_outside_tape: Cannot make a view -1 dyads from origin 1"),
         ),
         // Two paths of one length meet at the fourth word, which `many` gives once, beside the third.
         (
@@ -10140,6 +10249,13 @@ fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
              a := try t.link(first, t.index_of(first, 2)), b := try t.link(second, t.index_of(second, 2)),\n\
              v := parse_tape_view (&t, a),\n\
              two_on := t.many(a, 2), same := v.many(2), i32 lossy (two_on.size * 10 + same.size)",
+            Ok(22),
+        ),
+        // One path ends a step before the other, and counts as one `VOID_INDEX`.
+        (
+            "t.multiple_links = true,\n\
+             a := try t.link(first, t.index_of(first, 2)), v := parse_tape_view (&t, a),\n\
+             three_on := t.many(a, 3), same := v.many(3), i32 lossy (three_on.size * 10 + same.size)",
             Ok(22),
         ),
         // The third word leaves the tape, though its next has a second prev.
@@ -10180,8 +10296,8 @@ fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
             Err("still_shared: dyad 7 has 2 nexts and 1 prevs"),
         ),
         (
-            "n := try t.prev_at(t.index_of(first, 1), 7), n",
-            Err("no_such_link: dyad 2 has 1 prevs, so no prev number 7"),
+            "n := try t.prev_at(t.index_of(first, 1), 1), n",
+            Err("no_such_link: dyad 2 has 1 prevs, so no prev number 1"),
         ),
         (
             "n := try t.prev_at(t.index_of(first, 1), -1), n",

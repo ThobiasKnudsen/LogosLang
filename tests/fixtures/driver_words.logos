@@ -31,39 +31,55 @@ needs_sides := fn (left := bool, right := bool) -> bool! (
     return true
 ),
 # INFIX WORDS
-# Takes the value to its right, and refuses to stand without one. It holds that value twice, so it reads as an
-# operation.
-neg := type (
-    lhs := pub mut dyad,
-    rhs := pub mut dyad,
-    parse_rank := static pub f64 75,
-    associativity := static pub right,
-    parse := static pub fn (tape := parsing_tape) -> void! (
-        if (try needs_sides(true, (tape[1]:type) != void)) (
-            tape[0].type = neg,
-            tape[0].lhs = tape[1],
-            tape[0].rhs = tape[1],
-            tape.is_constructed[0] = true,
-            tape.remove(1)
-        )
-    ),
-    parse_on := static pub fn (tape := parse_tape_view) -> void! (
-        right := tape.index_of(1),
-        if (try needs_sides(true, right != parse_tape.VOID_INDEX)) (
-            taken := tape.tape@.get(right, 0),
-            word := named(tape.tape@.get(tape.origin, 0)),
-            try tape.set_dyad(made_row(word, taken, taken)),
-            try tape.tape@.set_parsed_at(tape.origin, true),
-            try tape.tape@.remove(right)
-        )
-    )
-),
+# PREFIX WORDS
 # Takes nothing, and stands as its own value.
 shy := type (
     parse_rank := static pub f64 65,
     associativity := static pub right,
     parse := static pub fn (tape := parsing_tape) -> void! ( ),
     parse_on := static pub fn (tape := parse_tape_view) -> void! ( )
+),
+# Looks at what stands to its right, takes nothing, and is built as it is lexed.
+look := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( seen := (tape[1]:type) == void ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( seen := tape.index_of(1) )
+),
+# Takes every word to its right off the tape.
+wipes := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        while ((tape[1]:type) != void) ( tape.remove(1) ),
+        tape.is_constructed[0] = true
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        while (tape.index_of(1) != parse_tape.VOID_INDEX) ( try tape.tape@.remove(tape.index_of(1)) ),
+        try tape.tape@.set_parsed_at(tape.origin, true)
+    )
+),
+# Takes the value to its left and itself off the tape, built as it is lexed.
+erases := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), tape.remove(0) ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        try tape.tape@.remove(tape.index_of(-1)),
+        try tape.tape@.remove(tape.origin)
+    )
+),
+# Puts the value to its left in the place to its right, and takes both that value and itself off the tape.
+lays := type (
+    parse_rank := static pub f64 74,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape[1] = tape[-1], tape.remove(-1), tape.remove(0) ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        left := tape.index_of(-1),
+        try tape.tape@.set_dyad_at(tape.index_of(1), tape.tape@.get(left, 0)),
+        try tape.tape@.remove(left),
+        try tape.tape@.remove(tape.origin)
+    )
 ),
 # Hands its place on to `*`.
 by := type (
@@ -134,6 +150,26 @@ open := type (
     parse_rank := static pub f64 90,
     associativity := static pub right,
     parse_on := static pub fn (tape := parse_tape_view) -> void! ( try in_scope(tape) )
+),
+# Hands its place on to the first line of the bracket to its right.
+digs := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        tape[0] = tape[1].dyads[0],
+        tape.is_constructed[0] = true,
+        tape.remove(1)
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        right := tape.index_of(1),
+        holder := tape.tape@.get(right, 0),
+        held := mut scope_address,
+        held.as_holder = &holder,
+        bracket := held.as_held,
+        try tape.set_dyad(try bracket@.value.dyads.at(0)),
+        try tape.tape@.set_parsed_at(tape.origin, true),
+        try tape.tape@.remove(right)
+    )
 ),
 # The scope that the first word of `text`, an `open`, starts.
 read := fn (text := string) -> @dyad! (

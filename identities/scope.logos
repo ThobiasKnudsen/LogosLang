@@ -80,10 +80,10 @@ scope := pub type (
                     if _built_at_discovery(lines@.get(i, 0)) ( try word.parse_word() )
                     else ( try word.stand_alone() )
                 ),
-                # A word may have taken itself off the tape.
+                # A word may have taken itself off the tape, and the one before it too.
                 if (lines@.is_dyad_at(i)) ( i = lines@.index_of(i, 1) )
-                else if before == parse_tape.VOID_INDEX ( i = lines@.first() )
-                else ( i = lines@.index_of(before, 1) )
+                else if (lines@.is_dyad_at(before)) ( i = lines@.index_of(before, 1) )
+                else ( i = lines@.first() )
             )
         ),
         try tape.tape@.set_parsed_at(tape.origin, true),
@@ -104,12 +104,18 @@ scope := pub type (
         while k != end (
             if not (tape.tape@.is_parsed_at(k)) (
                 d := tape.tape@.get(k, 0),
-                rank := parse_tape_view.rank(d),
-                if best == parse_tape.VOID_INDEX or rank > best_rank (
-                    best = k,
-                    best_rank = rank
-                ) else if rank == best_rank (
-                    if (d@.associativity == right) ( best = k )
+                if not (parse_tape_view.has_parse(d)) (
+                    # A word has put a value in the place of one that waited for its turn.
+                    word := parse_tape_view (tape.tape, k),
+                    try word.stand_alone()
+                ) else (
+                    rank := parse_tape_view.rank(d),
+                    if best == parse_tape.VOID_INDEX or rank > best_rank (
+                        best = k,
+                        best_rank = rank
+                    ) else if rank == best_rank (
+                        if (d@.associativity == right) ( best = k )
+                    )
                 )
             ),
             k = tape.tape@.index_of(k, 1)
