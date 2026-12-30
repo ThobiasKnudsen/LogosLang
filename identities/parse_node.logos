@@ -11,47 +11,57 @@ node := pub static type (
     # An end mark, on each side of the line being read, is a hole with no link and 1 in `_next`.
     _dyad_ptr        := offset 0 mut @dyad,
     _bits            := offset 0 mut u64 1,
-    _is_not_dyad_ptr := offset 0 mut bool1,
-    _not_parsed      := offset 1 mut bool1,
-    _next_valid      := offset 2 mut bool1,
-    _prev_valid      := offset 3 mut bool1,
+    # stand-in for #1104: each function below is a field, `bool1` or `u30`, at the bit written beside it.
+    # `_bit` and `_write_bit` take the bit's value, `_index` and `_write_index` that of the lowest of 30 bits.
+    _bit := static fn (value := u64) -> bool ( return _bits / value % 2 == 1 ),
+    _write_bit := static fn (value := u64, on := bool) -> void (
+        if _bit(value) != on ( _bits = if on ( _bits + value ) else ( _bits - value ) )
+    ),
+    _index := static fn (value := u64) -> u64 ( return _bits / value % 1073741824 ),
+    _write_index := static fn (value := u64, index := u64) -> void (
+        _bits = _bits - _index(value) * value + index * value
+    ),
+    _is_not_dyad_ptr := static fn () -> bool ( return _bit(1) ), # bit 0
+    _not_parsed      := static fn () -> bool ( return _bit(2) ), # bit 1
+    _next_valid      := static fn () -> bool ( return _bit(4) ), # bit 2
+    _prev_valid      := static fn () -> bool ( return _bit(8) ), # bit 3
     # A hole right after a dyad, or in the unbroken run of holes after it, holds one `next` of that dyad.
     # A hole right before a dyad, or in the run before it, holds one `prev` of that dyad.
-    _next            := offset 4 mut u30,
-    _prev            := offset 34 mut u30,
+    _next            := static fn () -> u64 ( return _index(16) ), # bit 4
+    _prev            := static fn () -> u64 ( return _index(17179869184) ), # bit 34
     # In a position.
-    _text            := offset 4 mut u30,
-    _byte            := offset 34 mut u30,
+    _text            := static fn () -> u64 ( return _index(16) ), # bit 4
+    _byte            := static fn () -> u64 ( return _index(17179869184) ), # bit 34
 
     # 2^30 - 1, written out because the parse of `^` itself runs on this tape.
     max_index := static pub i32 1073741823,
 
-    is_dyad := static pub fn () -> bool ( return not _is_not_dyad_ptr ),
+    is_dyad := static pub fn () -> bool ( return not _is_not_dyad_ptr() ),
     is_end_mark := static pub fn () -> bool ( return _bits == 17 ),
-    is_hole := static pub fn () -> bool ( return _is_not_dyad_ptr and not _not_parsed and not is_end_mark() ),
-    is_position := static pub fn () -> bool ( return _is_not_dyad_ptr and _not_parsed ),
-    is_parsed := static pub fn () -> bool ( return not _not_parsed ),
+    is_hole := static pub fn () -> bool ( return _is_not_dyad_ptr() and not _not_parsed() and not is_end_mark() ),
+    is_position := static pub fn () -> bool ( return _is_not_dyad_ptr() and _not_parsed() ),
+    is_parsed := static pub fn () -> bool ( return not _not_parsed() ),
     set_parsed := static pub fn (parsed := bool) -> void (
-        if not _is_not_dyad_ptr ( _not_parsed = not parsed )
+        if not _is_not_dyad_ptr() ( _write_bit(2, not parsed) )
     ),
 
     next := static pub fn () -> i32 (
         if not has_next()
             abort «Cannot get next index»,
-        return _next
+        return i32 lossy (_next())
     ),
     prev := static pub fn () -> i32 (
         if not has_prev()
             abort «Cannot get prev index»,
-        return _prev
+        return i32 lossy (_prev())
     ),
     has_next := static pub fn () -> bool (
-        if _is_not_dyad_ptr and _next_valid
+        if _is_not_dyad_ptr() and _next_valid()
             return true,
         return false
     ),
     has_prev := static pub fn () -> bool (
-        if _is_not_dyad_ptr and _prev_valid
+        if _is_not_dyad_ptr() and _prev_valid()
             return true,
         return false
     ),
@@ -69,8 +79,8 @@ node := pub static type (
         if is_end_mark()
             error.is_end_mark «Cannot set next to {index}»,
         _set_hole(),
-        _next = u30 lossy (index),
-        _next_valid = true
+        _write_index(16, u64 lossy (index)),
+        _write_bit(4, true)
     ),
     set_prev := static pub fn (index := i32) -> void! (
         if index < 0 or index > max_index
@@ -78,25 +88,25 @@ node := pub static type (
         if is_end_mark()
             error.is_end_mark «Cannot set prev to {index}»,
         _set_hole(),
-        _prev = u30 lossy (index),
-        _prev_valid = true
+        _write_index(17179869184, u64 lossy (index)),
+        _write_bit(8, true)
     ),
     # Nothing to unset in a dyad, where these bits belong to the pointer.
     # `_next` goes back to 0, since a hole with no link and 1 there is an end mark.
     unset_next := static pub fn () -> void (
-        if has_next() ( _next_valid = false, _next = 0 )
+        if has_next() ( _write_bit(4, false), _write_index(16, 0) )
     ),
     unset_prev := static pub fn () -> void (
-        if _is_not_dyad_ptr ( _prev_valid = false )
+        if _is_not_dyad_ptr() ( _write_bit(8, false) )
     ),
 
     dyad_ptr := static pub fn () -> @dyad (
-        if _is_not_dyad_ptr
+        if _is_not_dyad_ptr()
             abort «Cannot get dyad»,
-        if _not_parsed (
+        if _not_parsed() (
             n := mut node,
             n._bits = _bits,
-            n._not_parsed = false,
+            n._write_bit(2, false),
             return n._dyad_ptr
         ),
         return _dyad_ptr
@@ -112,19 +122,19 @@ node := pub static type (
     text := static pub fn () -> u32 (
         if not is_position()
             abort «Cannot get text»,
-        return _text
+        return u32 lossy (_text())
     ),
     byte := static pub fn () -> u32 (
         if not is_position()
             abort «Cannot get byte»,
-        return _byte
+        return u32 lossy (_byte())
     ),
     # Bits 0 and 1 are 1, and 2 and 3 are 0, so a position has no next and no prev of its own.
     set_position := static pub fn (text := u32, byte := u32) -> void! (
         if text > u32 lossy (max_index) or byte > u32 lossy (max_index)
             error.index_too_big «Cannot set position to byte {byte} of text {text}»,
         _bits = 3,
-        _text = u30 lossy (text),
-        _byte = u30 lossy (byte)
+        _write_index(16, text),
+        _write_index(17179869184, byte)
     )
 ),

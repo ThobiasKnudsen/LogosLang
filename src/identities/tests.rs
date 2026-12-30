@@ -9689,6 +9689,100 @@ fn a_program_reads_a_text_a_word_at_a_time_on_both_tiers() {
     assert_eq!(over_start_file(LEXER, two), vec![Ok(431); 3]);
 }
 
+/// The two files of the tape written in Logos, as the start reads them, `names` standing below the
+/// second one's own.
+fn tape_files(names: &str) -> Vec<carried::File> {
+    let tape = include_str!("../../identities/parse_tape.logos").trim_end();
+    vec![
+        carried::File::plain(
+            "identities/parse_node.logos",
+            include_str!("../../identities/parse_node.logos"),
+        ),
+        carried::File::plain(
+            "identities/parse_tape.logos",
+            format!("{tape},\n{LEXER},\n{names}").leak(),
+        ),
+    ]
+}
+
+/// The tape written in Logos gives the answers written in tests/fixtures/parse_tape_cases.logos (›The tape is
+/// a cheap view with a movable center, over a `vec` of nodes with holes; a dyad may have several
+/// nexts and prevs (a doubly linked list until 20 December 2026)‹ [[R250]]).
+#[test]
+fn the_tape_written_in_logos_answers_the_written_cases() {
+    // A file names no category of another, so what raises each one stands in the tape's own.
+    let raises = [
+        "no_such_link",
+        "not_a_position",
+        "second_link",
+        "second_start",
+        "still_shared",
+        "tape_index_not_valid",
+        "unparsed",
+    ]
+    .map(|c| format!("{c} := pub fn () -> void! ( error.{c} «» )"))
+    .join(",\n");
+    let cases = include_str!("../../tests/fixtures/parse_tape_cases.logos");
+    assert_eq!(after_start_files(tape_files(&raises), &[cases]), Ok(vec![Ok(20)]));
+}
+
+/// A line read on the tape written in Logos ends as its dyads in their order, what the tape refuses
+/// names the dyads it is about, and a view past the line's end stops the program.
+#[test]
+fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
+    let gives = |line: &str| {
+        let program = format!(
+            "nodes := mut vec mut node [],\n\
+             t := mut parse_tape (nodes, 0, true),\n\
+             at := mut node,\n\
+             try at.set_position(text_number(«1 2 3»), 0),\n\
+             try t.start(at),\n\
+             first := t.first(),\n\
+             {line}"
+        );
+        after_start_files(tape_files("none := pub i32 0"), &[program.leak()])
+            .expect("the files read")
+    };
+    let refused = |message: &str| vec![Err(message.to_string())];
+    // The third word is the last: what stands past it, and left of the first, is the `void` dyad.
+    let ends = "past := t.get(first, 3), left := t.get(first, -1), last := t.get(first, 2),\n\
+                if (past@:type == void) and (left == past) and (last != past) ( i32 1 ) else ( i32 0 )";
+    assert_eq!(gives(ends), vec![Ok(1)]);
+    // The second word is put at the first's place too, and the third one ends the line of both.
+    let line = "v := parse_tape_view (&t, first), second := try v.next(0),\n\
+                u := parse_tape_view (&t, second), before := try u.prev(0), third := v.many(2),\n\
+                word := t.get(second, 0),\n\
+                try v.set_dyad(word),\n\
+                kept := not v.is_parsed(0) and before == first and u.prev_count() == 1,\n\
+                try t.set_parsed_at(first, true), try t.set_parsed_at(second, true),\n\
+                try t.end_line(third[0]),\n\
+                a := try t.at(0), b := try t.at(1), rest := try t.stop(),\n\
+                if kept and a == word and b == word ( i32 lossy (rest.byte()) ) else ( i32 0 )";
+    assert_eq!(gives(line), vec![Ok(5)]);
+    for (line, message) in [
+        (
+            "n := try t.next_at(first, 1), n",
+            "no_such_link: dyad 1 has 1 nexts, so no next number 1",
+        ),
+        (
+            "third := t.index_of(first, 2), try t.end_line(third), i32 0",
+            "unparsed: dyad 1 is not parsed, or 3 is not on its path",
+        ),
+        ("p := try t.stop(), i32 lossy (p.byte())", "unparsed: the last line has not ended"),
+        ("d := try t.at(0), i32 0", "index_out_of_range: line 0 is asked for and 0 are finished"),
+        (
+            "try t.start(at), i32 0",
+            "not_a_position: reading has started already, or it was given no position",
+        ),
+    ] {
+        assert_eq!(gives(line), refused(&format!("error.{message}")), "{line}");
+    }
+    assert_eq!(
+        gives("v := parse_tape_view (&t, first), v.new_view(-1).origin"),
+        refused("Cannot make a view -1 dyads from origin 1")
+    );
+}
+
 /// A word is the address of its node, whose type `@` reads, on both tiers (›A `dyad ?` place is
 /// transparent: a placeholder for a new node of any type‹ [[R293]]).
 #[test]
