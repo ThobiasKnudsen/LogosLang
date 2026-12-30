@@ -27,7 +27,9 @@ use crate::identities::numtype::{is_void_type, of_type_node, CmpOp, LogicOp, Num
 use crate::identities::read::{denoted_kind, Dispatch, Path, Read};
 use crate::identities::start::Starts;
 use crate::identities::{by_copy, mint, operand_of, operands, Operand};
-use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER};
+use crate::parse::{
+    fn_frame_size, EFFECT_ENDS, EFFECT_UNSEEN, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER,
+};
 use crate::run::{RunError, Runtime};
 use crate::Core;
 
@@ -318,6 +320,9 @@ pub struct Lowerer<'a, 'f> {
     ctx: Value,
     /// The run's fault count as this code last read it, at entry or at the fault it is leaving.
     faults_seen: Value,
+    /// Where the call this code makes stands in the context's list of those running, made the
+    /// first time one is listed: a call is listed once its arguments are taken, so never two.
+    running_slot: Option<StackSlot>,
     unwind: Open<'a>,
     /// The fault exit made for each state of what is open, by its number.
     exits: HashMap<usize, Block>,
@@ -1550,6 +1555,16 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         entry: usize,
         args: &[Value],
     ) -> Result<Value, CompileError> {
+        self.call_seed_listed(entry, args, None)
+    }
+
+    /// [`Self::call_seed`] for a call [`Self::list_call`] gave `outer` for.
+    fn call_seed_listed(
+        &mut self,
+        entry: usize,
+        args: &[Value],
+        outer: Option<Value>,
+    ) -> Result<Value, CompileError> {
         let mut sig = self.module.make_signature();
         sig.params.push(AbiParam::new(self.ptr_ty));
         for _ in args {
@@ -1561,8 +1576,42 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         let all: Vec<Value> = std::iter::once(self.ctx).chain(args.iter().copied()).collect();
         let inst = self.builder.ins().call_indirect(sigref, addr, &all);
         let result = self.builder.inst_results(inst)[0];
+        self.unlist_call(outer);
         self.leave_at_fault()?;
         Ok(result)
+    }
+
+    /// Lists the call `node` of the function at `f` among those running, as the interpreter does
+    /// ([`crate::run::Running`]): what [`Self::unlist_call`] takes once it returned.
+    fn list_call(&mut self, f: Value, node: DyadPtr) -> Value {
+        use crate::run::{Context, Running};
+        use std::mem::{offset_of, size_of};
+        let innermost = offset_of!(Context, running) as i64;
+        let outer = self.load_at(self.ptr_ty, self.ctx, innermost);
+        let node = self.node_addr(node);
+        let builder = &mut *self.builder;
+        let slot = *self.running_slot.get_or_insert_with(|| {
+            let size = size_of::<Running>() as u32;
+            builder.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                size,
+                3,
+            ))
+        });
+        self.builder.ins().stack_store(outer, slot, offset_of!(Running, outer) as i32);
+        self.builder.ins().stack_store(f, slot, offset_of!(Running, f) as i32);
+        self.builder.ins().stack_store(node, slot, offset_of!(Running, node) as i32);
+        let listed = self.builder.ins().stack_addr(self.ptr_ty, slot, 0);
+        self.builder.ins().store(self.flags, listed, self.ctx, innermost as i32);
+        outer
+    }
+
+    /// The call listed inside `outer` returned, by a fault or not.
+    fn unlist_call(&mut self, outer: Option<Value>) {
+        if let Some(outer) = outer {
+            let innermost = std::mem::offset_of!(crate::run::Context, running) as i32;
+            self.builder.ins().store(self.flags, outer, self.ctx, innermost);
+        }
     }
 
     /// Kept for `not`, which lowers `not x` as `x == 0`.
@@ -2163,34 +2212,41 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         };
         let argc = self.builder.ins().iconst(types::I64, words as i64);
         let ctx = self.ctx;
+        // A waiting line may run under no other call: in the callee, or in a `free` it runs.
+        let lists = crate::parse::fn_effect(callee) & (EFFECT_UNSEEN | EFFECT_ENDS) != 0;
         // Each call of machine code leaves at a fault it parked, as `call_seed` does.
         let r = if callee == self.self_fn {
+            let f = self.node_addr(callee);
+            let outer = lists.then(|| self.list_call(f, node));
             let fref = self.module.declare_func_in_func(self.func_id, &mut *self.builder.func);
             let inst = self.builder.ins().call(fref, &[ctx, argv, argc]);
             let r = self.builder.inst_results(inst)[0];
+            self.unlist_call(outer);
             self.leave_at_fault()?;
             r
         } else if !crate::identities::meta::is_function(callee) {
             let fn_node = self.read_place(callee, types::I64)?;
             self.guard_non_null(fn_node, types::I64, |s| {
                 let (argv, argc) = s.hand_value(fn_node, argv, argc, dest);
+                let outer = Some(s.list_call(fn_node, node));
                 let at = crate::dyad::PAYLOAD_OFFSET + (FN_BCODE * 8) as i64;
                 let leaf = s.load_at(s.ptr_ty, fn_node, at);
                 let zero = s.builder.ins().iconst(s.ptr_ty, 0);
                 let has_leaf = s.icmp(IntCC::NotEqual, leaf, zero);
-                let interpret = |s: &mut Self| s.interpret_call(fn_node, argc, argv);
+                let interpret = |s: &mut Self| s.interpret_call(fn_node, argc, argv, outer);
                 s.branch(
                     has_leaf,
                     |s| {
                         let blob = s.builder.ins().iadd_imm(leaf, crate::dyad::PAYLOAD_OFFSET);
-                        s.call_entry(blob, ctx, argv, argc, interpret)
+                        s.call_entry(blob, &[ctx, argv, argc], outer, interpret)
                     },
                     interpret,
                 )
             })?
         } else {
             let fn_node = self.node_addr(callee);
-            let interpret = |s: &mut Self| s.interpret_call(fn_node, argc, argv);
+            let outer = lists.then(|| self.list_call(fn_node, node));
+            let interpret = |s: &mut Self| s.interpret_call(fn_node, argc, argv, outer);
             let bcode = *(dyad::value(callee) as *const DyadPtr).add(FN_BCODE);
             if bcode.is_null() {
                 interpret(self)?
@@ -2199,7 +2255,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                 // this caller, and a nulled entry sends it to the body-walk.
                 let leaf = self.node_addr(bcode);
                 let blob = self.builder.ins().iadd_imm(leaf, crate::dyad::PAYLOAD_OFFSET);
-                self.call_entry(blob, ctx, argv, argc, interpret)?
+                self.call_entry(blob, &[ctx, argv, argc], outer, interpret)?
             }
         };
         self.end_to(held_from)?;
@@ -2412,25 +2468,29 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         (argv, argc)
     }
 
-    /// The function at `fn_node` run by the interpreter over the argument block.
+    /// The function at `fn_node` run by the interpreter over the argument block; `outer` as
+    /// [`Self::list_call`] gave it, where it listed the call.
     fn interpret_call(
         &mut self,
         fn_node: Value,
         argc: Value,
         argv: Value,
+        outer: Option<Value>,
     ) -> Result<Value, CompileError> {
-        let entry = crate::run::interpret_call as *const () as usize;
-        self.call_seed(entry, &[fn_node, argc, argv])
+        let entry = match outer {
+            Some(_) => crate::run::interpret_listed_call as *const () as usize,
+            None => crate::run::interpret_call as *const () as usize,
+        };
+        self.call_seed_listed(entry, &[fn_node, argc, argv], outer)
     }
 
-    /// A `call_indirect` through the entry the code blob at `blob` holds, or `interpret` when
-    /// that entry is zero.
+    /// A `call_indirect` with `args` through the entry the code blob at `blob` holds, or
+    /// `interpret` when that entry is zero; `outer` as [`Self::interpret_call`] takes it.
     fn call_entry<I>(
         &mut self,
         blob: Value,
-        ctx: Value,
-        argv: Value,
-        argc: Value,
+        args: &[Value; 3],
+        outer: Option<Value>,
         interpret: I,
     ) -> Result<Value, CompileError>
     where
@@ -2449,8 +2509,9 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                 sig.params.push(AbiParam::new(types::I64));
                 sig.returns.push(AbiParam::new(types::I64));
                 let sigref = s.builder.import_signature(sig);
-                let inst = s.builder.ins().call_indirect(sigref, entry, &[ctx, argv, argc]);
+                let inst = s.builder.ins().call_indirect(sigref, entry, args);
                 let r = s.builder.inst_results(inst)[0];
+                s.unlist_call(outer);
                 s.leave_at_fault()?;
                 Ok(r)
             },
@@ -2830,6 +2891,7 @@ unsafe fn build_pass(
                 ret_dest,
                 ctx: run_ctx,
                 faults_seen,
+                running_slot: None,
                 unwind: Open::default(),
                 exits: HashMap::new(),
                 scopes: Vec::new(),

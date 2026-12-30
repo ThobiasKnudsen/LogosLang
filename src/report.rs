@@ -908,6 +908,12 @@ pub fn parse_message(e: &ParseError) -> String {
                 false => format!("while {kept} is in use"),
             };
             let ends = if e.itself { "replace or free" } else { "grow" };
+            let it = if function.starts_with('`') { function.clone() } else { "it".into() };
+            let function = match e.line.as_deref() {
+                Some(line) if line.contains('\n') => "this line".into(),
+                Some(line) => format!("`{line}`"),
+                None => function,
+            };
             let may = match e.does {
                 Ends::Grows => format!("{function} may grow {place} {in_use}"),
                 Ends::Replaces => format!("{function} may replace or free {place} {in_use}"),
@@ -922,7 +928,6 @@ pub fn parse_message(e: &ParseError) -> String {
                      {place} {in_use}"
                 ),
             };
-            let it = if function.starts_with('`') { &function } else { "it" };
             let again = if e.kept_pointer { "take the pointer again and " } else { "" };
             let after = if e.kept_pointer { ", and take the pointer again after that" } else { "" };
             let instead = match e.by {

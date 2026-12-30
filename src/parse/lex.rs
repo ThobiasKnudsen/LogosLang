@@ -850,7 +850,7 @@ impl<'a> Parser<'a> {
             }
         };
         if stood != held {
-            self.cx.lists.stands_for(stood, place);
+            self.kept.stands_for(stood, place);
         }
         Ok(Some(stood))
     }

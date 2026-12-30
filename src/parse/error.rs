@@ -666,16 +666,18 @@ pub enum EndsBy {
 }
 
 /// The call of `called`, or the write, [`ParseError::EndsInUse`] refuses: the function that may
-/// end the memory, spelled, or empty for one no name holds, or the argument that does; whether the
-/// place it ends is the value's own; whether the value is the one `called` works on; whether a
-/// pointer kept on the path points into the memory; that place and the value the call uses, each as
-/// written, where they are written as a path. Of a write, only what its `free` does is known.
+/// end the memory, spelled, or empty for one no name holds, or the argument that does; the line that
+/// does it, where that was parsed only as it ran; whether the place it ends is the value's own;
+/// whether the value is the one `called` works on; whether a pointer kept on the path points into
+/// the memory; that place and the value the call uses, each as written, where they are written as a
+/// path. Of a write, only what its `free` does is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndsInUse {
     pub does: Ends,
     pub itself: bool,
     pub works_on: bool,
     pub function: String,
+    pub line: Option<String>,
     pub by: EndsBy,
     pub kept_pointer: bool,
     pub called: String,

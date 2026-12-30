@@ -481,13 +481,17 @@ impl<'a> Parser<'a> {
         }
         with.extend(args);
         let receives = self.takes_this(f);
-        self.refuse_ended(&in_use::Calls { callee: f, name, at: left.start, receives }, &with)?;
+        let call = in_use::Calls { callee: f, name, at: left.start, receives };
+        let uses = self.refuse_ended(&call, &with)?;
         if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }
         // The call's result is no member: the path was the member's own.
         self.cx.member_path.clear();
-        self.build_fn_call(f, &with).map(Some)
+        let around = self.kept.about_to_call(uses);
+        let call = self.build_fn_call(f, &with);
+        self.kept.about_to_call(around);
+        call.map(Some)
     }
 
     /// Whether the member `name` of the type `t` is a function that works on a value of `t`, which
