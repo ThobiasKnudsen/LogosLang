@@ -12,7 +12,9 @@ use crate::identities::by_copy;
 use crate::identities::drop_model;
 use crate::identities::numtype::NumType;
 use crate::identities::rational;
-use crate::identities::read::{holders, output_type, stands_for_any, Holder, Holders, LastStep};
+use crate::identities::read::{
+    holders_handed, output_type, stands_for_any, Holder, Holders, LastStep,
+};
 use crate::run::RunError;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -701,21 +703,12 @@ impl<'a> Parser<'a> {
         seen
     }
 
-    /// [`holders`] of `node`, seen through the `dyad` a call hands a node on in.
+    /// [`holders_handed`] of `node`.
     ///
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
     unsafe fn holders_of(&mut self, node: DyadPtr) -> Holders {
-        // A call of a type's function that names no value hands on none.
-        if node.is_null() || crate::identities::is_no_value(self.types, node) {
-            return Holders::default();
-        }
-        let places = &self.kept.places;
-        // A node that is its own value is nobody's.
-        let Some(node) = crate::identities::dyad_place::quoted(self.types, node) else {
-            return Holders::default();
-        };
-        holders(&mut self.rt.store.ends, self.types, node, places)
+        holders_handed(&mut self.rt.store.ends, self.types, node, &self.kept.places)
     }
 
     /// Whether the code being read stands in an argument list, and in no function written there.
@@ -890,7 +883,7 @@ impl<'a> Parser<'a> {
     /// `place` must be a dyad from the store.
     pub(super) unsafe fn is_own_function_place(&self, place: DyadPtr) -> bool {
         crate::identities::fn_mod::place_signature(self.types, place).is_some()
-            && (self.made_there.contains(&place)
+            && (self.done_there.own.contains(&place)
                 || self.hearing().is_some_and(|f| self.lies_in_frame(f, place)))
     }
 

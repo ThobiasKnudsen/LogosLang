@@ -2438,7 +2438,7 @@ impl<'a> Parser<'a> {
     fn take_facts(&mut self, callee: DyadPtr, names: impl Iterator<Item = DyadPtr>, facts: u8) {
         let mut given = Vec::new();
         for name in names {
-            if self.made_there.contains(&name) {
+            if self.done_there.own.contains(&name) {
                 continue;
             }
             let (outer, owner) = self.read_of(name);
@@ -2807,7 +2807,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(&'l [DyadPtr], DyadPtr), ParseError> {
         // SAFETY: as this function's.
         let (own, mut unknown) = unsafe { Self::own_reads(callee) };
-        let outer = || own.iter().filter(|&name| !self.made_there.contains(name));
+        let outer = || own.iter().filter(|&name| !self.done_there.own.contains(name));
         for &binding in outer() {
             // SAFETY: a function's outer list holds binding dyads from the store.
             unsafe { self.check_live(binding) }?;
@@ -2866,14 +2866,14 @@ impl<'a> Parser<'a> {
     pub(super) unsafe fn use_outside(
         &mut self,
         node: DyadPtr,
-        outside: crate::identities::default::Outside,
+        outside: Rc<crate::identities::default::Outside>,
     ) -> Result<(), ParseError> {
-        let around = std::mem::replace(&mut self.made_there, outside.own);
+        let around = std::mem::replace(&mut self.done_there, outside.clone());
         let deeds = self.cx.lists.deeds();
         // SAFETY: as this function's.
-        let used = outside.uses.into_iter().try_for_each(|used| unsafe { self.use_here(used) });
+        let used = outside.uses.iter().try_for_each(|&used| unsafe { self.use_here(used) });
         self.cx.lists.all_done_by(deeds, node);
-        self.made_there = around;
+        self.done_there = around;
         used
     }
 
@@ -2881,6 +2881,8 @@ impl<'a> Parser<'a> {
     /// As [`Self::use_outside`], of one of its uses.
     unsafe fn use_here(&mut self, used: crate::identities::default::Use) -> Result<(), ParseError> {
         use crate::identities::default::Use;
+        #[cfg(test)]
+        crate::identities::default::DEFAULT_STEPS.with(|n| n.set(n.get() + 1));
         // SAFETY: as this function's.
         unsafe {
             match used {

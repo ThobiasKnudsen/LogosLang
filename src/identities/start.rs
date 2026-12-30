@@ -19,7 +19,7 @@ use super::callable::{self, Callables};
 use super::default::Outside;
 use super::drop_model::EndAt;
 use super::fills::Waits;
-use super::read::{carry_of, place_layout, Carry, Read};
+use super::read::{carry_of, place_layout, Carry, Ends, Read};
 use super::Cx;
 use super::{
     array, by_copy, copy, default, drop_model, hashmap, hole, instance, meta, this, union,
@@ -38,11 +38,20 @@ pub struct StartIds {
     pub leaf: DyadPtr,
 }
 
+/// Some fields of a type, by their places among its fields.
+type FieldsOf = (DyadPtr, Vec<usize>);
+
 /// What a new place starts with and what waits in it, for each type asked of in a run (›Reading a
 /// program takes time in step with its size; no walk runs once per path‹ [[R170]]).
 #[derive(Default)]
 pub(crate) struct Starts {
     starts: RefCell<HashMap<DyadPtr, Rc<Start>>>,
+    /// What each default does.
+    outsides: RefCell<HashMap<DyadPtr, Rc<Outside>>>,
+    /// What the defaults of some fields of a type do together.
+    held: RefCell<HashMap<FieldsOf, Rc<Outside>>>,
+    /// What [`default`] found of the functions a default hands a place on through.
+    pub(crate) ends: RefCell<Ends>,
     /// [`super::fills::in_new`]'s answers.
     pub(crate) waits: RefCell<HashMap<DyadPtr, Waits>>,
 }
@@ -92,7 +101,7 @@ pub(crate) enum First {
         t: DyadPtr,
         behind: bool,
         parts: Vec<Part>,
-        outside: Outside,
+        outside: Rc<Outside>,
     },
 }
 
@@ -105,7 +114,7 @@ pub(crate) struct Default {
     /// is written.
     made: Vec<DyadPtr>,
     /// What it uses of the code around it.
-    outside: Outside,
+    outside: Rc<Outside>,
 }
 
 /// A field of a plain record: the bytes of a value it lies on, and what it starts with.
@@ -209,42 +218,76 @@ impl Start {
     ///
     /// # Safety
     /// `self` must be an answer of [`of_type`], or a part of one.
-    pub(crate) unsafe fn outside(&self, starts: &Starts, types: &Core) -> Outside {
+    pub(crate) unsafe fn outside(&self, starts: &Starts, types: &Core) -> Rc<Outside> {
         match &self.first {
-            First::Nothing | First::EmptyMap => Outside::default(),
+            First::Nothing | First::EmptyMap => Rc::default(),
             First::Default(Default { outside, .. }) | First::Record { outside, .. } => {
                 outside.clone()
             }
             &First::Node(t) => {
-                let held = defaults(t).filter(|default| !default.is_null());
-                // SAFETY: `t` is the record type this answers for.
-                Outside::of_all(held.map(|default| unsafe { outside_of(starts, types, default) }))
+                let given = defaults(t).enumerate().filter(|(_, default)| !default.is_null());
+                held_by(starts, types, t, given.map(|(at, _)| at).collect())
             }
         }
     }
 }
 
-/// What the default `value` uses of the code around it.
+/// What the default `value` uses of the code around it, kept from the first time it is asked.
 ///
 /// # Safety
 /// `value` must be the default of a field from the store.
-unsafe fn outside_of(starts: &Starts, types: &Core, value: DyadPtr) -> Outside {
-    default::outside(starts, types, value).expect("a field takes no default that does not fit")
+unsafe fn outside_of(starts: &Starts, types: &Core, value: DyadPtr) -> Rc<Outside> {
+    if let Some(outside) = starts.outsides.borrow().get(&value) {
+        return outside.clone();
+    }
+    let outside = default::outside(starts, types, value);
+    let outside = Rc::new(outside.expect("a field takes no default that does not fit"));
+    starts.outsides.borrow_mut().insert(value, outside.clone());
+    outside
 }
 
-/// What the defaults that the node `node` still holds use of the code around them: a read of such
-/// a field runs its default.
+/// What the defaults of the fields `at` of `t` use of the code around them, kept from the first
+/// time it is asked of a type that is defined.
+///
+/// # Safety
+/// `t` must be a record type from the store, and `at` the places of fields that have a default.
+unsafe fn held_by(starts: &Starts, types: &Core, t: DyadPtr, at: Vec<usize>) -> Rc<Outside> {
+    if at.is_empty() {
+        return Rc::default();
+    }
+    let asked = (t, at);
+    if let Some(outside) = starts.held.borrow().get(&asked) {
+        return outside.clone();
+    }
+    let fields = array::items(meta::record_fields_of(t));
+    // SAFETY: a field's default is a reduced dyad from the store.
+    let each = |&at: &usize| unsafe { outside_of(starts, types, hole::default_in(fields[at])) };
+    let outside = Outside::of_all(starts, types, asked.1.iter().map(each).collect());
+    if meta::defined(t) {
+        starts.held.borrow_mut().insert(asked, outside.clone());
+    }
+    outside
+}
+
+/// The defaults that the node `node` still holds, each with the place of its field.
 ///
 /// # Safety
 /// `node` must be a node from the store of a record type that is not plain.
-pub(crate) unsafe fn held_outside(starts: &Starts, types: &Core, node: DyadPtr) -> Outside {
+pub(crate) unsafe fn held_in(node: DyadPtr) -> impl Iterator<Item = (usize, DyadPtr)> {
     let slots = dyad::value(node) as *const DyadPtr;
-    let held = defaults(dyad::ty(node)).enumerate().filter(|&(at, default)| {
+    defaults(dyad::ty(node)).enumerate().filter(move |&(at, default)| {
         // SAFETY: a node of a record type has a slot for each of its fields.
         !default.is_null() && unsafe { *slots.add(at) } == default
-    });
-    // SAFETY: a field's default is a reduced dyad from the store.
-    Outside::of_all(held.map(|(_, default)| unsafe { outside_of(starts, types, default) }))
+    })
+}
+
+/// What the defaults [`held_in`] `node` use of the code around them: a read of such a field runs
+/// its default.
+///
+/// # Safety
+/// As [`held_in`].
+pub(crate) unsafe fn held_outside(starts: &Starts, types: &Core, node: DyadPtr) -> Rc<Outside> {
+    held_by(starts, types, dyad::ty(node), held_in(node).map(|(at, _)| at).collect())
 }
 
 /// What a read of the field `at` of `value`, a value of `t`, uses of the code around it: what the
@@ -261,7 +304,7 @@ pub(crate) unsafe fn read_outside(
     value: DyadPtr,
     t: DyadPtr,
     at: usize,
-) -> Option<Outside> {
+) -> Option<Rc<Outside>> {
     if !meta::is_record_type(t) || this::is_plain(t) {
         return None;
     }
@@ -328,8 +371,8 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
         First::Nothing
     } else {
         // SAFETY: each part is an answer of this read.
-        let outside =
-            Outside::of_all(parts.iter().map(|p| unsafe { p.start.outside(starts, types) }));
+        let each = parts.iter().map(|p| unsafe { p.start.outside(starts, types) });
+        let outside = Outside::of_all(starts, types, each.collect());
         First::Record { t, behind, parts, outside }
     };
     Start { unused, first }

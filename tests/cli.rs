@@ -39697,15 +39697,25 @@ fn a_default_that_waits_answers_where_its_value_is_made() {
         }
     }
     // A read of a field that a node still holds the default of runs it, and no other read does.
-    let filled = word("nf", "", "tape[0].z = 8, ");
+    let defs = format!(
+        "{defs}, e := fn () -> i32 ( b = bag (7), 1 ), {}, {}, {}",
+        word("nf", "", "tape[0].z = 8, "),
+        word("ne", "", "tape[0].z = 8, ").replace("g(v)", "e()"),
+        word("ni", "get := static pub fn () -> i32 ( z ), ", "")
+    );
     for compiled in ["", "f.compile(), "] {
-        let read = |made: &str| {
+        let read = |made: &str, field: &str| {
             format!(
-                "{defs}, {filled}, f := fn () -> i32 ( w := {made}, kn(b, w.z) ), {compiled}print «{{f()}}»"
+                "{defs}, f := fn () -> i32 ( w := {made}, kn(b, w.{field}) ), {compiled}print «{{f()}}»"
             )
         };
-        assert_refused(&[(&read("nw 3"), says), (&read("mut (nw 3)"), says), (&read("nw"), says)]);
-        assert_prints(&[(&read("nf 3"), "12")]);
+        assert_refused(&[
+            (&read("nw 3", "z"), says),
+            (&read("mut (nw 3)", "z"), says),
+            (&read("nw", "z"), says),
+            (&read("ni 3", "get()"), says),
+        ]);
+        assert_prints(&[(&read("nf 3", "z"), "12"), (&read("ne 3", "z"), "12")]);
         // A default that faults is done: what ends on the way out is no part of it.
         let src = format!(
             "{defs}, a := mut vec mut i32 [1], k := mut u64 9, \
@@ -39725,6 +39735,24 @@ fn a_default_that_waits_answers_where_its_value_is_made() {
     let (echoes, stderr) = repl(session);
     assert_eq!(echoes, ["1 7", "1 7"], "stderr: {stderr}");
     assert_eq!(stderr.matches(says).count(), 2, "{stderr}");
+}
+
+/// As [`a_default_that_waits_answers_where_its_value_is_made`], for a line that waits after it: what
+/// compiled code found the default may end is no longer in use once the default has run.
+#[test]
+fn a_default_that_waits_answers_only_while_it_runs() {
+    assert_prints(&[(
+        "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ) ), \
+         b := mut bag (4), \
+         t := type ( y := pub mut i32, end := static pub fn () -> i32 ( b = bag (7), 1 ) ), \
+         s := type ( y := pub mut i32, end := static pub fn () -> i32 ( 2 ) ), \
+         v := mut dyad (i32 1), v = s (1), g := fn (x := dyad) -> i32 ( x.end() ), \
+         kn := fn (q := bag, n := i32) -> i32 ( q.x + n ), u := type ( z := pub i32 g(v) ), \
+         f := fn () -> i32 ( \
+         n := kn(b, ( w := u, w.z )), v = t (1), m := g(v), n * 100 + m * 10 + b.x ), \
+         f.compile(), print «{f()}»",
+        "617",
+    )]);
 }
 
 /// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for the ways out it

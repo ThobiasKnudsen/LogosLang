@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::binding::Binding;
 use crate::dyad::DyadPtr;
@@ -128,9 +129,9 @@ pub struct Parser<'a> {
     fallible: HashSet<DyadPtr>,
     /// What each place of a signature holds, as far as a call through it is checked.
     places: PlaceFunctions,
-    /// While what code read elsewhere does here is checked: the names that code makes as it runs,
-    /// which only a function written in it reads.
-    made_there: HashSet<DyadPtr>,
+    /// While what code read elsewhere does here is checked: what that is, for the names that code
+    /// makes as it runs, which only a function written in it reads.
+    done_there: Rc<crate::identities::default::Outside>,
     kept: KeptUses,
     /// What the line being parsed as it runs may end; `None` outside one.
     line_ends: Option<in_use::LineEnds<'a>>,
@@ -536,7 +537,7 @@ impl<'a> Parser<'a> {
             unfinished: facts::Unfinished::default(),
             fallible: HashSet::new(),
             places: PlaceFunctions::default(),
-            made_there: HashSet::new(),
+            done_there: Rc::default(),
             kept: KeptUses::default(),
             line_ends: None,
         }

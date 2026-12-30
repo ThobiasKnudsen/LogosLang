@@ -9166,6 +9166,45 @@ fn a_default_that_waits_is_asked_against_the_calls_around_its_place() {
     assert!(few > 0 && many <= 8 * few, "{few} uses asked at 10 lines, {many} at 80");
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// default is asked once what it does, and lines of it that do the same are one thing it does, so a
+/// place that makes a value with it or reads its field costs the same whatever number it has. Each
+/// run on a thread of its own.
+#[test]
+fn a_default_is_asked_once_what_it_does() {
+    let program = |lines: usize, places: usize| {
+        let lines = "m = m + k, m = g(o.s), m = g(a[0]), m = g(p@), \
+                     q = bag (7), o.s = bag (7), a[0] = bag (7), "
+            .repeat(lines);
+        let bare = " + z".repeat(places);
+        let made = "s = ( w := t 3, 1 ), s = ( w := t, 1 ), s = v.z, ".repeat(places);
+        format!(
+            "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ) ), \
+             pt := type ( s := pub mut bag, free := static pub fn () -> void ( s.free() ) ), \
+             o := mut pt, o.s = bag (2), a := mut vec mut bag [bag (3)], k := mut i32 1, \
+             b := mut bag (4), p := &b, g := fn (q := bag) -> i32 ( q.x ), \
+             t := type ( n := pub i32, \
+             z := pub i32 (( m := mut i32 0, q := mut bag (0), {lines}1 )), \
+             get := static pub fn () -> i32 ( z{bare} ), parse_rank := static pub 60, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = t, \
+             tape[0].n = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             v := t 3, s := mut i32 0, {made}i32 1"
+        )
+    };
+    let steps = |src: String| {
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 1, "{src}");
+            super::default::DEFAULT_STEPS.with(|n| n.get())
+        })
+    };
+    let [few, many] = [2, 12].map(|lines| {
+        let [once, often] = [1, 11].map(|places| steps(program(lines, places)));
+        often - once
+    });
+    assert!(few > 0);
+    assert_eq!(few, many, "ten more places, of a default of 14 lines and of one of 84");
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
 /// a type starts with is kept, so a chain of types that each hold two of the one before goes over
 /// each type's fields once, whatever number of paths lead to it, and a pass of a loop over none.

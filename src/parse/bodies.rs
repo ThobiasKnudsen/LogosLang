@@ -4194,8 +4194,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `node` must be a reduced dyad from the store.
     unsafe fn gives_same(&self, node: DyadPtr) -> bool {
-        crate::identities::default::outside(&self.rt.store.starts, self.types, node)
-            .is_ok_and(|outside| outside.uses.is_empty())
+        crate::identities::default::gives_same(&self.rt.store.starts, self.types, node)
     }
 
     /// The pass runs `node`, a part of the line being parsed, for the type it gives.
