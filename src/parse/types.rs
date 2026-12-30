@@ -1848,16 +1848,13 @@ impl<'a> Parser<'a> {
         };
         let source = self.cx.source;
         let default = source[at..self.cx.pos].trim();
-        // A type reads the words after it that bind as tightly as it does.
-        let looser = |&w: &DyadPtr| {
-            use crate::identities::meta::prec::ONE_RANK;
-            self.ctor_of(w).is_some() && self.precedence_of_cell(w) < ONE_RANK
-        };
         // A type reads each `,` of the bracket after it as one before a further value.
         let lines = default.starts_with('(') && default.contains(',');
         let default = match default {
             _ if default.contains('\n') => "(( … ))".to_string(),
-            _ if lines || words.iter().flatten().any(looser) => format!("({default})"),
+            _ if lines || words.iter().flatten().any(|&w| self.built_after_type(w)) => {
+                format!("({default})")
+            }
             _ => default.to_string(),
         };
         let unfit = match words.first() {

@@ -1046,12 +1046,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether an operator stands among `words`, the end of a line, which takes what a type or a
-    /// gate word before them makes.
+    /// gate word before them makes: a word built after them, but for one whose record says it takes
+    /// nothing to its left.
     fn has_operator(&self, words: &[Option<DyadPtr>]) -> bool {
-        words
-            .iter()
-            .flatten()
-            .any(|&w| self.is_left_reader(w) && self.precedence_of_cell(w) < prec::ONE_RANK)
+        let takes = |&w: &DyadPtr| self.built_after_type(w) && self.takes_left(w) != Some(false);
+        words.iter().flatten().any(takes)
     }
 
     /// Where the segment ends, read on from its word at `from`: at its `,`, the closer that

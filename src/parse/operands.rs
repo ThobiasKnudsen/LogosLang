@@ -513,21 +513,33 @@ impl<'a> Parser<'a> {
             || (!cell.constructed && self.cell_identity(cell) == self.types.unknown)
     }
 
-    /// Whether `id` continues what stands to its left, as its record says: an infix operator's
-    /// first operand, a token's first side (`..`, `.`, `in`) or a type's first field is `lhs`.
-    /// A quote, a `(`, a gate word or `else` names none, so it starts what follows it.
-    pub(super) fn reads_left(&self, id: DyadPtr) -> bool {
+    /// Whether `id` takes what stands to its left, as its record says: an infix operator's first
+    /// operand or a token's first side (`..`, `.`, `in`) is `lhs`. A quote, a `(`, a gate word or
+    /// `else` names none, so it starts what follows it. `None` for a type, whose `parse` written in
+    /// Logos the record says nothing of.
+    pub(super) fn takes_left(&self, id: DyadPtr) -> Option<bool> {
         use crate::identities::meta;
         // An operation written in Logos reads to its left as the native version whose name it
         // took: stand-in for #500.
-        if let Some(native) = self.types.native_of(id) {
-            return self.reads_left(native);
-        }
+        let id = self.types.native_of(id).unwrap_or(id);
         // SAFETY: `id` is null or a resolved identity; roles are read only off an operand or
-        // token record, fields only off a record type.
+        // token record.
         unsafe {
-            self.identity_head(id).is_some_and(|h| match meta::kind_of(h) {
-                Some(meta::RECORD_TAG) => {
+            let head = self.identity_head(id)?;
+            (meta::kind_of(head) != Some(meta::RECORD_TAG)).then(|| meta::takes_lhs(head))
+        }
+    }
+
+    /// [`Self::takes_left`], a type taken to read to its left where its first field is `lhs`:
+    /// stand-in for #500.
+    pub(super) fn reads_left(&self, id: DyadPtr) -> bool {
+        use crate::identities::meta;
+        self.takes_left(id).unwrap_or_else(|| {
+            let id = self.types.native_of(id).unwrap_or(id);
+            // SAFETY: `id` is null or a resolved identity, whose record is a type's where
+            // `takes_left` gave nothing for it.
+            unsafe {
+                self.identity_head(id).is_some_and(|h| {
                     let fields = meta::record_fields_of(h);
                     let first = if fields.is_null() {
                         None
@@ -539,10 +551,9 @@ impl<'a> Parser<'a> {
                     first.is_some_and(|f| {
                         scope.resolve(self.trie, "lhs").is_ok_and(|r| r.identity == f)
                     })
-                }
-                _ => meta::takes_lhs(h),
-            })
-        }
+                })
+            }
+        })
     }
 
     /// A literal, a plain name, a data type, or a gate word, which gates the value after it: what

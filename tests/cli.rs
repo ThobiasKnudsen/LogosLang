@@ -29106,6 +29106,91 @@ fn a_default_takes_the_type_written_first_on_its_line() {
     }
 }
 
+/// ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]]: an
+/// operator written in Logos takes what a gate word and a type make, whatever its fields are called,
+/// so after a part that waits it is refused as `+` is.
+#[test]
+fn an_operator_written_in_logos_after_a_part_that_waits_is_refused() {
+    let infix = |left: &str, right: &str, rank: u32, side: &str| {
+        format!(
+            "joins := type ( {left} := pub i32, {right} := pub i32, output_type := static pub type i32, \
+             run := static pub fn () -> output_type ( {left} * 10 + {right} ), \
+             parse_rank := static pub f64 {rank}, associativity := static pub {side}, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = joins, \
+             tape[0].{left} = tape[-1], tape[0].{right} = tape[1], tape.is_constructed[0] = true, \
+             tape.remove(1), tape.remove(-1) ) )"
+        )
+    };
+    let postfix = |rank: u32| {
+        format!(
+            "tens := type ( v := pub i32, output_type := static pub type i32, \
+             run := static pub fn () -> output_type ( v * 10 ), \
+             parse_rank := static pub f64 {rank}, associativity := static pub left, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = tens, \
+             tape[0].v = tape[-1], tape.is_constructed[0] = true, tape.remove(-1) ) )"
+        )
+    };
+    let power = "import file «identities/power.logos»".to_string();
+    // What the definition prints, and what the operator makes of `5`.
+    for (def, printed_first, operator, want) in [
+        (power.clone(), "9|", "^ 2", 25),
+        (infix("lhs", "rhs", 60, "left"), "", "joins 2", 52),
+        (infix("whole", "part", 60, "left"), "", "joins 2", 52),
+        (infix("rhs", "lhs", 60, "left"), "", "joins 2", 52),
+        (infix("whole", "part", 82, "left"), "", "joins 2", 52),
+        (infix("lhs", "rhs", 82, "left"), "", "joins 2", 52),
+        (postfix(60), "", "tens", 50),
+        (postfix(82), "", "tens", 50),
+    ] {
+        let of = |line: &str| {
+            format!("{def}, {DEFAULT_READS}, t := type ( a := pub i32 1, x := pub {line} )")
+        };
+        for waits in ["c 5", "g(d + 1)"] {
+            for word in ["", "mut ", "offset 0 "] {
+                let line = format!("{word}i32 {waits} {operator}");
+                let shown = format!("as in `x := pub {word}T (i32 {waits} {operator})`");
+                let in_function = format!(
+                    "{def}, {DEFAULT_READS}, f := fn () -> void ( t := type ( x := pub {line} ) ), f()"
+                );
+                assert_refused(&[(&of(&line), &shown), (&in_function, &shown)]);
+            }
+        }
+        let read = "v := t, print «{v.a} {v.x} {t.size_bytes}»";
+        assert_runs_uncompiled(
+            &of(&format!("offset 0 i32 (c 5 {operator})")),
+            &[(read, format!("{printed_first}{want} {want} 4"))],
+        );
+        // Where nothing waits, the operator takes the whole `offset 0 i32 5`.
+        assert_runs_in_every_scope(
+            &of("i32 1").replace("x := pub i32 1", &format!("x := offset 0 i32 5 {operator}")),
+            &[("v := t, print «{v.a} {t.size_bytes}»", format!("{printed_first}1 8"))],
+        );
+    }
+    // A field that owns something is not written over.
+    let bag =
+        "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «end {n}» ) )";
+    let over = format!(
+        "{power}, c := mut type i32, {bag}, t := type ( a := pub mut bag, x := offset 0 i32 c 5 ^ 2, \
+         free := static pub fn () -> void ( a.free() ) )"
+    );
+    assert_refused(&[(&over, "as in `x := offset 0 T (i32 c 5 ^ 2)`")]);
+    // An operator built before a type is part of its value.
+    for def in [infix("whole", "part", 83, "left"), infix("whole", "part", 82, "right")] {
+        assert_runs_uncompiled(
+            &format!("{def}, {DEFAULT_READS}, t := type ( x := pub i32 c 5 joins 2 )"),
+            &[("v := t, print «{v.x} {t.size_bytes}»", "52 4")],
+        );
+    }
+    // A negative number is a value, not an operation (›`-` negates where a space stands before it
+    // and none after, or no value stands to its left; any other `-` subtracts‹ [[R157]]).
+    for line in ["i32 c -5", "mut i32 c -5", "offset 32 i32 c -5", "i32 lossy c -5"] {
+        assert_runs_uncompiled(
+            &format!("{DEFAULT_READS}, t := type ( x := pub {line} )"),
+            &[("v := t, print «{v.x}»", "-5")],
+        );
+    }
+}
+
 /// ›Two muts, and the storage partition‹ [[R129]]: the field has the type its default is known to
 /// give, so a part that gives another when it runs lands in that type or stops the program, and
 /// never writes over the field beside it.

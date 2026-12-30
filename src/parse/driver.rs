@@ -445,6 +445,15 @@ impl<'a> Parser<'a> {
         best.map(|(n, _, construct, id)| (n, construct, id))
     }
 
+    /// Whether the word `id` after a type or a gate word is built after it, as [`Self::next_to_build`]
+    /// picks: by its rank, and by its associativity where the rank is theirs.
+    pub(super) fn built_after_type(&self, id: DyadPtr) -> bool {
+        use crate::identities::meta::prec::ONE_RANK;
+        let rank = self.precedence_of_cell(id);
+        let later = rank < ONE_RANK || rank == ONE_RANK && self.assoc_of_cell(id) == Assoc::Left;
+        later && self.ctor_of(id).is_some()
+    }
+
     /// The words that start before `at` and rank above `above`, built now as the boundary builds
     /// them, for a word of that rank read as it is lexed, which takes the node they leave on its
     /// left. The center stays on that word's cell.
