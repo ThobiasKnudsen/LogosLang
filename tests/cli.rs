@@ -16843,6 +16843,49 @@ fn a_write_over_an_element_through_a_dyad_place_ends_each_value_once() {
     }
 }
 
+/// An element of a list and a union's member take a copy of the list a `dyad` holds, however the
+/// `dyad` is written, so each list is freed once (›A filled `static free` is the value's teardown;
+/// one name owns each value‹ [[R65]]).
+#[test]
+fn an_element_and_a_union_member_take_a_copy_of_a_dyads_list() {
+    let bags = "a := mut LIST mut LIST bag [LIST bag [bag (5)]]";
+    let once = "freed 5\n1\nfreed 1\nfreed 1\n";
+    for list in ["array", "vec"] {
+        let rows = [
+            ("a[0] = d, print «{a[0][0].n}»", once),
+            ("a[0] = ( d ), print «{a[0][0].n}»", once),
+            ("z := d, a[0] = z, print «{a[0][0].n}»", "freed 5\n1\nfreed 1\nfreed 1\nfreed 1\n"),
+            ("c := mut bool true, a[0] = if c ( d ) else ( d ), print «{a[0][0].n}»", once),
+            ("a[0] = d, d = i32 3, print «{a[0][0].n} {d}»", "freed 5\nfreed 1\n1 3\nfreed 1\n"),
+            ("a[0] = move d, print «{a[0][0].n}»", "freed 5\n1\nfreed 1\n"),
+        ];
+        let bodies = rows.map(|(write, want)| {
+            let start = format!("d := mut dyad ?, d = LIST bag [bag (1)], {bags}");
+            (format!("{start}, {write}").replace("LIST", list), want)
+        });
+        let top: Vec<_> =
+            bodies.iter().map(|(body, want)| (format!("{LISTS}, {body}"), *want)).collect();
+        assert_runs_on_any_heap(&top);
+        let in_body: Vec<_> = bodies.iter().map(|(body, want)| (false, &**body, *want)).collect();
+        assert_bodies_run_on_any_heap(LISTS, &in_body);
+        let put = format!("{bags}, put := fn (q := dyad) -> void ( a[0] = q )");
+        assert_runs_on_any_heap(
+            &["b := LIST bag [bag (1)]", "b := mut dyad ?, b = LIST bag [bag (1)]"].map(|held| {
+                let run = "put(b), print «{a[0][0].n}»";
+                (format!("{LISTS}, {put}, {held}, {run}").replace("LIST", list), once)
+            }),
+        );
+        let union = "u := type union ( l := mut LIST bag, i := mut i32 ), o := mut u ?, \
+                     o.l = LIST bag [bag (5)]";
+        let name = "x := mut LIST bag [bag (5)]";
+        assert_runs_on_any_heap(&[(union, "o.l"), (name, "x")].map(|(made, place)| {
+            let write = format!("{place} = d, print «{{{place}[0].n}}»");
+            let held = "d := mut dyad ?, d = LIST bag [bag (1)]";
+            (format!("{LISTS}, {made}, {held}, {write}").replace("LIST", list), once)
+        }));
+    }
+}
+
 /// A call that uses an element of the list a `dyad` place holds is refused where a function it runs
 /// may end that element, however the list is reached (›A `static` function writes the value it is
 /// called on, and respects `mut`‹ [[R239]]).
