@@ -73,17 +73,14 @@ scope := pub type (
                 ),
                 if open ( i = lines@.first() )
             ) else (
-                before := lines@.index_of(i, -1),
                 word := parse_tape_view (lines, i),
                 # A word whose `parse` looked ahead may have built this one.
                 if not (lines@.is_parsed_at(i)) (
                     if _built_at_discovery(lines@.get(i, 0)) ( try word.parse_word() )
                     else ( try word.stand_alone() )
                 ),
-                # A word may have taken itself off the tape, and the one before it too.
-                if (lines@.is_dyad_at(i)) ( i = lines@.index_of(i, 1) )
-                else if (lines@.is_dyad_at(before)) ( i = lines@.index_of(before, 1) )
-                else ( i = lines@.first() )
+                # A word may have taken itself off the tape, and those before it too. What is built already stays.
+                if (lines@.is_dyad_at(i)) ( i = lines@.index_of(i, 1) ) else ( i = lines@.first() )
             )
         ),
         try tape.tape@.set_parsed_at(tape.origin, true),
@@ -105,7 +102,7 @@ scope := pub type (
             if not (tape.tape@.is_parsed_at(k)) (
                 d := tape.tape@.get(k, 0),
                 if not (parse_tape_view.has_parse(d)) (
-                    # A word has put a value in the place of one that waited for its turn.
+                    # A word has put a value in its own place, or in that of one that waited for its turn.
                     word := parse_tape_view (tape.tape, k),
                     try word.stand_alone()
                 ) else (

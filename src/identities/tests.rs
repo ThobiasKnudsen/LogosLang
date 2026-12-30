@@ -9777,7 +9777,7 @@ const INFIX: [[&str; 5]; 13] = [
 /// Rust, and how it finds `first` and `second` on the one written in Logos. One that takes a single value holds it twice, so it reads as an operation.
 const PREFIX: [[&str; 5]; 8] = [
     ["neg", "75", "1", "1", "first := tape.index_of(1), second := first"],
-    ["pair", "73", "2", "2", "second := tape.index_of(2), first := tape.index_of(1)"],
+    ["pair", "73", "2", "1", "first := tape.index_of(1), second := tape.index_of(2)"],
     ["twin", "94", "2", "2", "second := (tape.many(2))[0], first := tape.index_of(1)"],
     // At the rank of `import`, from which a read ahead builds the word it lexes.
     ["eager", "95", "1", "1", "first := tape.index_of(1), second := first"],
@@ -9810,7 +9810,7 @@ const PREFIX: [[&str; 5]; 8] = [
         "94",
         "2",
         "1",
-        "first := tape.index_of(1), second := tape.index_of(2), lines := tape.tape,\n        \
+        "second := tape.index_of(2), first := tape.index_of(1), lines := tape.tape,\n        \
          past := lines@.get(second, 0), on := lines@.many(second, 1), back := lines@.index_of(second, -1),\n        \
          links := lines@.next_count(second) + lines@.prev_count(second)",
     ],
@@ -9986,7 +9986,7 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         ("1 erases 2", "(2)"),
         ("also beside 4", "([also beside 4])"),
         // The word read ahead takes a value the reader has passed, so the farther one is counted again.
-        ("pair 2 beside 3 5", "([[2 beside 3] pair 5])"),
+        ("trusts 2 beside 3 5", "([[2 beside 3] trusts 5])"),
         ("twin 2 beside 3 5", "([[2 beside 3] twin 5])"),
         ("roams 8 beside (4)", "([[8 beside (4)] roams [8 beside (4)]])"),
         ("1 + 2 erases 3", "([1 + 3])"),
@@ -10260,6 +10260,11 @@ fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
              v := parse_tape_view (&t, a),\n\
              two_on := t.many(a, 2), same := v.many(2), i32 lossy (two_on.size * 10 + same.size)",
             Ok(22),
+        ),
+        (
+            "gone := t.index_of(first, 1), try t.remove(gone),\n\
+             t.next_count(-1) + t.prev_count(-1) + t.next_count(gone) + t.prev_count(gone)",
+            Ok(0),
         ),
         // One path ends a step before the other, and counts as one `VOID_INDEX`.
         (

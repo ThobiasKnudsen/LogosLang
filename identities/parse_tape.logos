@@ -529,11 +529,9 @@ parse_tape_view := pub type (
         # What it read ahead and could not be built is the error, before any the `parse` made of it.
         try tape@.failed,
         try outcome,
-        if (tape@.is_dyad_at(origin)) and not (tape@.is_parsed_at(origin)) (
-            if (tape@.get(origin, 0) != word) (
-                # Handed on to another identity, whose turn it is.
-                try stand_alone()
-            ) else if tape@.edits == edits (
+        # Where another identity stands there now, the word was handed on, and that one has its turn.
+        if (tape@.get(origin, 0) == word) and not (tape@.is_parsed_at(origin)) (
+            if tape@.edits == edits (
                 # It found nothing to take, and stands as its own value.
                 try tape@.set_parsed_at(origin, true)
             ) else (
