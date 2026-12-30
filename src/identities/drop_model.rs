@@ -3785,10 +3785,16 @@ mod tests {
                 assert_eq!(run(&src), (1, 0), "{body} {c}");
             }
         }
-        for c in ["", "f.compile(),\n"] {
-            let (e, live) = fault(&format!("{defs}f := fn () -> i32 ( v := mut o, g() ),\n{c}f()"));
-            assert!(matches!(e, RunError::Aborted(_)), "{c}{e:?}");
-            assert_eq!(live, 0, "{c}");
+        let held = "h := type ( a := pub s, b := pub array i32 [1, 2], c := pub vec s [s(1, 2)], y := pub i32 g(), \
+                    free := static pub fn () -> void ( c.free(), b.free(), a.free() ) ),\n\
+                    i := type ( a := pub vec i32 [1], q := pub h, free := static pub fn () -> void ( q.free(), a.free() ) ),\n";
+        for body in ["v := mut o, g()", "v := h, 1", "v := i, 1", "for 0..2 ( v := i ), 1"] {
+            for c in ["", "f.compile(),\n"] {
+                let src = format!("{defs}{held}f := fn () -> i32 ( {body} ),\n{c}f()");
+                let (e, live) = fault(&src);
+                assert!(matches!(e, RunError::Aborted(_)), "{body} {c}{e:?}");
+                assert_eq!(live, 0, "{body} {c}");
+            }
         }
     }
 

@@ -28986,8 +28986,10 @@ fn a_default_takes_the_type_written_first_on_its_line() {
         &marked,
         &[("v := mut t, v.x = 9, print «{v.x} {t.size_bytes}»", "9 8")],
     );
-    // A comparison gives a `bool`, whatever type stands before it.
+    // A comparison gives a `bool`, whatever type stands before it, and a gate word stands on the
+    // value nearest to it.
     assert_runs(&[(format!("{}, {}", of("(i32 d == 5)"), two_values("")), "true false\n")]);
+    assert_refused(&[(&format!("{}, v := t, v.x", of("i32 d == 5")), "`x` is not `pub`")]);
     // The type a `dyad` holds is the field's own where the line names it before the value.
     for (default, want) in [
         ("d:type 5", "5 5"),
@@ -29034,6 +29036,9 @@ fn a_default_takes_the_type_written_first_on_its_line() {
         ("g(d)", "6 9"),
         ("big(d)", "false true"),
         ("if n > 2 ( i32 1 ) else ( i32 d )", "5 1"),
+        ("(if d == 5 ( 1 ) else ( 2 ))", "1 2"),
+        ("(i32 (d + 1) + 1)", "7 10"),
+        ("( k := i32 (d + 1), k )", "6 9"),
         ("offset 32 mut i32 (d + 1)", "6 9"),
     ] {
         assert_runs_uncompiled(&of(default), &[(two_values(""), want)]);
@@ -29053,6 +29058,97 @@ fn a_default_takes_the_type_written_first_on_its_line() {
         &format!("mut vec c [1], {FREES_X}"),
     ] {
         assert_runs_in_every_scope(&of(line), &[("print «{t.size_bytes}»", "8")]);
+    }
+}
+
+/// ›Two muts, and the storage partition‹ [[R129]]: the field has the type its default is known to
+/// give, so a part that gives another when it runs lands in that type or stops the program, and
+/// never writes over the field beside it.
+#[test]
+fn a_part_of_a_default_that_gives_another_type_when_it_runs_never_leaves_the_field() {
+    let defs = format!(
+        "{DEFAULT_READS}, mi := fn (k := i32) -> i32! ( if k > 2 ( error.big «big» ), k ), \
+         wide := type ( a := pub i64, b := pub i64 ), \
+         gd := fn () -> dyad ( if c == u8 ( mk(7) ) else ( wide (1, 2) ) ), \
+         t := type ( x := pub (mi(n) catch ( c 7 )), y := pub i32 77 ), \
+         o := type ( x := pub (mb(n) catch ( gd() )), y := pub i32 77, {FREES_X} )"
+    );
+    let read = "print «{v.x} {v.y} {t.size_bytes}»";
+    let owned = "print «{v.x.n} {v.y}»";
+    assert_runs_uncompiled(
+        &defs,
+        &[
+            (format!("n = 4, v := t, {read}"), "7 77 8"),
+            (format!("n = 4, c = u8, v := t, {read}"), "7 77 8"),
+            (format!("c = i64, v := t, {read}"), "2 77 8"),
+            (format!("n = 4, c = u8, v := o, {owned}"), "7 77|end 7|gone"),
+            (format!("v := o, {owned}"), "2 77|end 2|gone"),
+        ],
+    );
+    for body in ["c = i64, v := t", "c = f64, v := t", "v := o"] {
+        for src in [
+            format!("{defs}, n = 4, {body}"),
+            format!("{defs}, f := fn () -> void ( n = 4, {body} ), f()"),
+        ] {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            assert!(stderr.contains("these types do not match"), "{src}: stderr: {stderr}");
+        }
+    }
+}
+
+/// ›A checked error is a fault: the task that hit it is cancelled‹ [[R141]]: a value whose default
+/// fails is never whole, so its own `free` does not run, and the fields made before the fault end,
+/// last first.
+#[test]
+fn a_default_that_fails_ends_the_fields_made_before_it_and_not_the_value() {
+    let defs = "n := mut i32 9, l := mut vec i32 [1], \
+                bag := type ( n := pub i32, free := static pub fn () -> void ( print «end {n}» ) ), \
+                mk := fn (k := i32) -> bag ( bag (k) ), \
+                frees := fn (k := i32) -> void ( print «free {k}» ), \
+                t := type ( x := pub mk(3), y := pub i32 (l[n]), z := pub mk(4), \
+                            free := static pub fn () -> void ( frees(y), z.free(), x.free() ) ), \
+                o := type ( a := pub mk(2), q := pub t, r := pub i32 (l[n - 9]), \
+                            free := static pub fn () -> void ( frees(0), q.free(), a.free() ) ), \
+                w := type ( n := pub mut i32 9, q := pub mk(5), r := pub vec bag [mk(6), mk(7)], \
+                            s := pub { b := mk(8), c := mk(9) }, y := pub i32 (l[9]), \
+                            free := static pub fn () -> void ( frees(n), s.free(), r.free(), q.free() ) ), \
+                bad := type ( k := pub i32, free := static pub fn () -> void ( print «bad {k}», abort «later» ) ), \
+                mb := fn (k := i32) -> bad ( bad (k) ), \
+                e := type ( a := pub mk(1), b := pub mb(2), y := pub i32 (l[9]), \
+                            free := static pub fn () -> void ( frees(1), b.free(), a.free() ) ), \
+                p := type ( n := pub i32 6, free := static pub fn () -> void ( print «end {n}» ) ), \
+                g := type ( a := pub p, b := pub offset 0 p, y := pub i32 (l[9]), \
+                            free := static pub fn () -> void ( frees(1), b.free() ) )";
+    for (body, want) in [
+        ("v := t, print «made»", "end 3"),
+        ("v := mut t, print «made»", "end 3"),
+        // The field `q` was never whole either; once it is, it ends as one, by its own `free`.
+        ("v := o, print «made»", "end 3|end 2"),
+        ("n = 0, v := o, print «made»", "free 1|end 4|end 3|end 2"),
+        ("v := w, print «made»", "end 9|end 8|end 6|end 7|end 5"),
+        // A `free` that fails too stops the cleanup of its value, and the first error is shown.
+        ("v := e, print «made»", "bad 2"),
+        ("u := mk(3), v := e, print «made»", "bad 2|end 3"),
+        // Two fields on the same bytes hold one value.
+        ("v := g, print «made»", "end 6"),
+        ("n = 0, v := t, n = 9, u := t, print «made»", "end 3|free 1|end 4|end 3"),
+        ("for i in 0..2 ( n = i * 9, v := t, print «made» )", "made|free 1|end 4|end 3|end 3"),
+        (
+            "n = 10, h := fn () -> void ( n = 0, v := t, n = 9, u := t ), h()",
+            "end 3|free 1|end 4|end 3",
+        ),
+    ] {
+        for src in [
+            format!("{defs}, {body}"),
+            format!("{defs}, ( {body} )"),
+            format!("{defs}, f := fn () -> void ( {body} ), f()"),
+            format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()"),
+        ] {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout), (Some(1), printed(want)), "{src}: stderr: {stderr}");
+            assert!(stderr.contains("error.index_out_of_range"), "{src}: stderr: {stderr}");
+        }
     }
 }
 

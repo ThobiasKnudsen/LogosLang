@@ -206,7 +206,7 @@ impl<'a> Fill<'a> {
         }
         let parts: Option<&[Part]> = match write.start.map(|start| &start.first) {
             None | Some(First::Default(..) | First::EmptyMap) => None,
-            Some(First::Record { behind: None, parts, .. }) => Some(parts),
+            Some(First::Record { behind: false, parts, .. }) => Some(parts),
             // No byte of the place is a default's: what is written lies behind a pointer.
             Some(First::Nothing | First::Node(_) | First::Record { .. }) => return waits,
         };

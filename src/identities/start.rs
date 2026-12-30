@@ -17,6 +17,7 @@ use cranelift_codegen::ir::{types::I64, Value};
 use super::assign::{lower_put, lower_take, put, take};
 use super::callable::{self, Callables};
 use super::default::Outside;
+use super::drop_model::EndAt;
 use super::fills::Waits;
 use super::read::{carry_of, place_layout, Carry, Read};
 use super::Cx;
@@ -85,10 +86,11 @@ pub(crate) enum First {
     EmptyMap,
     /// A new node of this type, whose slots hold the defaults its fields declare.
     Node(DyadPtr),
-    /// A plain record, its fields in the order of its lines, in a new block where its type is kept
-    /// `behind` a pointer, and what they use of the code around them.
+    /// A plain record of the type `t`, its fields in the order of its lines, in a new block where
+    /// `t` is kept `behind` a pointer, and what they use of the code around them.
     Record {
-        behind: Option<DyadPtr>,
+        t: DyadPtr,
+        behind: bool,
         parts: Vec<Part>,
         outside: Outside,
     },
@@ -114,6 +116,8 @@ pub(crate) struct Part {
     pub(crate) start: Rc<Start>,
     /// Whether a default gives it, or a field inside it, a value that owns something.
     owns: bool,
+    /// The field's binding, where what it starts with must be ended.
+    ends: Option<DyadPtr>,
 }
 
 impl Part {
@@ -134,7 +138,7 @@ impl Part {
         let (from, to) = (from - at, to - at);
         match &self.start.first {
             First::Nothing => false,
-            First::Record { behind: None, parts, .. } => {
+            First::Record { behind: false, parts, .. } => {
                 asked.insert((Rc::as_ptr(&self.start), from, to))
                     && parts.iter().any(|part| part.writes(from, to, asked))
             }
@@ -180,8 +184,8 @@ impl Start {
     fn block(&self) -> Option<DyadPtr> {
         match self.first {
             First::Node(t) => Some(t),
-            First::Record { behind, .. } => behind,
-            First::Nothing | First::Default(_) | First::EmptyMap => None,
+            First::Record { t, behind: true, .. } => Some(t),
+            First::Nothing | First::Default(_) | First::EmptyMap | First::Record { .. } => None,
         }
     }
 
@@ -276,19 +280,19 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
     }
     let behind = match place_layout(types, t) {
         Some((Read::Container(_), _)) if meta::is_node_valued(t) => return only(First::Node(t)),
-        Some((Read::Behind(t), _)) => Some(t),
-        Some((Read::Aggregate, _)) if meta::defined(t) => None,
+        Some((Read::Behind(_), _)) => true,
+        Some((Read::Aggregate, _)) if meta::defined(t) => false,
         _ => return Start::nothing(),
     };
     let parts = parts_of(starts, types, t);
-    let unused = if behind.is_none() { unused_bytes(t, &parts) } else { Vec::new() };
+    let unused = if behind { Vec::new() } else { unused_bytes(t, &parts) };
     let first = if !parts.is_empty() && parts.iter().all(|p| p.start.is_nothing()) {
         First::Nothing
     } else {
         // SAFETY: each part is an answer of this read.
         let outside =
             Outside::of_all(parts.iter().map(|p| unsafe { p.start.outside(starts, types) }));
-        First::Record { behind, parts, outside }
+        First::Record { t, behind, parts, outside }
     };
     Start { unused, first }
 }
@@ -309,11 +313,13 @@ unsafe fn parts_of(starts: &Starts, types: &Core, t: DyadPtr) -> Vec<Part> {
             First::Node(_) => false,
             First::Record { parts, .. } => parts.iter().any(|p| p.owns),
         };
+        let needs = copy::field_needs_owner(types, binding);
         Part {
             byte,
             length: by_copy::place_width(types, hole::type_in(field)),
+            owns: given && needs,
+            ends: (needs && (given || start.block().is_some())).then_some(binding),
             start,
-            owns: given && copy::field_needs_owner(types, binding),
         }
     };
     instance::field_offsets(t).zip(bindings).map(part).collect()
@@ -368,11 +374,8 @@ pub(crate) unsafe fn over_an_owner(
     let lost = |&(over, under): &(usize, usize)| {
         let (owner, over) = (&parts[under], &parts[over]);
         let (from, to) = (owner.byte as isize, (owner.byte + owner.length) as isize);
-        let (block, other) = (owner.start.block(), over.start.block());
-        let replaced = owner.byte == over.byte && block == other;
-        // SAFETY: a record keeps a binding for each field.
-        let ends = unsafe { copy::field_needs_owner(types, fields[under]) };
-        let owns = owner.owns || (ends && block.is_some() && !replaced);
+        let replaced = owner.byte == over.byte && owner.start.block() == over.start.block();
+        let owns = owner.ends.is_some() && (owner.owns || !replaced);
         owns && over.writes(from, to, &mut HashSet::new())
     };
     let pairs = on_shared_bytes(&parts).map(|(a, b)| (a.max(b), a.min(b)));
@@ -494,18 +497,51 @@ unsafe fn write(rt: &mut Runtime, at: *mut u8, start: &Start) -> Result<(), RunE
             let node = this::empty_node(rt.store(), t);
             std::ptr::write_unaligned(at.cast::<usize>(), node as usize);
         }
-        First::Record { behind, parts, .. } => {
-            let mut base = at;
-            if let &Some(t) = behind {
-                base = drop_model::new_behind(rt, t)?;
-                std::ptr::write_unaligned(at.cast::<usize>(), base as usize);
+        &First::Record { t, behind, ref parts, .. } => {
+            let record = if behind { drop_model::new_behind(rt, t)? } else { at };
+            for (made, part) in parts.iter().enumerate() {
+                if let Err(fault) = write(rt, record.add(part.byte), &part.start) {
+                    let _ = unmake(rt, record, start, made);
+                    return Err(fault);
+                }
             }
-            for part in parts {
-                write(rt, base.add(part.byte), &part.start)?;
+            // The place holds the value only once it is whole: a fault before ends its fields, not
+            // it (›A checked error is a fault: the task that hit it is cancelled‹ [[R141]]).
+            if behind {
+                std::ptr::write_unaligned(at.cast::<usize>(), record as usize);
             }
         }
     }
     Ok(())
+}
+
+/// Ends what the first `made` fields of a new record at `record`, which never came whole, start
+/// with, last first, one that faults skipping the rest; then frees the record's block.
+///
+/// # Safety
+/// `start` must be what the record starts with, its first `made` fields written.
+unsafe fn unmake(
+    rt: &mut Runtime,
+    record: *mut u8,
+    start: &Start,
+    made: usize,
+) -> Result<(), RunError> {
+    let First::Record { behind, parts, .. } = &start.first else {
+        return Ok(());
+    };
+    let ended = parts[..made].iter().rev().filter_map(|part| part.ends).try_for_each(|field| {
+        let ty = rt.types().type_of(field);
+        // SAFETY: the field is written.
+        unsafe {
+            let held = (record as i64).take_part(rt.types(), field, ty);
+            drop_model::end_of_type(rt, ty, held).map(|_| ())
+        }
+    });
+    if *behind {
+        drop_model::heap_free(record);
+        rt.note_free();
+    }
+    ended
 }
 
 fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
@@ -611,20 +647,50 @@ unsafe fn lower_write(lw: &mut Lowerer, at: At, start: &Start) -> Result<(), Com
             let node = lw.call_seed(compiled_empty_node as *const () as usize, &[t])?;
             at.write_word(lw, node)
         }
-        First::Record { behind, parts, .. } => {
-            let (base, offset) = if let &Some(t) = behind {
-                let block = by_copy::lower_new_behind(lw, t)?;
-                at.write_word(lw, block)?;
-                (block, 0)
-            } else {
-                at.bytes(lw)?
-            };
-            for part in parts {
-                lower_write(lw, At::Bytes(base, offset + part.byte as i64), &part.start)?;
+        &First::Record { t, behind, ref parts, .. } => {
+            let (base, offset) =
+                if behind { (by_copy::lower_new_behind(lw, t)?, 0) } else { at.bytes(lw)? };
+            let record = lw.offset_addr(base, offset);
+            lw.making(record, t, parts, |lw, part| {
+                lower_write(lw, At::Bytes(base, offset + part.byte as i64), &part.start)
+            })?;
+            if behind {
+                at.write_word(lw, record)?;
             }
             Ok(())
         }
     }
+}
+
+/// [`unmake`] compiled, for a new record of `t`.
+///
+/// # Safety
+/// As [`unmake`].
+pub(crate) unsafe fn lower_unmake(
+    lw: &mut Lowerer,
+    record: Value,
+    t: DyadPtr,
+    made: usize,
+) -> Result<Value, CompileError> {
+    let (t, made) = (lw.node_addr(t), lw.const_i64(made as i64));
+    lw.call_seed(compiled_unmake as *const () as usize, &[record, t, made])
+}
+
+/// # Safety
+/// Called only by compiled code, with its context and what [`lower_unmake`] was handed.
+unsafe extern "C" fn compiled_unmake(
+    ctx: *mut Context,
+    record: *mut u8,
+    t: DyadPtr,
+    made: i64,
+) -> i64 {
+    crate::run::interpret_step(ctx, |rt| {
+        // SAFETY: the caller's contract.
+        unsafe {
+            let start = of_type(&rt.store.starts, rt.types(), t);
+            unmake(rt, record, &start, made as usize).map(|()| 0)
+        }
+    })
 }
 
 /// # Safety

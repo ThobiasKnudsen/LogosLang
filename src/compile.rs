@@ -123,6 +123,8 @@ enum Unwind<'a> {
     /// An argument a call holds, passed as `this`; `first` marks the call's first, from which
     /// its arguments end as one.
     Held { arg: DyadPtr, this: Value, first: bool },
+    /// A new record of `t`, whose first `made` fields are written.
+    Making { record: Value, t: DyadPtr, made: usize },
     /// A line, holding the values it made that nothing took, from `last` of [`Lowerer::made`]
     /// down, which its end frees in that order (›A value's teardown runs where its life ends;
     /// the ending identity reads the type's `free` slot‹ [[R57]]).
@@ -1314,6 +1316,10 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                         }
                     }
                 }
+                Unwind::Making { record, t, made } => {
+                    self.unwind.truncate(k);
+                    crate::identities::start::lower_unmake(self, record, t, made)?;
+                }
                 Unwind::Line { mut last } => {
                     self.unwind.truncate(k);
                     while let Some(j) = last {
@@ -2386,6 +2392,28 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         let given = rest(self)?;
         self.unwind.truncate(at);
         Ok(given)
+    }
+
+    /// Lowers each of `fields`, the writes of a new record of `t` at `record` in order, by `write`;
+    /// a fault in one ends those before it.
+    ///
+    /// # Safety
+    /// `t` must be the record type whose start `fields` are, and `record` a place for it.
+    pub(crate) unsafe fn making<F>(
+        &mut self,
+        record: Value,
+        t: DyadPtr,
+        fields: &[F],
+        write: impl Fn(&mut Self, &F) -> Result<(), CompileError>,
+    ) -> Result<(), CompileError> {
+        let at = self.unwind.len();
+        for (made, field) in fields.iter().enumerate() {
+            self.unwind.truncate(at);
+            self.unwind.push(Unwind::Making { record, t, made });
+            write(self, field)?;
+        }
+        self.unwind.truncate(at);
+        Ok(())
     }
 
     /// The value `node` gave ahead, taken.
