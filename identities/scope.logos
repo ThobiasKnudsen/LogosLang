@@ -54,7 +54,8 @@ scope := pub type (
             if (lines@.ends_line_at(i)) (
                 k := mut (try unparsed_highest_rank(line, lines@.first(), i)),
                 while k != parse_tape.VOID_INDEX (
-                    try _parse_word(line, k),
+                    word := parse_tape_view (lines, k),
+                    try word.parse_word(),
                     k = try unparsed_highest_rank(line, lines@.first(), i)
                 ),
                 finished := lines@.size,
@@ -63,16 +64,22 @@ scope := pub type (
                 if lines@.size > finished + 1
                     error.unconstructed «expected one expression, found more»,
                 if lines@.size > finished (
-                    built := try lines@.at(finished),
-                    if (built@:type) == unknown_name (
+                    # Its row, since `:type` of a built word would run the word's `parse`.
+                    built := mut _address,
+                    built.as_dyad = try lines@.at(finished),
+                    if built.as_row@.kind == &unknown_name (
                         error.unknown_name «unknown name»
                     )
                 ),
                 if open ( i = lines@.first() )
             ) else (
                 before := lines@.index_of(i, -1),
-                if _rank(lines@.get(i, 0)) >= _rank(OPENER) ( try _parse_word(line, i) )
-                else ( try _stand_alone(line, i) ),
+                word := parse_tape_view (lines, i),
+                # A word whose `parse` looked ahead may have built this one.
+                if not (lines@.is_parsed_at(i)) (
+                    if _built_at_discovery(lines@.get(i, 0)) ( try word.parse_word() )
+                    else ( try word.stand_alone() )
+                ),
                 # A word may have taken itself off the tape.
                 if (lines@.is_dyad_at(i)) ( i = lines@.index_of(i, 1) )
                 else if before == parse_tape.VOID_INDEX ( i = lines@.first() )
@@ -83,37 +90,10 @@ scope := pub type (
         try tape.tape@.read_on(tape.origin, try lines@.stop())
     ),
 
-    # 0 for a value that is no type, such as a number: only a type has a `parse`.
-    _rank := static fn (d := @dyad) -> f64 (
-        if (d@:type == type) ( return f64 (d@.parse_rank) ),
-        return f64 0
-    ),
-    # A value that is no type stands as it is from the start. A word that cannot be read holds its error.
-    _stand_alone := static fn (tape := parse_tape_view, k := i32) -> void! (
-        d := tape.tape@.get(k, 0),
-        if (d@:type == error) (
-            unread := d@,
-            error.unreadable_word «{unread[0].message}»
-        ),
-        if _rank(d) == 0 ( try tape.tape@.set_parsed_at(k, true) )
-    ),
-    # Runs the `parse` of the word at `k`, and reads off its place what became of it.
-    _parse_word := static fn (tape := parse_tape_view, k := i32) -> void! (
-        lines := tape.tape,
-        word := lines@.get(k, 0),
-        edits := lines@.edits,
-        try word@.parse_on(parse_tape_view (lines, k)),
-        if (lines@.is_dyad_at(k)) and not (lines@.is_parsed_at(k)) (
-            if (lines@.get(k, 0) != word) (
-                # Handed on to another identity, whose turn it is.
-                try _stand_alone(tape, k)
-            ) else if lines@.edits == edits (
-                # It found nothing to take, and stands as its own value.
-                try lines@.set_parsed_at(k, true)
-            ) else (
-                error.unconstructed «a word's `parse` changed the tape and neither finished its word nor handed it on»
-            )
-        )
+    # A word that ranks as high as `(` is built as it is lexed, and every other one waits for the line's end.
+    _built_at_discovery := static fn (d := @dyad) -> bool (
+        if not (parse_tape_view.has_parse(d)) ( return false ),
+        return parse_tape_view.rank(d) >= parse_tape_view.rank(OPENER)
     ),
     # The word from `start` up to `end` whose turn it is: the highest `parse_rank`, and of several with that rank the
     # last one that groups `right`, or else the first. `VOID_INDEX` when every word is parsed.
@@ -124,11 +104,11 @@ scope := pub type (
         while k != end (
             if not (tape.tape@.is_parsed_at(k)) (
                 d := tape.tape@.get(k, 0),
-                rank := _rank(d),
-                if rank > best_rank (
+                rank := parse_tape_view.rank(d),
+                if best == parse_tape.VOID_INDEX or rank > best_rank (
                     best = k,
                     best_rank = rank
-                ) else if rank == best_rank and rank > 0 (
+                ) else if rank == best_rank (
                     if (d@.associativity == right) ( best = k )
                 )
             ),
