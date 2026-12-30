@@ -41264,6 +41264,102 @@ fn a_write_ends_what_it_displaces_and_holds_its_own_at_every_place() {
     ]);
 }
 
+/// A field's write puts the value there once, where the line is written, and the field ends it
+/// once, whether or not its type has a `parse` (›A field is filled at run, per evaluation; its type
+/// decides how the operand is used‹ [[R193]]).
+#[test]
+fn a_field_of_a_type_with_a_parse_is_written_as_a_plain_record_s_is() {
+    // The field's type, two names holding values of it, how `x.v` is read, and what the two and
+    // the write over the first print.
+    let kinds = [
+        ("num", "i32", "a := i32 1, b := i32 2", "x.v", "1", "2", ""),
+        ("rat", "rational_number", "a := (1/3), b := (2/3)", "x.v", "1/3", "2/3", ""),
+        ("rec", "pr", "a := pr (1, 2), b := pr (3, 4)", "x.v.n", "1", "3", ""),
+        (
+            "map",
+            "hashmap i32 -> mut i32",
+            "a := mut hashmap i32 -> mut i32, a.set(3, 1), \
+             b := mut hashmap i32 -> mut i32, b.set(3, 2)",
+            "(x.v)[3]",
+            "1",
+            "2",
+            "",
+        ),
+        ("text", "string", "a := «one», b := «two»", "x.v", "one", "two", ""),
+        (
+            "address",
+            "@mut i32",
+            "i := mut i32 1, j := mut i32 2, a := &i, b := &j",
+            "x.v@",
+            "1",
+            "2",
+            "",
+        ),
+        ("one_of", "un", "a := mut un, a.i = 1, b := mut un, b.i = 2", "x.v.i", "1", "2", ""),
+        (
+            "list",
+            "vec mut i32",
+            "a := vec mut i32 [1], b := vec mut i32 [2]",
+            "x.v[0]",
+            "1",
+            "2",
+            "",
+        ),
+        ("freeing", "bag", "a := bag (1), b := bag (2)", "x.v.n", "1", "2", "freed 1\n"),
+    ];
+    let mut want = String::new();
+    for (name, _, _, _, a, b, freed) in &kinds {
+        // `x` ends before the names it was written from, the last made first.
+        let ends = if freed.is_empty() { "" } else { "freed 2\nfreed 2\nfreed 1\n" };
+        want += &format!("{name}\nran\n{a} {a}\n{freed}{b}\n{ends}");
+    }
+    want += "5 1\n";
+    let parse = ", parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape.is_constructed[0] = true )";
+    let program = |parse: &str| {
+        let mut src = format!(
+            "{PRINTING_BAG}, pr := type ( n := pub mut i32, k := pub mut i32 ), \
+             un := type union ( i := mut i32, b := mut bool )"
+        );
+        for (name, ty, names, read, _, _, _) in &kinds {
+            let free = match *name {
+                "list" | "freeing" => ", free := static pub fn () -> void ( v.free() )",
+                _ => "",
+            };
+            src += &format!(
+                ", l_{name} := type ( v := pub mut {ty}{free}{parse} ), \
+                 mk_{name} := fn (c := {ty}) -> {ty} ( print «ran», c ), \
+                 f_{name} := fn () -> void ( {names}, x := mut l_{name}, \
+                 x.v = mk_{name}(a), print «{{{read}}} {{{read}}}», \
+                 x.v = b, print «{{{read}}}» ), print «{name}», f_{name}()"
+            );
+        }
+        src + ", p := mut pr (1, 2), x := mut l_rec, x.v = p, x.v.n = 5, print «{x.v.n} {p.n}»"
+    };
+    assert_runs_on_any_heap(&[(program(""), &want), (program(parse), &want)]);
+}
+
+/// A slot that still holds the operand its `parse` put there holds no value: nothing is ended for
+/// it, by the field or by a write over it, and a name placed there keeps its own.
+#[test]
+fn a_field_that_holds_an_operand_ends_nothing_of_it() {
+    let defs = format!(
+        "{PRINTING_BAG}, l := type ( v := pub mut bag, \
+         free := static pub fn () -> void ( v.free() ), \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
+         q := type ( associativity := static pub right, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = l, \
+         tape[0].v = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), w := bag (4)"
+    );
+    assert_runs_on_any_heap(&[
+        (format!("{defs}, x := q w, print «{{x.v.n}}»"), "4\nfreed 4\n"),
+        (
+            format!("{defs}, x := mut q w, x.v = bag (5), print «{{x.v.n}} {{w.n}}»"),
+            "5 4\nfreed 5\nfreed 4\n",
+        ),
+    ]);
+}
+
 /// A write from the list it writes, or of a whole list or map a list holds, takes its copy before
 /// the old value ends.
 #[test]
