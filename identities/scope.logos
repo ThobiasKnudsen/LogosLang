@@ -83,12 +83,12 @@ scope := pub type (
         try tape.tape@.read_on(tape.origin, try lines@.stop())
     ),
 
-    # 0 for what has no `parse` of its own.
+    # 0 for a value that is no type, such as a number: only a type has a `parse`.
     _rank := static fn (d := @dyad) -> f64 (
         if (d@:type == type) ( return f64 (d@.parse_rank) ),
         return f64 0
     ),
-    # A word with no `parse` is its own value from the start. One that cannot be read holds its error.
+    # A value that is no type stands as it is from the start. A word that cannot be read holds its error.
     _stand_alone := static fn (tape := parse_tape_view, k := i32) -> void! (
         d := tape.tape@.get(k, 0),
         if (d@:type == error) (

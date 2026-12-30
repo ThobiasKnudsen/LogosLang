@@ -9735,7 +9735,7 @@ fn both_drivers(texts: &[&str]) -> Vec<[Result<String, String>; 2]> {
                 .with_lower(&core.lower);
             // The Rust parser's own graph is its line, which is never run. An operand keeps its bracket's
             // scope, where a whole line hands on what the bracket gives.
-            let of_rust = n >= READ && (n - READ) % 2 == 0;
+            let of_rust = n >= READ && (n - READ).is_multiple_of(2);
             let outcome = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|tail| {
                 if of_rust {
                     let (cell, _) = tail.expect("the text is a line");
@@ -9788,7 +9788,7 @@ fn both_drivers(texts: &[&str]) -> Vec<[Result<String, String>; 2]> {
                 shown.expect("the words are read");
             }
         }
-        given.chunks_exact(2).map(|both| [both[0].clone(), both[1].clone()]).collect()
+        given.as_chunks::<2>().0.to_vec()
     })
 }
 
