@@ -386,13 +386,6 @@ pub(super) struct KeptValue {
     pub(super) in_program_frame: bool,
 }
 
-impl Spot<'_> {
-    /// The place in the text the parse at it was reading.
-    pub(super) fn at(&self) -> usize {
-        self.at
-    }
-}
-
 impl OpenScope {
     /// A program's or an imported file's top level (›A scope's value is what it evaluates to, and
     /// `return` is an optional early exit from the enclosing function‹ [[R207]]).
@@ -2603,10 +2596,11 @@ impl<'a> Parser<'a> {
 
     /// `arm`, read at `at`, each node that gives its value landed in `ty`, as a function's result
     /// lands in its `->` type; every path through it gives one or leaves. A line held for the run
-    /// lands in a pointer that only lends, whether `ty` owns or not: no copy stands in for a pointer
-    /// the line borrows, so who owns it would show only when it runs.
+    /// and a `dyad` the arm only borrows land in a pointer that only lends, whether `ty` owns or
+    /// not: no copy stands in for a pointer the line borrows, so who owns it would show only when it
+    /// runs.
     fn land_arm(&mut self, arm: DyadPtr, ty: DyadPtr, at: usize) -> Result<DyadPtr, ParseError> {
-        use crate::identities::{numtype, pointer, waiting};
+        use crate::identities::{drop_model, numtype, pointer, waiting};
         let (store, types) = (&mut *self.rt.store, self.types);
         let mut arm = arm;
         // SAFETY: `arm` is the reduced dyad just parsed; `ty` is a type node from the store.
@@ -2623,7 +2617,10 @@ impl<'a> Parser<'a> {
                 if dyad::ty(leaf) == types.waiting.line {
                     return Ok(leaf);
                 }
-                crate::identities::land(store, types, leaf, ty)
+                let borrows = crate::identities::read::output_type(types, leaf) == types.dyad_
+                    && drop_model::teardown_of(types, leaf) == drop_model::Teardown::Nothing;
+                let into = if borrows { held_into } else { ty };
+                crate::identities::land(store, types, leaf, into)
             })
         };
         match flow {
@@ -3172,6 +3169,7 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         // Each uncommitted literal argument commits to its parameter's declared type.
         let types = self.types;
+        let deeds = self.cx.lists.deeds();
         // SAFETY: `callee` and `args` are reduced dyads from the store.
         unsafe {
             use crate::identities::drop_model::{build_hold, param_holds, teardown_of, Teardown};
@@ -3191,6 +3189,8 @@ impl<'a> Parser<'a> {
             self.check_handed_functions(callee, &written)?;
         }
         let call = build_call(self.rt.store, callee, &args);
+        self.cx.lists.done_by(deeds, call);
+        self.kept.keep_of_call(call);
         // SAFETY: `callee` is a reduced dyad from the store.
         let record_out = unsafe {
             crate::identities::fn_mod::call_parts(types, callee).and_then(|(_, out)| {

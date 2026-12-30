@@ -1813,7 +1813,7 @@ impl<'a> Parser<'a> {
             }
             let stood = dyad_place::stable(self.rt.store, types, held);
             if stood != held {
-                self.cx.lists.stands_for(stood, node);
+                self.kept.stands_for(stood, node);
             }
             if stood == held || !ends {
                 return Ok(stood);
@@ -1824,7 +1824,8 @@ impl<'a> Parser<'a> {
             let ty = dyad::ty(stood);
             return match read::carry_of(types, ty) {
                 Some(carry) if teardown_of_type(types, ty) != Teardown::Nothing => {
-                    Ok(self.stand_ran(ran::word_in(carry, stood), ty))
+                    let word = dyad_place::value_in(self.rt.store, carry, stood);
+                    Ok(self.stand_ran(word, ty))
                 }
                 _ => Ok(stood),
             };
@@ -1840,7 +1841,7 @@ impl<'a> Parser<'a> {
                 let run = dyad_place::build_new_node(self.rt.store, types, node, out);
                 let held = self.run_on_pass(run).map_err(ParseError::Run)? as usize as DyadPtr;
                 let stood = dyad_place::take_over(&mut self.rt, held);
-                (Some(stood), ran::word_in(carry, stood))
+                (Some(stood), dyad_place::value_in(self.rt.store, carry, stood))
             }
         };
         let stood = match stood {
@@ -1848,7 +1849,7 @@ impl<'a> Parser<'a> {
             _ if ends => self.stand_ran(word, given),
             _ => ran::build(self.rt.store, types, word, false, given),
         };
-        self.cx.lists.stands_for(stood, node);
+        self.kept.stands_for(stood, node);
         Ok(stood)
     }
 

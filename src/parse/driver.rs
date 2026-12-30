@@ -92,8 +92,28 @@ fn instances_constructor(
     let f = unsafe { crate::identities::meta::constructor_of(p.as_held(t)) };
     p.build_waiting(f)?;
     // An instance's parse runs over the instance, never over a type's fresh node.
-    // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of that type.
-    unsafe { p.run_logos_body(f, id, None, tape) }
+    // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of
+    // that type, which the cell's name holds where it names a `dyad` place.
+    unsafe {
+        let name = tape.at(0).filter(|c| !c.constructed).map(|c| (c.node(), c.identity(p.types)));
+        let (instance, held) = match name {
+            Some((_, place)) if place != id && p.is_dyad_place(place) => {
+                let held = p.stood_on(id, place);
+                (held, Some((held, p.through_place(place, held))))
+            }
+            _ => (id, None),
+        };
+        let outer = p.rt.swap_held_this(held);
+        let ran = p.run_logos_body(f, instance, None, tape);
+        p.rt.swap_held_this(outer);
+        // A cell left holding the value stands for the place that holds it, as before the run.
+        if let (Some((node, _)), Some((value, _)), Some(cell)) = (name, held, tape.at_mut(0)) {
+            if cell.node() == value {
+                cell.set_node(node);
+            }
+        }
+        ran
+    }
 }
 
 /// The constructor a function's signature gives its values, the call defaults' `parse`: a
@@ -1300,16 +1320,18 @@ impl<'a> Parser<'a> {
                 receives: args.len() > listed,
             };
             // SAFETY: the callee and `args` are reduced dyads.
-            unsafe { self.refuse_ended(&call, &args) }?;
+            let uses = unsafe { self.refuse_ended(&call, &args) }?;
             // A call for a type runs where it is built, so what stands before it runs first.
             // SAFETY: `id` is the resolved callee.
             if self.in_pass_order() && unsafe { self.returns_type(id) } {
                 self.run_first(tape, cell.start)?;
             }
+            let around = self.kept.about_to_call(uses);
             // SAFETY: `id` is the resolved callee and `args` reduced dyads.
-            let node = unsafe { build(self, id, &args) }?;
+            let node = unsafe { build(self, id, &args) };
+            self.kept.about_to_call(around);
             tape.remove(1);
-            tape.place(node);
+            tape.place(node?);
             return Ok(Constructed::Gave);
         }
         Ok(Constructed::Decline)
@@ -1945,6 +1967,7 @@ impl<'a> Parser<'a> {
         &mut self,
         node: DyadPtr,
     ) -> Result<i64, crate::run::RunError> {
+        self.refuse_line_ends()?;
         // SAFETY: `node` is a valid dyad in the store (the caller's contract).
         self.hosted(|rt| unsafe { rt.run(node) })
     }
@@ -1958,6 +1981,7 @@ impl<'a> Parser<'a> {
         &mut self,
         node: DyadPtr,
     ) -> Result<Option<i64>, crate::run::RunError> {
+        self.refuse_line_ends()?;
         // SAFETY: `node` is a valid dyad in the store (the caller's contract).
         self.hosted(|rt| unsafe { rt.run_line(node) })
     }
@@ -1973,6 +1997,7 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
         dest: *mut u8,
     ) -> Result<i64, crate::run::RunError> {
+        self.refuse_line_ends()?;
         // SAFETY: the caller's contract.
         self.hosted(|rt| unsafe { rt.apply_into(f, node, Some(dest)) })
     }

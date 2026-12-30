@@ -481,13 +481,17 @@ impl<'a> Parser<'a> {
         }
         with.extend(args);
         let receives = self.takes_this(f);
-        self.refuse_ended(&in_use::Calls { callee: f, name, at: left.start, receives }, &with)?;
+        let call = in_use::Calls { callee: f, name, at: left.start, receives };
+        let uses = self.refuse_ended(&call, &with)?;
         if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }
         // The call's result is no member: the path was the member's own.
         self.cx.member_path.clear();
-        self.build_fn_call(f, &with).map(Some)
+        let around = self.kept.about_to_call(uses);
+        let call = self.build_fn_call(f, &with);
+        self.kept.about_to_call(around);
+        call.map(Some)
     }
 
     /// Whether the member `name` of the type `t` is a function that works on a value of `t`, which
@@ -2079,7 +2083,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `place` must be a reduced dyad off the tape and `held` a node from the store.
-    unsafe fn through_place(&mut self, place: DyadPtr, held: DyadPtr) -> DyadPtr {
+    pub(super) unsafe fn through_place(&mut self, place: DyadPtr, held: DyadPtr) -> DyadPtr {
         if !self.is_dyad_place(place) {
             return held;
         }
@@ -2115,7 +2119,8 @@ impl<'a> Parser<'a> {
     /// the node itself, even one whose reading would run, which a read gives in a `dyad`; `None`
     /// where the place was read through to nothing and stands.
     fn held_node(&mut self, place: DyadPtr, read: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
-        Ok(self.held_now(place)?.or((read != place).then_some(read)))
+        let held = self.held_in(place)?.map(|held| self.stood_on(held, place));
+        Ok(held.or((read != place).then_some(read)))
     }
 
     /// The comptime index a `[…]` cell carries when its interior is a
