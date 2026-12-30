@@ -79,8 +79,9 @@ pub(crate) unsafe fn owns(types: &Core, ty: DyadPtr) -> bool {
     owned(types, ty).is_some()
 }
 
-/// Whether a copy of a value of `ty` must be freed by an owner, so only a place that holds its
-/// value takes one; a map's tables the store keeps, so any place takes a copy of a map.
+/// Whether a copy of a value of `ty` must be freed by an owner, so only a place that ends its
+/// value takes one; a map's tables the store keeps, so a place that holds its value takes a copy
+/// of a map.
 ///
 /// # Safety
 /// `ty` must be null or a type node from the store.

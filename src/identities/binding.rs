@@ -774,4 +774,5 @@ pub(super) fn register_type(
     cx.declare_fields(binding_, scope_ty, &gated);
     cx.declare("binding", binding_);
     cx.placings.insert(binding_, super::place::by_frame);
+    cx.holdings.insert(binding_, super::drop_model::name_holding);
 }

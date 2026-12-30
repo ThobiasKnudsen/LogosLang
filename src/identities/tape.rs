@@ -173,6 +173,9 @@ pub(super) fn register(
     for id in [slot, cell_dyad_at, cell_value, cell_number, cell_node, cell_into] {
         cx.placings.insert(id, place_line);
     }
+    for id in [slot, cell_value, stamp_place] {
+        cx.holdings.insert(id, super::drop_model::node_holding);
+    }
     for id in [cell_type, cell_gives] {
         cx.placings.insert(id, super::place::run_now);
     }

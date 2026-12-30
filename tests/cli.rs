@@ -16817,6 +16817,32 @@ fn a_write_through_a_dyad_place_finds_its_list_after_the_right_side_has_run() {
     }
 }
 
+/// A write over an element of the list a `dyad` place holds ends the value it displaces and gives
+/// the list one of its own, which ends with the list (›`:=` decides nothing about copy or
+/// reference; the type's reading rule does‹ [[R107]], ›A value owns what its elements hold and
+/// frees it‹ [[R226]]).
+#[test]
+fn a_write_over_an_element_through_a_dyad_place_ends_each_value_once() {
+    let defs = format!("{LISTS}, put := fn (l := mut dyad, v := bag) -> void ( l[0] = v )");
+    let start = "b2 := bag (2), d := mut dyad ?, d = LIST mut bag [mut bag (1), mut bag (5)]";
+    for list in ["array", "vec"] {
+        let bodies = [
+            ("d[0] = b2", "freed 1\n2 2\nfreed 2\nfreed 5\nfreed 2\n"),
+            ("put(d, b2)", "freed 1\n2 2\nfreed 2\nfreed 5\nfreed 2\n"),
+            ("d[0] = bag (2)", "freed 1\n2 2\nfreed 2\nfreed 5\nfreed 2\n"),
+            ("d[0] = d[1]", "freed 1\n5 2\nfreed 5\nfreed 5\nfreed 2\n"),
+        ]
+        .map(|(write, want)| {
+            (format!("{start}, {write}, print «{{d[0].n}} {{b2.n}}»").replace("LIST", list), want)
+        });
+        let rows: Vec<_> = bodies.iter().map(|(body, want)| (false, &**body, *want)).collect();
+        assert_bodies_run_on_any_heap(&defs, &rows);
+        let top: Vec<_> =
+            bodies.iter().map(|(body, want)| (format!("{defs}, {body}"), *want)).collect();
+        assert_runs_on_any_heap(&top);
+    }
+}
+
 /// A write into a list or a map that a `dyad` place holds goes on from what the place holds once the
 /// `free` it ran is over, where that `free` gave the place another (›`=` sits beside `:=`, and
 /// returns nothing‹ [[R277]]).
@@ -26904,6 +26930,13 @@ fn x_free_runs_the_teardown_and_ends_x() {
         format!("{array}, {BOX}, x := box (1, 2), arr := array boxed [move x], arr[0].free(), print «after»"),
         "free\nafter\n",
     ));
+    runs.push((
+        format!(
+            "{array}, {BOX}, g := fn () -> i32 ( x := box (1, 2), \
+             arr := array boxed [move x], arr[0].free(), 1 ), g.compile(), g()"
+        ),
+        "free\n1\n",
+    ));
     assert_runs(&runs);
     assert_refused(&[
         (format!("{RECORD}, a := bag (1), a.free(), print «{{a.n}}»").as_str(), "`a` is dead here"),
@@ -26911,14 +26944,6 @@ fn x_free_runs_the_teardown_and_ends_x() {
             format!("{RECORD}, a := bag (1), i := mut 0, while i < 1 ( a.free(), i = i + 1 ), 0")
                 .as_str(),
             "move or free of a name declared outside this loop or function body",
-        ),
-        (
-            format!(
-                "{array}, {BOX}, g := fn () -> i32 ( x := box (1, 2), \
-                 arr := array boxed [move x], arr[0].free(), 1 ), g.compile(), g()"
-            )
-            .as_str(),
-            "cannot be compiled yet",
         ),
     ]);
 }
@@ -28066,15 +28091,15 @@ fn free_of_an_element_runs_its_free_there_and_the_array_skips_it() {
         assert_eq!(code, Some(0), "{tail}: stderr: {stderr}");
         assert_eq!(stdout, "free\nafter\n", "{tail}");
     }
-    // A compiled body holding the cell's free declines to compile.
     for free in ["arr[0].free()", "(arr.ptr + 0)@.free()"] {
-        let g = format!(
-            "g := fn () -> i32 ( x := box (1, 2), arr := array boxed [move x], {free}, 1 )"
+        assert_bodies_run_on_any_heap(
+            &format!("{array}, {BOX}"),
+            &[(
+                true,
+                &format!("x := box (1, 2), arr := array boxed [move x], {free}, print «after»"),
+                "free\nafter\n",
+            )],
         );
-        let (code, stdout, stderr) = run_line(&format!("{array}, {BOX}, {g}, g.compile(), g()"));
-        assert_eq!(code, Some(1), "{free}: stderr: {stderr}");
-        assert!(stdout.is_empty(), "{free}: stdout: {stdout}");
-        assert!(stderr.contains("cannot be compiled yet"), "{free}: stderr: {stderr}");
     }
     // The cell is reached whatever its type, bounds check included; over `i32` nothing is freed.
     for tail in [
@@ -41642,6 +41667,215 @@ fn a_write_that_displaces_a_value_runs_its_path_once() {
              i0 := fn () -> i32 ( print «i», 0 ), g := fn () -> i32 ( print «g», 2 )"
         ),
         &[(true, "us[i0()].i = g(), print «{us[0].i}»", "g\ni\nfreed 7\n2\nfreed 7\n")],
+    );
+}
+
+/// Every place `=` writes ends the value it displaces once and holds one of its own: the copy of a
+/// value a name holds, or the value just made or moved there, on both tiers (›`=` sits beside
+/// `:=`, and returns nothing‹ [[R277]], ›`:=` decides nothing about copy or reference; the type's
+/// reading rule does‹ [[R107]]).
+#[test]
+fn a_write_ends_what_it_displaces_and_holds_its_own_at_every_place() {
+    // How each place is made, holding `bag (1)`, and the path that writes and reads it.
+    let places = [
+        ("x := mut bag (1)", "x"),
+        ("x := mut mh(1)", "x.b"),
+        ("a := mut array mut bag [mut bag (1)]", "a[0]"),
+        ("a := mut vec mut bag [mut bag (1)]", "a[0]"),
+        ("a := mut vec mut h [mh(1)]", "a[0].b"),
+        ("a := mut vec mut vec mut bag [mut vec mut bag [mut bag (1)]]", "a[0][0]"),
+        ("x := mut bag (1), q := &x", "q@"),
+        ("a := mut vec mut bag [mut bag (1)], q := &a[0]", "q@"),
+        ("x := mut bag (1)", "g(&x)"),
+        ("u := mut un, u.b = bag (1)", "u.b"),
+        ("t := mut { b := pub mut bag (1) }", "t.b"),
+        ("a := mut vec mut bag [mut bag (1)], a[0].free()", "a[0]"),
+    ];
+    let mut fns = String::new();
+    let (mut calls, mut compiled) = (String::new(), String::new());
+    let mut want = String::new();
+    for (p, (made, place)) in places.iter().enumerate() {
+        for (v, (value, ends)) in
+            [("b2", "freed 2\nfreed 2\n"), ("bag (2)", "freed 2\n"), ("move b2", "freed 2\n")]
+                .iter()
+                .enumerate()
+        {
+            let named = if value.contains("b2") { "b2 := bag (2), " } else { "" };
+            let f = format!("f{p}v{v}");
+            fns += &format!(
+                ", {f} := fn () -> void ( {named}{made}, {place} = {value}, \
+                 print «{{{place}.n}}» )"
+            );
+            calls += &format!(", print «{place} = {value}», {f}()");
+            compiled += &format!(", {f}.compile()");
+            want += &format!("{place} = {value}\nfreed 1\n2\n{ends}");
+        }
+    }
+    let defs = format!(
+        "{PRINTING_BAG}, \
+         h := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+         mh := fn (n := i32) -> h ( t := mut h, t.b = bag (n), t ), \
+         un := type union ( b := mut bag, i := mut i32 ), \
+         g := fn (q := @(mut bag)) -> mut bag ( q@ ){fns}"
+    );
+    assert_runs_on_any_heap(&[
+        (format!("{defs}{calls}"), &want),
+        (format!("{defs}{compiled}{calls}"), &want),
+    ]);
+}
+
+/// A write from the list it writes, or of a whole list or map a list holds, takes its copy before
+/// the old value ends.
+#[test]
+fn a_write_from_its_own_list_copies_before_it_ends_the_old_value() {
+    let nested = "a := mut vec mut vec mut bag [mut vec mut bag [mut bag (1)]]";
+    let two = "a := mut vec mut bag [mut bag (1), mut bag (2)]";
+    let rows = [
+        (format!("{two}, a[0] = a[1], print «{{a[0].n}}»"), "freed 1\n2\nfreed 2\nfreed 2\n"),
+        (format!("{two}, a[0] = a[0], print «{{a[0].n}}»"), "freed 1\n1\nfreed 1\nfreed 2\n"),
+        (format!("{two}, a = a, print «{{a[0].n}}»"), "freed 1\nfreed 2\n1\nfreed 1\nfreed 2\n"),
+        (
+            format!("{two}, a[0] = if a.size == 2 ( a[1] ) else ( a[0] ), print «{{a[0].n}}»"),
+            "freed 1\n2\nfreed 2\nfreed 2\n",
+        ),
+        (
+            format!("{two}, b2 := bag (3), for i in 0..3 ( a[0] = b2 ), print «{{a[0].n}}»"),
+            "freed 1\nfreed 3\nfreed 3\n3\nfreed 3\nfreed 3\nfreed 2\n",
+        ),
+        (
+            format!(
+                "v := mut vec mut bag [mut bag (2)], {nested}, a[0] = v, \
+                 print «{{a[0][0].n}} {{v[0].n}}»"
+            ),
+            "freed 1\n2 2\nfreed 2\nfreed 2\n",
+        ),
+        (
+            format!("{nested}, a[0] = vec mut bag [mut bag (2)], print «{{a[0][0].n}}»"),
+            "freed 1\n2\nfreed 2\n",
+        ),
+        (format!("{nested}, a[0] = a[0], print «{{a[0][0].n}}»"), "freed 1\n1\nfreed 1\n"),
+        (
+            "n := array i32 [3, 4], a := mut array mut array i32 [[1, 2]], a[0] = n, \
+             print «{a[0][0]} {n[1]}»"
+                .to_string(),
+            "3 4\n",
+        ),
+        (
+            "e := mut hashmap i32 -> mut i32, e.set(1, 5), \
+             a := mut array mut hashmap i32 -> mut i32 [e], \
+             k := mut hashmap i32 -> mut i32, k.set(1, 7), a[0] = k, k[1] = 9, \
+             print «{a[0][1]} {k[1]}»"
+                .to_string(),
+            "7 9\n",
+        ),
+    ];
+    let rows: Vec<_> = rows.iter().map(|(body, want)| (true, &**body, *want)).collect();
+    assert_bodies_run_on_any_heap(PRINTING_BAG, &rows);
+    // A field takes a copy of a map, whose tables no owner frees.
+    let field = "pt := type ( m := pub mut hashmap i32 -> mut i32 ? ), p := mut pt, \
+                 q := mut hashmap i32 -> mut i32, q.set(2, 7), p.m = q, q[2] = 8, v := (p.m)[2], \
+                 print «{v} {q[2]}»";
+    assert_runs_on_any_heap(&[(field.to_string(), "7 8\n")]);
+}
+
+/// A list a program writes ends and copies its elements as `vec` does, and a place that holds no
+/// value yet ends none.
+#[test]
+fn a_write_through_a_list_of_the_programs_own_ends_its_element_once() {
+    let defs = format!(
+        "{PRINTING_BAG}, \
+         lst := type ( ptr := pub mut own @(mut bag) ?, \
+             free := static pub fn () -> void ( (ptr + 0)@.free(), (ptr + 1)@.free(), ptr.free() ), \
+             put := pub static fn (i := u64) -> mut bag ( (ptr + i)@ ) ), \
+         l := mut lst, l.ptr = (alloc 2 of mut bag ?).value, (l.ptr + 0)@ = bag (1)"
+    );
+    assert_bodies_run_on_any_heap(
+        &defs,
+        &[
+            (
+                true,
+                "b2 := bag (2), l.put(0) = b2, print «{l.put(0).n}»",
+                "freed 1\n2\nfreed 2\nfreed 2\n",
+            ),
+            (
+                true,
+                "l.put(1) = bag (3), l.put(0) = l.put(1), print «{l.put(0).n} {l.put(1).n}»",
+                "freed 1\n3 3\nfreed 3\nfreed 3\n",
+            ),
+        ],
+    );
+    assert_bodies_run_on_any_heap(
+        &format!("{PRINTING_BAG}, b2 := bag (2), a := mut vec mut bag []"),
+        &[(
+            true,
+            "for i in 0..5 ( a.append(b2) ), print «{a.size} {a[4].n}»",
+            "5 2\nfreed 2\nfreed 2\nfreed 2\nfreed 2\nfreed 2\nfreed 2\n",
+        )],
+    );
+}
+
+/// Where the path finds no place, the value built for it ends once, and the name it was copied
+/// from once at its own end.
+#[test]
+fn a_write_that_finds_no_place_ends_the_value_it_built() {
+    let list = "a := mut vec mut bag [mut bag (1)]";
+    let nested = "a := mut vec mut vec mut bag [mut vec mut bag [mut bag (1)]]";
+    for (made, write, want) in [
+        (list, "a[3] = b2", "freed 2\nfreed 1\nfreed 2\n"),
+        (list, "a[3] = move b2", "freed 2\nfreed 1\n"),
+        (list, "a[3] = bag (4)", "freed 4\nfreed 1\nfreed 2\n"),
+        (nested, "a[0][3] = b2", "freed 2\nfreed 1\nfreed 2\n"),
+    ] {
+        for compile in ["", "f.compile(), "] {
+            let src = format!(
+                "{PRINTING_BAG}, f := fn () -> void ( b2 := bag (2), {made}, {write}, \
+                 print «no» ), {compile}f()"
+            );
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, &*stdout), (Some(1), want), "{src}: stderr: {stderr}");
+            assert!(stderr.contains("error.index_out_of_range"), "{src}: stderr: {stderr}");
+        }
+    }
+}
+
+/// The `free` of an element a write displaces may make the list grow or write the same element:
+/// the new value lands in the list as it then is. Where the path runs once and that `free` may
+/// move what it found, the write is refused where it is written.
+#[test]
+fn a_write_to_an_element_lands_in_the_list_its_free_leaves() {
+    let act = |does: &str| {
+        format!(
+            "armed := mut false, nop := fn () -> void ( print «nop» ), act := mut nop, \
+             bag := type ( n := pub mut i32, free := static pub fn () -> void ( \
+                 print «freed {{n}}», if armed ( armed = false, act() ) ) ), \
+             a := mut vec mut bag [], g1 := bag (1), g3 := bag (3), \
+             g := fn (q := @(mut bag)) -> mut bag ( q@ ), \
+             say := fn (k := u64) -> mut bag ( print «say», (a.ptr + k)@ ), \
+             ac := fn () -> void ( {does} ), act = ac, a.append(g1)"
+        )
+    };
+    let grows = act("for k in 0..2 ( a.append(g3) )");
+    let ends = "freed 3\nfreed 1\nfreed 2\nfreed 3\nfreed 3\n";
+    let (made, named) = (format!("freed 1\n2 3\n{ends}"), format!("freed 1\n2 3\nfreed 2\n{ends}"));
+    assert_bodies_run_on_any_heap(
+        &grows,
+        &[
+            (true, "armed = true, a[0] = bag (2), print «{a[0].n} {a.size}»", &made),
+            (true, "b2 := bag (2), armed = true, a[0] = b2, print «{a[0].n} {a.size}»", &named),
+        ],
+    );
+    assert_bodies_run_on_any_heap(
+        &act("a[0] = bag (9)"),
+        &[(
+            true,
+            "armed = true, a[0] = bag (2), print «{a[0].n} {a.size}»",
+            "freed 1\nfreed 9\n2 1\nfreed 3\nfreed 1\nfreed 2\n",
+        )],
+    );
+    assert_refused_on_both_tiers(
+        &grows,
+        "it may grow what holds the place it writes",
+        &["g(&a[0]) = bag (2)", "say(0) = bag (2)"],
     );
 }
 

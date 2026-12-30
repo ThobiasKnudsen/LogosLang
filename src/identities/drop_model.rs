@@ -725,35 +725,96 @@ pub(crate) unsafe fn build_place_free(
     Ok(node)
 }
 
-/// Whether `=` over `target` writes a place that holds its value, a name, an owning field, an
-/// entry of a `{ … }` value or an element holding a record whose values have an end: the place
-/// frees the value it displaces and takes a copy of one it would only borrow.
-///
-/// # Safety
-/// `target` must be the reduced dyad `=` writes.
-pub(crate) unsafe fn holds_place(p: &crate::parse::Parser, target: DyadPtr) -> bool {
-    let types = p.types();
-    dyad::ty(target) == types.binding_ && p.name_holds(target)
-        || owning_field_pointee(types, target).is_some()
-        || p.is_owning_read(target)
-        || is_held_entry(types, target)
-        || cell_teardown(types, target).is_some()
+/// What a place holds, the one fact `=` over it asks: whether it takes a copy of a value it would
+/// only borrow, and whether it frees the value it displaces (›`=` sits beside `:=`, and returns
+/// nothing‹ [[R277]], ›`:=` decides nothing about copy or reference; the type's reading rule does‹
+/// [[R107]]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holding {
+    /// The operand's node, written as it stands (›A field is filled at run, per evaluation; its
+    /// type decides how the operand is used‹ [[R193]], ›Reading a path runs nothing‹ [[R273]]).
+    Node,
+    /// A value the place ends: it takes a copy of its own and frees the value displaced.
+    Owned,
+    /// A value the place never ends: one with no end, or one of a `mut` parameter or of a record's
+    /// `dyad` field, which should end it: stand-in for #256.
+    Unended,
 }
 
-/// `=` over a place that [`holds_place`] or of an owning pointer type, which takes only a value
-/// just made or moved: the free of the value it displaces, `None` over any other place.
+/// What a place of one kind holds, kept on the kind's record.
+pub(crate) type HoldFn = unsafe fn(&Core, DyadPtr) -> Holding;
+
+impl Holding {
+    fn owned(owns: bool) -> Holding {
+        if owns {
+            Holding::Owned
+        } else {
+            Holding::Unended
+        }
+    }
+}
+
+/// What `place`, found, holds: a call that gives a place is found first
+/// ([`super::read::on_path`]).
 ///
 /// # Safety
-/// `target` must be the reduced dyad `=` writes.
+/// `place` must be a reduced dyad from the store.
+pub(crate) unsafe fn holding(types: &Core, place: DyadPtr) -> Holding {
+    match meta::holding_of(dyad::ty(place)) {
+        Some(holding) => holding(types, place),
+        None => Holding::Unended,
+    }
+}
+
+/// A tape's cell or a line's stamp.
+pub(super) unsafe fn node_holding(_: &Core, _: DyadPtr) -> Holding {
+    Holding::Node
+}
+
+/// # Safety
+/// `place` must be a binding dyad from the store.
+pub(super) unsafe fn name_holding(types: &Core, place: DyadPtr) -> Holding {
+    Holding::owned(name_holds(types, place))
+}
+
+/// A field of a record's storage, or an entry of a `{ … }` value.
+///
+/// # Safety
+/// `place` must be a `field` place from the store.
+pub(super) unsafe fn field_holding(types: &Core, place: DyadPtr) -> Holding {
+    let owns = super::copy::is_owning_read(types, place) || is_owning_place(types, place);
+    Holding::owned(owns || is_held_entry(types, place))
+}
+
+/// A field read through its value, or a line's side.
+///
+/// # Safety
+/// `place` must be a node `this::is_field_read` accepts.
+pub(super) unsafe fn read_holding(types: &Core, place: DyadPtr) -> Holding {
+    if super::this::is_line_side(types, place) {
+        return Holding::Node;
+    }
+    Holding::owned(super::copy::is_owning_read(types, place) || is_owning_place(types, place))
+}
+
+/// What a pointer points at, an element of a list among them.
+///
+/// # Safety
+/// `place` must be a `deref_` node from the store.
+pub(super) unsafe fn cell_holding(types: &Core, place: DyadPtr) -> Holding {
+    Holding::owned(cell_teardown(types, place).is_some() || is_owning_place(types, place))
+}
+
+/// `=` over a place that ends its value ([`Holding::Owned`]): the free of the value it displaces.
+///
+/// # Safety
+/// `target` must be the reduced dyad `=` writes, a place that ends its value.
 pub(crate) unsafe fn displaced_free(
     p: &mut crate::parse::Parser,
     target: DyadPtr,
-) -> Result<Option<DyadPtr>, ParseError> {
-    if !holds_place(p, target) && !is_owning_place(p.types(), target) {
-        return Ok(None);
-    }
-    let named = dyad::ty(target) == p.types().binding_ && p.name_holds(target);
-    build_place_free(p, target, named).map(Some)
+) -> Result<DyadPtr, ParseError> {
+    let named = dyad::ty(target) == p.types().binding_;
+    build_place_free(p, target, named)
 }
 
 /// The right side of an `=` over a place that holds: `[value, free, op, output_type]` builds
@@ -1317,8 +1378,8 @@ fn build_inert_free(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr 
 }
 
 /// A value no name holds ends through the same [`end_value`] a line's end calls, a name that holds
-/// its value as [`lower_end_held`] compiles its end, and a record behind its pointer or a `dyad` in
-/// a cell or an owning field in the seed. Any other free that empties a slot no frame holds keeps the
+/// its value as [`lower_end_held`] compiles its end, and a node, a record behind its pointer or a
+/// `dyad` in a cell or an owning field in the seed. Any other free that empties a slot no frame holds keeps the
 /// function interpreted: stand-in for #164.
 fn lower_free(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: `node` is a `free` node `[place, pointee, op]`, `[place, null, op]` or
@@ -1348,7 +1409,7 @@ fn lower_free(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as above.
     let teardown = unsafe { place_teardown(core, place, ty) };
     if op == core.ops.instance_free_ && teardown != Teardown::Nothing {
-        if !matches!(teardown, Teardown::Behind(_) | Teardown::Dyad) {
+        if !matches!(teardown, Teardown::Node(_) | Teardown::Behind(_) | Teardown::Dyad) {
             return Err(CompileError::NotLowerable(node));
         }
         let t = lw.node_addr(ty);
@@ -4845,8 +4906,8 @@ mod tests {
 
     /// ›A union holds one of its members at a time: `union ( a := T, b := U )`‹ [[R379]]: the
     /// owning pointer a union holds is freed when another member is written, when a write of the
-    /// member displaces it, and at the union's end; as a cell that owns, a member takes only a
-    /// value just made or moved, and the cell, too, frees the pointer a write displaces.
+    /// member displaces it, and at the union's end; as a cell that owns, a member takes a copy of a
+    /// value a name holds, and the cell, too, frees the pointer a write displaces.
     #[test]
     fn a_union_frees_the_owning_pointer_it_holds() {
         let u = "u := type union ( p := mut own @i32 ?, i := mut i32 ),\nv := mut u,\n";
@@ -4857,8 +4918,17 @@ mod tests {
         assert_eq!((v, live), (5, 0));
         let (v, live) = run(&format!("{u}q := try alloc 1 of i32 7,\nv.p = move q,\nv.p@"));
         assert_eq!((v, live), (7, 0));
+        let (v, live) = run(&format!(
+            "{u}q := try alloc 1 of mut i32 7,\nv.p = q,\nv.p = q,\nq@ = 8,\nv.p@ * 10 + q@"
+        ));
+        assert_eq!((v, live), (78, 0));
+        let (v, live) = run(
+            "c := try alloc 1 of mut own @i32 ?,\nq := try alloc 1 of mut i32 7,\nc@ = q,\nc@ = q,\n\
+             q@ = 8,\nx := c@@ * 10 + q@,\nc@.free(),\nc.free(),\nx",
+        );
+        assert_eq!((v, live), (78, 0));
         assert_eq!(
-            parse_err(&format!("{u}q := try alloc 1 of i32 7,\nv.p = q")),
+            parse_err(&format!("{u}x := i32 7,\nv.p = &x")),
             ParseError::NonOwningIntoOwning
         );
         let (v, live) = run(
