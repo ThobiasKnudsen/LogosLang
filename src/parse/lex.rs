@@ -831,7 +831,7 @@ impl<'a> Parser<'a> {
         let kept = unsafe { crate::identities::dyad_place::keep(&mut self.rt, held) }
             .map_err(ParseError::Run)?;
         if kept != held {
-            self.cx.lists.stands_for(kept, place);
+            self.kept.stands_for(kept, place);
         }
         Ok(Some(kept))
     }
@@ -842,7 +842,7 @@ impl<'a> Parser<'a> {
         let stood =
             unsafe { crate::identities::dyad_place::stable(self.rt.store, self.types, held) };
         if stood != held {
-            self.cx.lists.stands_for(stood, place);
+            self.kept.stands_for(stood, place);
         }
         stood
     }

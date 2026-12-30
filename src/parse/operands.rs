@@ -1813,7 +1813,7 @@ impl<'a> Parser<'a> {
             }
             let stood = dyad_place::stable(self.rt.store, types, held);
             if stood != held {
-                self.cx.lists.stands_for(stood, node);
+                self.kept.stands_for(stood, node);
             }
             if stood == held || !ends {
                 return Ok(stood);
@@ -1849,7 +1849,7 @@ impl<'a> Parser<'a> {
             _ if ends => self.stand_ran(word, given),
             _ => ran::build(self.rt.store, types, word, false, given),
         };
-        self.cx.lists.stands_for(stood, node);
+        self.kept.stands_for(stood, node);
         Ok(stood)
     }
 

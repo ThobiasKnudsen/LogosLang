@@ -1115,6 +1115,8 @@ pub(crate) struct Holders {
     pub within: Vec<Holder>,
     /// Whether the path goes through a pointer that a place keeps and that only borrows.
     pub kept_pointer: bool,
+    /// Whether a function on the path follows such a pointer, one it was not handed.
+    pub kept_in_call: bool,
     /// The names the path may start at; null for a pointer that only borrows.
     pub roots: Vec<DyadPtr>,
     /// The type of each place written on the path, from the value itself out to the name.
@@ -1385,9 +1387,17 @@ unsafe fn walk(
                     todo.push((body, always(Step::Node(pointer)), Unheld::Within));
                     continue;
                 }
-                if let Some(found) = found.as_deref_mut().filter(|_| body == 0) {
-                    found.kept_pointer |= called(types, pointer).is_none()
+                if let Some(found) = found.as_deref_mut() {
+                    let kept = called(types, pointer).is_none()
                         && super::pointer::lent_where_it_lies(types, pointer).is_none();
+                    match body {
+                        0 => found.kept_pointer |= kept,
+                        _ => {
+                            let handed = dyad::ty(pointer) == types.binding_
+                                && super::drop_model::is_parameter(types, pointer);
+                            found.kept_in_call |= kept && !handed;
+                        }
+                    }
                 }
                 if let Some(step) = owned.and_then(|_| borrowed_from(types, pointer)) {
                     todo.push((body, on(step), Unheld::Within));
@@ -1631,9 +1641,9 @@ unsafe fn is_handed_address(types: &Core, call: DyadPtr, finder: DyadPtr) -> boo
     })
 }
 
-/// The addresses the path `node` runs once for, or that a function which is no method gives from
-/// where nothing says, and goes on from wherever its place lies by then. `shows` is as
-/// [`path_of`] takes it. `None` where that gives none.
+/// The addresses the path `node` goes on from wherever its place lies by then: the one it runs once
+/// for, each that a value or a function gives from where nothing on the path says, and each that a
+/// place keeps and only borrows. `shows` is as [`path_of`] takes it. `None` where that gives none.
 ///
 /// # Safety
 /// As [`path_of`].
@@ -1643,25 +1653,51 @@ pub(crate) unsafe fn addresses_kept(
     node: DyadPtr,
     shows: impl Fn(DyadPtr) -> bool,
 ) -> Option<Vec<DyadPtr>> {
-    let path = path_of(types, node, |_| false, shows)?;
-    if let Some((call, _)) = path.once {
-        return Some(vec![call]);
-    }
+    let once = path_of(types, node, |_| false, shows)?.once.map(|(call, _)| call);
     let mut kept = Vec::new();
-    for ahead in path.ahead {
-        match ahead {
-            Ahead::Value(v) if super::numtype::is_pointer_type(output_type(types, v)) => {
-                kept.push(v);
+    // Whether a function further along the path may follow a pointer that a place keeps.
+    let mut asks = true;
+    for (at, goes) in path(types, node) {
+        if once == Some(at) {
+            kept.push(at);
+            break;
+        }
+        match goes {
+            Goes::In(_) if dyad::ty(at) == types.deref_ => {
+                let pointer = super::binary::step_base(types, super::pointer::deref_parts(at).0);
+                // `&` gives the address of a `dyad` only where a name holds it, which nothing
+                // moves: stand-in for #794.
+                let of_name = super::gate::under(output_type(types, at)) == types.dyad_
+                    && may_hold(ends, types, pointer).is_none();
+                if !of_name && is_kept_pointer(types, pointer) {
+                    kept.push(pointer);
+                }
             }
-            Ahead::Arguments { call, finder }
-                if !super::is_receiver(finder, 0) && may_hold(ends, types, call).is_none() =>
-            {
-                kept.push(call);
+            Goes::Value if super::numtype::is_pointer_type(output_type(types, at)) => kept.push(at),
+            Goes::Finds(_) if asks => {
+                asks = may_hold(ends, types, at).is_none_or(|holders| holders.kept_in_call);
+                if asks {
+                    kept.push(at);
+                }
             }
             _ => {}
         }
     }
     Some(kept)
+}
+
+/// Whether `pointer`, which a dereference on a path follows, is read from a place that keeps it and
+/// only borrows what it points at.
+///
+/// # Safety
+/// `pointer` must be a reduced dyad from the store whose type is a pointer type.
+unsafe fn is_kept_pointer(types: &Core, pointer: DyadPtr) -> bool {
+    let mut pointer = types.through(super::scope::value_node(types, pointer));
+    while let Some(copied) = super::by_copy::handed_where_it_lies(types, pointer) {
+        pointer = types.through(super::scope::value_node(types, copied));
+    }
+    matches!(place_by(types, pointer, |_| None), Some(Place::Itself))
+        && !super::drop_model::is_owning_place(types, pointer)
 }
 
 /// Whether following the path `node` again finds its place wherever it lies by then, `holders` being

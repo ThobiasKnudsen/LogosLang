@@ -16890,6 +16890,35 @@ fn a_call_on_an_element_through_a_dyad_place_is_refused_where_it_may_end_the_ele
     }
 }
 
+/// As [`a_call_on_an_element_through_a_dyad_place_is_refused_where_it_may_end_the_element`], for a
+/// field of a record that a `dyad` place holds with no list between.
+#[test]
+fn a_call_on_a_field_through_a_dyad_place_is_refused_where_it_ends_the_field() {
+    let defs = "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ), \
+                ask := static pub fn (w := fn () -> i32) -> i32 ( n := w(), n + x ) ), \
+                k := fn (q := bag, n := i32) -> i32 ( q.x + n ), \
+                h := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+                mh := fn (n := i32) -> h ( t := mut h, t.b = bag (n), t ), \
+                hh := type ( a := pub mut h, free := static pub fn () -> void ( a.free() ) ), \
+                mhh := fn (n := i32) -> hh ( t := mut hh, t.a = mh(n), t ), \
+                c := mut bag (7), d := mut dyad ?";
+    for (made, field) in [("mh(4)", "d.b"), ("mhh(4)", "d.a.b")] {
+        for value in ["c", "bag (9)"] {
+            let write = format!("{field} = {value}");
+            let start = format!("{defs}, d = {made}, w := fn () -> i32 ( {write}, 1 )");
+            for (call, by) in [
+                (format!("print «{{{field}.ask(w)}}»"), "ask"),
+                (format!("print «{{k({field}, w())}}»"), "k"),
+            ] {
+                let says = format!("`{write}` may replace or free `{field}` while `{by}` uses it");
+                for call in [call.clone(), format!("f := fn () -> void ( {call} ), f()")] {
+                    assert_refused(&[(&format!("{start}, {call}"), &says)]);
+                }
+            }
+        }
+    }
+}
+
 /// A write into a list or a map that a `dyad` place holds goes on from what the place holds once the
 /// `free` it ran is over, where that `free` gave the place another (›`=` sits beside `:=`, and
 /// returns nothing‹ [[R277]]).
@@ -26617,9 +26646,9 @@ fn a_dyad_place_given_to_a_place_that_takes_its_node_runs_with_its_line() {
 /// that ends where it lives (a record whose body fills `free`, an array, or a `dyad` place
 /// holding one) hands on its place, so before a point it runs with its line, as an item of a
 /// `[…]` too, and a later call that replaces it is never read through, at the top level and in a
-/// body under a compiled caller. As an argument it is refused instead (›An element of a `vec` or
-/// an `array` is written where it lies‹ [[R239]]), also through a member call. The `free` here
-/// writes `99`, which a read of the freed record would print.
+/// body under a compiled caller. As an argument it is refused instead (›A `static` function writes
+/// the value it is called on, and respects `mut`‹ [[R239]]), also through a member call. The
+/// `free` here writes `99`, which a read of the freed record would print.
 #[test]
 fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
     let tt = "tt := mut type, tt = i32";
@@ -27483,6 +27512,19 @@ fn an_if_frees_what_one_arm_moved_at_the_end_of_the_other() {
         );
         assert_eq!(echoes.last().map(String::as_str), Some(last), "{tail}: {echoes:?}");
     }
+}
+
+/// An arm that does not run, not even its value's end, is asked of nothing (›A binding is live while
+/// its scope is open and it is not dead; it carries a range‹ [[R337]]).
+#[test]
+fn an_arm_that_never_runs_is_not_asked_what_the_free_of_its_value_reads() {
+    let (code, stdout, stderr) = run_line(
+        "o := mut vec mut i32 [1, 2], bg := type ( n := pub mut i32, \
+         free := static pub fn () -> void ( print «{o[0]}» ) ), q := move o, \
+         if true print «a» else k := mut bg",
+    );
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert_eq!(stdout, "a\n");
 }
 
 /// ›A binding is live while its scope is open and it is not dead; it carries a range‹ [[R337]]:
@@ -37712,8 +37754,8 @@ const IN_USE: &str = "nd := type ( \
      five := fn () -> i32 ( 5 ), \
      grow := fn () -> i32 ( a.append(mut nd (3)), 5 )";
 
-/// ›An element of a `vec` or an `array` is written where it lies‹ [[R239]]: a call on an element is
-/// refused where something it runs may make the `vec` grow, and so move the element.
+/// ›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]: a call on
+/// an element is refused where something it runs may make the `vec` grow, and so move the element.
 #[test]
 fn a_call_on_an_element_of_a_list_it_may_grow_is_refused() {
     let grown = "may grow `a` while `a[0]` is in use: call";
@@ -38089,9 +38131,9 @@ const ENDED: &str =
      mb := mut hashmap i32 -> dyad, mb.set(1, bag (3)), \
      gb := fn () -> i32 ( mb.set(1, bag (7)), 1 )";
 
-/// ›An element of a `vec` or an `array` is written where it lies‹ [[R239]]: a call is refused where
-/// something it runs may write anew the value it works on or was handed: a later argument, the
-/// function called, or one handed to it.
+/// ›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]: a call is
+/// refused where something it runs may write anew the value it works on or was handed: a later
+/// argument, the function called, or one handed to it.
 #[test]
 fn a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value() {
     for (body, says) in [
@@ -38171,6 +38213,159 @@ fn a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value() {
         "may replace or free `d` while `h` uses it",
         &["h(d)"],
     );
+}
+
+/// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for a line whose
+/// type only the run knows (›A type known only when the program runs still works; what needs it is
+/// parsed when its line runs‹ [[R377]]): it is refused as it is parsed, before anything of it runs,
+/// where a call around it uses what it may end, and runs where none does.
+#[test]
+fn a_line_parsed_as_it_runs_is_refused_where_it_ends_what_a_call_around_it_uses() {
+    let defs = "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ), \
+             get := static pub fn (i := i32) -> i32 ( x + i ) ), \
+         b := mut bag (4), c := mut bag (5), o := mut bag (6), \
+         t := type ( y := pub mut i32, end := static pub fn () -> i32 ( b = bag (7), 1 ), \
+             arm := static pub fn () -> i32 ( if y > 5 ( b = bag (7) ), 1 ), \
+             put := static pub fn (w := mut bag, n := i32) -> i32 ( w = bag (7), n ), \
+             add := static pub fn (n := i32) -> i32 ( b = bag (7), n ) ), \
+         v := mut dyad (i32 1), v = t (1), g := fn (x := dyad) -> i32 ( x.end() ), \
+         g0 := fn () -> i32 ( g(v) ), gp := fn (x := dyad, w := mut bag) -> i32 ( x.put(w, 1) ), \
+         one := fn (x := dyad) -> i32 ( if x.y > 5 ( x.end() ) else ( 1 ) ), \
+         say := fn () -> type ( print «say», i32 ), \
+         tb := fn () -> type ( b = bag (7), print «tb», i32 ), \
+         k := fn (q := bag) -> i32 ( n := g(v), n + q.x ), \
+         kn := fn (q := bag, n := i32) -> i32 ( q.x + n ), \
+         kf := fn (q := bag, f := fn () -> i32) -> i32 ( n := f(), q.x + n ), \
+         kr := fn (q := bag) -> bag ( n := g(v), bag (n + q.x) ), \
+         k0 := fn (q := bag) -> i32 ( n := g0(), n + q.x ), \
+         deep := fn (q := bag, n := i32) -> i32 ( if n > 0 ( deep(q, n - 1) ) else ( g(v) + q.x ) ), \
+         eb := fn () -> i32 ( b = bag (7), 1 ), \
+         kt := fn (q := bag, a := type) -> i32 ( \
+             ty := type ( z := pub a, w := pub static i32 eb() ), q.x + ty.w ), \
+         last := type ( z := pub mut i32, free := static pub fn () -> void ( z = g(v) ) ), \
+         made := fn () -> i32 ( l := mut last (1), 2 ), \
+         h := mut k, d := mut dyad ?, d = vec mut i32 [5, 6], \
+         wd := fn () -> i32 ( d = vec mut i32 [8, 9], 0 ), at := fn (q := dyad) -> i32 ( q[wd()] ), \
+         at2 := fn (q := dyad) -> i32 ( at(q) ), \
+         old := type ( z := pub mut i32, free := static pub fn () -> void ( b = bag (7) ) ), \
+         l := mut dyad (i32 1), l = vec mut old [mut old (1)], l2 := mut old (2), \
+         wl := fn (x := dyad) -> i32 ( x[0] = l2, 1 ), \
+         kl := fn (q := bag) -> i32 ( n := wl(l), n + q.x )";
+    let by = |name: &str| {
+        format!(
+            "error: `x.end()` may replace or free `b` while `{name}` uses it: \
+             do that before `{name}` is called, or after it"
+        )
+    };
+    let compiled = "k.compile(), k0.compile(), deep.compile()";
+    let refused = [
+        ("print «{k(b)}»", by("k")),
+        ("print «{k0(b)}»", by("k0")),
+        ("print «{h(b)}»", by("h")),
+        ("print «{kr(b).x}»", by("kr")),
+        ("print «{deep(b, 3)}»", by("deep")),
+        ("for i in 0..2 ( print «{k(b)}» )", by("k")),
+        (
+            "print «{kn(b, g(v))}»",
+            "`x.end()` may replace or free `b` while `kn` uses it: \
+             run `g(v)` on a line before and hand `kn` what it gives"
+                .into(),
+        ),
+        (
+            "print «{kn(b, g0())}»",
+            "`x.end()` may replace or free `b` while `kn` uses it: \
+             run `g0()` on a line before and hand `kn` what it gives"
+                .into(),
+        ),
+        (
+            "print «{kf(b, g0)}»",
+            "`x.end()` may replace or free `b` while `kf` uses it: \
+             call `g0` before `kf` is called, or after it"
+                .into(),
+        ),
+        // A `free` run where a scope ends, and a type built as it runs.
+        ("print «{kn(b, made())}»", "`x.end()` may replace or free `b` while `kn`".into()),
+        (
+            "print «{kt(b, i32)}»",
+            "`( z := pub a, w := pub static i32 eb() )` may replace or free `b` while `kt`".into(),
+        ),
+        ("print «{kn(b, gp(v, b))}»", "`x.put(w, 1)` may replace or free `b` while `kn`".into()),
+        ("print «{at(d)}»", "`q[wd()]` may replace or free `d` while `at` uses it".into()),
+        ("print «{at2(d)}»", "`q[wd()]` may replace or free `d` while `at2` uses it".into()),
+        // A write over an element runs the `free` of the value it takes the place of.
+        ("print «{kl(b)}»", "`x[0] = l2` may replace or free `b` while `kl` uses it".into()),
+    ];
+    for (body, says) in &refused {
+        let held = format!("f := fn () -> void ( {body} )");
+        for src in [
+            body.to_string(),
+            format!("{compiled}, {body}"),
+            format!("{held}, f()"),
+            format!("{held}, f.compile(), f()"),
+        ] {
+            let (code, stdout, stderr) = run_line(&format!("{defs}, {src}"));
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(says), "{src}: stderr: {stderr}");
+        }
+    }
+    // What ends the value on one arm may end it, as in a line that does not wait.
+    let arm = "ka := fn (q := bag, x := dyad) -> i32 ( n := x.arm(), n + q.x ), print «{ka(b, v)}»";
+    let plain =
+        "u := mut t (1), ka := fn (q := bag) -> i32 ( n := u.arm(), n + q.x ), print «{ka(b)}»";
+    assert_refused(&[
+        (&format!("{defs}, {arm}"), "`x.arm()` may replace or free `b` while `ka` uses it"),
+        (&format!("{defs}, {plain}"), "`ka` may replace or free `b` while `ka` uses it"),
+    ]);
+    // Of the line, the parse runs what gives a type, and nothing that ends the value.
+    for (call, out, line) in [
+        ("x.add(say() (3))", "say\n", "`x.add(say() (3))`"),
+        ("x.put(o, tb() (3))", "", "`x.put(o, tb() (3))`"),
+    ] {
+        let src = format!(
+            "{defs}, ks := fn (q := bag, x := dyad) -> i32 ( n := {call}, n + q.x ), ks(b, v)"
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), out), "{call}: stderr: {stderr}");
+        let says = format!("{line} may replace or free `b` while `ks` uses it");
+        assert!(stderr.contains(&says), "{call}: stderr: {stderr}");
+    }
+    let mut cases = Vec::new();
+    for (body, want) in [
+        ("print «{k(c)} {b.x}»", "6 7\n"),
+        ("for i in 0..2 ( print «{k(c)}» )", "6\n6\n"),
+        ("print «{h(c)} {deep(c, 3)} {kr(c).x}»", "6 6 6\n"),
+        ("print «{kn(c, g(v))} {kf(c, g0)}»", "6 6\n"),
+        ("print «{kn(b, gp(v, o))} {o.x}»", "5 6\n"),
+        ("print «{g(v)} {b.x} {b.get(g(v))}»", "1 7 8\n"),
+        ("n := g(v), print «{kn(b, n)}»", "8\n"),
+        ("print «{kt(c, i32)} {kn(c, made())}»", "6 7\n"),
+        ("print «{kl(c)} {b.x}»", "6 7\n"),
+        // The arm that holds the line is not taken.
+        ("print «{kn(b, one(v))}»", "5\n"),
+        (
+            "show := fn (q := dyad) -> void ( print «{q[0]}» ), show(d), s := mut show, s(d)",
+            "5\n5\n",
+        ),
+    ] {
+        cases.push((format!("{defs}, {body}"), want));
+        cases.push((format!("{defs}, f := fn () -> void ( {body} ), f()"), want));
+        cases.push((format!("{defs}, {compiled}, {body}"), want));
+    }
+    assert_runs_on_any_heap(&cases);
+    // The session goes on after it: the value stands, and each thing made is freed once.
+    let session = "bag := type ( x := pub mut i32, free := static pub fn () -> void ( print «freed {x}» ) )\n\
+         b := mut bag (4)\nv := mut dyad (i32 1)\n\
+         t := type ( y := pub mut i32, end := static pub fn () -> i32 ( b = bag (7), 1 ) )\nv = t (1)\n\
+         g := fn (x := dyad) -> i32 ( x.end() )\n\
+         k := fn (q := bag, r := bag) -> i32 ( n := g(v), n + q.x )\n\
+         print «{k(b, bag (8))}»\nprint «b {b.x}»\n\
+         m := fn () -> void ( print «{k(b, bag (9))}» )\nm.compile()\nm()\nprint «b {b.x}»\n\
+         print «{k(bag (2), bag (3))} {b.x}»\n";
+    let (echoes, stderr) = repl(session);
+    let want =
+        ["freed 8", "b 4", "freed 9", "b 4", "freed 4", "freed 3", "freed 2", "3 7", "freed 7"];
+    assert_eq!(echoes, want, "stderr: {stderr}");
+    assert_eq!(stderr.matches("`x.end()` may replace or free `b`").count(), 2, "{stderr}");
 }
 
 /// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for the ways out it
@@ -42030,7 +42225,7 @@ fn what_a_write_takes_runs_before_the_call_on_its_way_that_runs_once() {
 }
 
 /// A `read` that prints runs once for a write through the field it is asked of, and a write whose
-/// `free` may move the record it is asked of is refused (›A type may fill the slots `read` and
+/// `free` may move the record it is asked of, or what a pointer it gives points into, is refused (›A type may fill the slots `read` and
 /// `write`, which run when one of its fields is read or written from outside; the union fills them‹
 /// [[R389]], ›`=` sits beside `:=`, and returns nothing‹ [[R277]]).
 #[test]
@@ -42040,19 +42235,28 @@ fn a_read_on_the_way_to_a_place_a_write_ends_runs_once() {
          rec := type ( p := pub mut @(mut h), read := static fn (member := u64) -> void ( \
              print «read» ) ), \
          a := mut h, one := dyad (bag (1)), a.set(1, one), x := mut rec (&a), \
-         xs := mut vec mut rec [rec (&a)]"
+         xs := mut vec mut rec [rec (&a)], \
+         w := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+         held := type ( p := pub mut @(mut w), read := static fn (member := u64) -> void ( \
+             print «read» ) ), \
+         o := mut w, o.b = bag (2), y := mut held (&o)"
     );
     assert_bodies_run_on_any_heap(
         &defs,
         &[
-            (true, "x.p@[1] = dyad (i32 5), print «{a[1]}»", "read\nfreed 1\n5\nfreed 1\n"),
-            (true, "x.p@.set(1, dyad (i32 5)), print «{a[1]}»", "read\nfreed 1\n5\nfreed 1\n"),
+            (true, "y.p@.b = bag (5), print «{o.b.n}»", "read\nfreed 2\n5\nfreed 5\nfreed 1\n"),
+            (
+                true,
+                "x.p@.set(1, dyad (i32 5)), print «{a[1]}»",
+                "read\nfreed 1\n5\nfreed 2\nfreed 1\n",
+            ),
         ],
     );
     let says =
         "this write ends a `dyad`, and the `free` of what that holds may grow what holds the \
                 place it writes, which the path finds once";
-    assert_refused_on_both_tiers(&defs, says, &["xs[0].p@[1] = dyad (i32 5)"]);
+    let writes = ["x.p@[1] = dyad (i32 5)", "xs[0].p@[1] = dyad (i32 5)"];
+    assert_refused_on_both_tiers(&defs, says, &writes);
 }
 
 /// A method that only finds a place in its value is asked again after the `free`, as an index is,
@@ -42135,9 +42339,11 @@ fn a_write_asks_a_method_on_its_way_again_only_where_it_finds_and_does_no_more()
             "freed 1\nfreed 2\n7 2\nfreed 7\nfreed 3\nfreed 2\nfreed 1\n",
         )],
     );
-    let says = "what the `free` this write runs does is not known here, and it may grow what holds \
-                the place it writes, which the path finds once, by an address it takes or a call that \
-                does more than find it: write the place by a path that only finds it, as `xs[i]` does";
+    let says =
+        "what the `free` this write runs does is not known here, and it may grow what holds \
+                the place it writes, which the path finds once, by a pointer or a call that does \
+                more than find it: write the place by a path from its name that only finds it, as \
+                `xs[i]` does";
     for call in [
         "k.say(0)",
         "k.counts(0)",
@@ -42318,6 +42524,151 @@ fn a_write_is_refused_through_a_call_handed_a_record_or_one_that_calls_what_is_s
          fin := fn () -> void ( a := mut tick (2) ), fin()"
     );
     assert_refused(&[(&reading, says)]);
+}
+
+/// A write whose path goes through a pointer that a place keeps is refused where the old value's
+/// `free` may move what it points into, and one by the place's name is not (›`=` sits beside `:=`,
+/// and returns nothing‹ [[R277]]).
+#[test]
+fn a_write_through_a_pointer_is_refused_where_the_free_it_runs_may_move_what_it_points_into() {
+    let defs = |free: &str| {
+        format!(
+            "is := mut vec mut i32 [1], nop := fn () -> void ( n0 := 1 ), act := mut nop, \
+             bag := type ( n := pub mut i32, free := static pub fn () -> void ( {free} ) ), \
+             un := type union ( i := mut i32, b := mut bag ), \
+             w := type ( a := pub mut i32, u := pub mut un, b := pub mut bag, \
+                 free := static pub fn () -> void ( u.free(), b.free() ) ), \
+             one := mut w, one.a = 1, one.u.b = bag (1), one.b = bag (2), \
+             spare := mut w, spare.a = 3, spare.u.b = bag (3), spare.b = bag (4), \
+             xs := mut vec mut w [one], \
+             grow := fn () -> void ( act = nop, for i in 0..4 ( xs.append(one) ) ), \
+             nd := type ( q := pub mut @(mut w), n := pub mut i32 ), r := mut nd (&xs[0], 1), \
+             k := type ( q := pub mut @(mut w), cur := static pub fn () -> mut w ( q@ ) ), \
+             kk := mut k (&xs[0]), gp := &xs[0], cur := fn () -> mut w ( gp@ ), c := mut true"
+        )
+    };
+    let u = "print «{xs[0].a} {xs[0].u.i} {xs.size}»";
+    let b = "print «{xs[0].a} {xs[0].b.n} {xs.size}»";
+    let put = "put := fn (p := @(mut w)) -> void ( p@.u.i = 7 ), act = grow";
+    let (grows, lists, own) = (defs("act()"), defs("is.append(4)"), defs("m0 := n"));
+    // Whether the refusal needs a `free` that cannot be looked into: the parse knows which list
+    // the pointer points into.
+    let through = [
+        (true, format!("p := &xs[0], act = grow, p@.u.i = 7, {u}")),
+        (
+            true,
+            "p := &xs[0], act = grow, p@.u.b = bag (7), print «1 {xs[0].u.b.n} {xs.size}»".into(),
+        ),
+        (true, format!("p := &xs[0], act = grow, p@.b = bag (7), {b}")),
+        (true, format!("p := &xs[0], act = grow, (p)@.b = bag (7), {b}")),
+        (true, format!("p := &xs[0], act = grow, (p + 0)@.b = bag (7), {b}")),
+        (true, format!("act = grow, cur().b = bag (7), {b}")),
+        (false, format!("p := mut &xs[0], act = grow, p@.b = bag (7), {b}")),
+        (false, format!("p := &xs[0], act = grow, (z := 0, p)@.b = bag (7), {b}")),
+        (false, format!("p := &xs[0], s := &spare, act = grow, (if c (p) else (s))@.u.i = 7, {u}")),
+        (false, format!("p := &xs[0], q := &p, act = grow, q@@.b = bag (7), {b}")),
+        (false, format!("act = grow, r.q@.b = bag (7), {b}")),
+        (false, format!("act = grow, kk.cur().b = bag (7), {b}")),
+        (false, format!("{put}, put(&xs[0]), {u}")),
+        (false, format!("{put}, put(&spare), print «1 {{spare.u.i}} {{xs.size}}»")),
+    ];
+    let hidden = "what the `free` this write runs does is not known here, and it may grow what \
+                  holds the place it writes, which the path finds once, by a pointer";
+    let known =
+        "the `free` this write runs may grow what holds the place it writes, which the path \
+                 finds once, by a pointer";
+    for (led, body) in &through {
+        assert_refused_on_both_tiers(&grows, hidden, &[body]);
+        assert_bodies_run_on_any_heap(&own, &[(true, body, "1 7 1\n")]);
+        if *led {
+            assert_bodies_run_on_any_heap(&lists, &[(true, body, "1 7 1\n")]);
+        } else {
+            assert_refused_on_both_tiers(&lists, known, &[body]);
+        }
+    }
+    // The place by its name, what ends nothing, and what no `free` can move.
+    let block = "p := (alloc 1 of mut bag ?).value, v := p + 0, v@ = bag (3), act = grow";
+    assert_bodies_run_on_any_heap(
+        &grows,
+        &[
+            (true, &format!("act = grow, xs[0].u.i = 7, {u}"), "1 7 5\n"),
+            (true, &format!("act = grow, (xs.ptr + 0)@.b = bag (7), {b}"), "1 7 5\n"),
+            (true, &format!("act = grow, (&xs[0])@.b = bag (7), {b}"), "1 7 5\n"),
+            (
+                true,
+                "p := &xs[0], act = grow, p@.a = 7, act = nop, print «{xs[0].a} {xs.size}»",
+                "7 1\n",
+            ),
+            (
+                true,
+                "p := &spare, act = grow, p@.b = bag (7), print «{spare.b.n} {xs.size}»",
+                "7 5\n",
+            ),
+            (false, &format!("{block}, v@ = bag (7), print «{{v@.n}} {{xs.size}}»"), "7 5\n"),
+            (true, "l := mut vec mut bag [bag (1), bag (2)], print «{l[1].n}»", "2\n"),
+            (true, "l := mut array mut bag [bag (1), bag (2)], print «{l[1].n}»", "2\n"),
+            (true, "l := mut vec mut dyad [dyad (i32 5)], print «{l.size}»", "1\n"),
+        ],
+    );
+    // A block whose name may be written is no such block.
+    let written = "p := mut (alloc 1 of mut bag ?).value, v := p + 0, v@ = bag (7)";
+    assert_refused_on_both_tiers(&grows, hidden, &[written]);
+}
+
+/// What a `dyad` holds may be of any type, so a write that ends one is refused through any pointer
+/// into a list or a map; one to the place of a name's `dyad` itself is not (›`=` sits beside `:=`,
+/// and returns nothing‹ [[R277]]).
+#[test]
+fn a_write_of_a_dyad_through_a_pointer_is_refused_unless_a_name_holds_it() {
+    let defs = "nop := fn () -> void ( n0 := 1 ), act := mut nop, \
+                bag := type ( n := pub mut i32, free := static pub fn () -> void ( act() ) ), \
+                h := type hashmap i32 -> mut dyad, one := dyad (bag (1)), five := dyad (i32 5), \
+                e := mut h, e.set(1, one), ms := mut vec mut h [e], \
+                grow := fn () -> void ( act = nop, for i in 0..4 ( ms.append(e) ) ), \
+                rec := type ( p := pub mut @(mut h), n := pub mut i32 ), x := mut rec (&ms[0], 1), \
+                rs := mut vec mut rec [rec (&ms[0], 1)], \
+                un := type union ( p := mut @(mut h), i := mut i32 ), v := mut un, v.p = &ms[0], \
+                d := mut dyad (bag (4)), ds := mut vec mut dyad [dyad (bag (1))], \
+                fresh := fn () -> void ( \
+                    act = nop, ds = vec mut dyad [dyad (bag (8)), dyad (bag (9))] ), \
+                z := type ( d := pub mut dyad ), s := mut z, s.d = five, \
+                ss := mut vec mut z [s]";
+    let says =
+        "this write ends a `dyad`, and the `free` of what that holds may grow what holds the \
+                place it writes, which the path finds once, by a pointer";
+    assert_refused_on_both_tiers(
+        defs,
+        says,
+        &[
+            "p := &ms[0], act = grow, p@[1] = five",
+            "p := &ms[0], act = grow, (p)@[1] = five",
+            "p := &ms[0], q := &p, act = grow, q@@[1] = five",
+            "o := fn (p := @(mut h)) -> mut h ( p@ ), act = grow, o(&ms[0])[1] = five",
+            "act = grow, x.p@[1] = five",
+            "act = grow, rs[0].p@[1] = five",
+            "act = grow, v.p@[1] = five",
+            "w := ds.ptr + 0, act = fresh, w@ = five",
+        ],
+    );
+    let show = "print «{ms[0][1]} {ms.size}»";
+    assert_bodies_run_on_any_heap(
+        defs,
+        &[
+            (true, &format!("act = grow, ms[0][1] = five, {show}"), "5 5\n"),
+            (true, &format!("act = grow, (&ms[0])@[1] = five, {show}"), "5 5\n"),
+            (true, "act = fresh, (ds.ptr + 0)@ = five, print «{ds[0]} {ds.size}»", "5 2\n"),
+            (true, "p := &d, act = grow, p@ = five, print «{d} {ms.size}»", "5 5\n"),
+            (true, "p := mut &d, act = grow, p@ = five, print «{d} {ms.size}»", "5 5\n"),
+        ],
+    );
+    let wr = format!("{defs}, wr := fn (p := @ mut own @dyad) -> void ( p@ = five )");
+    let write = "act = grow, wr(&d), print «{d} {ms.size}»";
+    assert_bodies_run_on_any_heap(&wr, &[(true, write, "5 5\n")]);
+    // `p@ = …` rests on these: stand-in for #794.
+    let no_address = "`&` needs a variable to take the address of";
+    assert_refused_on_both_tiers(defs, no_address, &["p := &ds[0]", "p := &ss[0].d"]);
+    let no_place = "writes a `dyad` only through the address of a place that holds one";
+    assert_refused_on_both_tiers(defs, no_place, &["p := &s.d, p@ = five"]);
 }
 
 /// What the `free` of a displaced value wrote into the place is displaced too, and ends before the
