@@ -1002,13 +1002,6 @@ impl<'a> Parser<'a> {
         use crate::identities::{gate, read};
         use drop_model::{walk_end, AtParse, EndStep};
         let types = self.types;
-        let mut ends = std::mem::take(&mut self.rt.store.ends);
-        let kept = read::addresses_kept(&mut ends, types, place, |f| self.shows(f));
-        self.rt.store.ends = ends;
-        let kept = kept.unwrap_or_default();
-        if kept.is_empty() {
-            return Ok(());
-        }
         let mut ending = Vec::new();
         let ty = gate::under(read::output_type(types, place));
         let ended =
@@ -1023,11 +1016,22 @@ impl<'a> Parser<'a> {
                 Ok::<(), std::convert::Infallible>(())
             });
         ended.unwrap_or_else(|never| match never {});
-        for pointer in kept {
+        ending.retain(|(free, moves)| !moves.is_empty() || self.is_unfinished(*free));
+        if ending.is_empty() {
+            return Ok(());
+        }
+        let mut ends = std::mem::take(&mut self.rt.store.ends);
+        let kept = read::addresses_kept(&mut ends, types, place, |f| self.shows(f));
+        self.rt.store.ends = ends;
+        for pointer in kept.unwrap_or_default() {
             let holders = read::may_hold(&mut self.rt.store.ends, types, pointer);
             let anywhere = holders.is_none();
             let holders = holders.unwrap_or_default();
-            if !anywhere && (holders.within.is_empty() || holders.roots.is_empty()) {
+            if !anywhere
+                && (holders.within.is_empty()
+                    || holders.roots.is_empty()
+                    || self.is_block_of_name(&holders))
+            {
                 continue;
             }
             let in_use = InUse {
@@ -1050,6 +1054,22 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether `holders` is the block that a name which is never written owns, or owned until it was
+    /// moved: while the name holds it, only a line that reads the name may end it.
+    ///
+    /// # Safety
+    /// `holders` must hold names of the store.
+    unsafe fn is_block_of_name(&self, holders: &Holders) -> bool {
+        let types = self.types;
+        let holds = |&root: &DyadPtr| {
+            !root.is_null()
+                && drop_model::is_owning_place(types, root)
+                && !drop_model::is_parameter(types, root)
+                && !crate::identities::gate::name_has(types, root, types.mut_)
+        };
+        holders.written.len() == 1 && holders.roots.iter().all(holds)
     }
 
     /// The first use of `f` that is refused now that it may do `moves`, where there is one.
