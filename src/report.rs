@@ -880,8 +880,8 @@ pub fn parse_message(e: &ParseError) -> String {
                 }
             };
             format!(
-                "{may}, which the path finds once, by an address it takes or a call that does more \
-                 than find it: write the place by a path that only finds it, as `xs[i]` does"
+                "{may}, which the path finds once, by a pointer or a call that does more than find \
+                 it: write the place by a path from its name that only finds it, as `xs[i]` does"
             )
         }
         ParseError::EndsInUse(e) => {
