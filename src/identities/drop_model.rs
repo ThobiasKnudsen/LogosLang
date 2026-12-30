@@ -268,6 +268,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     // SAFETY: as above.
     unsafe { meta::install_takes(hold_, &["value"]) };
     cx.lower.insert(hold_, lower_hold);
+    cx.placings.insert(hold_, place_hold);
     let hold_leaf = callable::mint_native(cx.store, cs.callable, run_hold, cs.seed_native);
 
     let held_free_leaf =
@@ -964,6 +965,20 @@ unsafe fn taken_by_hold(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
     path
 }
 
+/// # Safety
+/// As [`super::place::place`], `node` a hold node from [`build_hold`].
+unsafe fn place_hold(
+    rt: &mut Runtime,
+    node: DyadPtr,
+    at: super::place::At,
+) -> Result<super::place::Placed, RunError> {
+    let value = *(dyad::value(node) as *const DyadPtr);
+    match super::dyad_place::place_held_line(rt.types(), value) {
+        Some(line) => Ok(line),
+        None => super::place::by_operands(rt, node, at),
+    }
+}
+
 fn run_hold(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a hold node from `build_hold`.
     unsafe {
@@ -1046,8 +1061,7 @@ unsafe fn held_type(types: &Core, node: DyadPtr) -> DyadPtr {
 unsafe fn end_value(rt: &mut Runtime, node: DyadPtr, this: i64) -> Result<bool, RunError> {
     let types = rt.types();
     let ty = held_type(types, node);
-    let given = held_value(types, node);
-    if ty == types.dyad_ && super::dyad_place::borrows(types, given) {
+    if ty == types.dyad_ && super::dyad_place::borrows(types, node) {
         super::dyad_place::release(rt, this);
         return Ok(false);
     }

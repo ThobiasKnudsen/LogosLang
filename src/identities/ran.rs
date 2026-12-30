@@ -7,7 +7,6 @@
 //! ›Holding is decided at the binding site, parameters included‹ [[R61]]).
 
 use super::callable::{self, Callables};
-use super::read::Carry;
 use super::{meta, Cx};
 use crate::dyad::{self, DyadPtr};
 use crate::parse::Assoc;
@@ -62,14 +61,6 @@ const OWN: usize = 3;
 /// `node` must be null or a dyad from the store.
 pub(crate) unsafe fn stands_ran(types: &Core, node: DyadPtr) -> bool {
     !node.is_null() && dyad::ty(node) == types.ran.node
-}
-
-/// What a run of a value that moves as `carry` gives, read out of `node`, a node holding it.
-///
-/// # Safety
-/// `node` must hold a value of a type that moves as `carry`.
-pub(crate) unsafe fn word_in(carry: Carry, node: DyadPtr) -> i64 {
-    super::assign::load(carry, dyad::value(node))
 }
 
 /// What the value's run gave.

@@ -223,8 +223,18 @@ fn write_into(
     };
     // SAFETY: `target` is a reduced dyad from the store, the place `on_path` found.
     let holding = unsafe { super::drop_model::holding(types, target) };
-    // SAFETY: `value` is a reduced dyad from the store.
+    // SAFETY: `target` and `value` are reduced dyads from the store.
     let value = unsafe {
+        let place_type = super::read::output_type(types, target);
+        // What a `dyad` gives is of a type of its own, and so copied, only once it has landed.
+        let lands_first = holding == Holding::Owned
+            && place_type != types.dyad_
+            && match super::read::value_type(types, value) {
+                Ok(given) => given == types.dyad_,
+                Err(e) => matches!(e, ParseError::ArmsDiffer),
+            };
+        let value =
+            if lands_first { super::land(p.store(), types, value, place_type)? } else { value };
         let copies = match (holding, super::read::value_type(types, value)) {
             (Holding::Node, _) | (_, Err(_)) => false,
             (Holding::Owned, Ok(_)) => true,
