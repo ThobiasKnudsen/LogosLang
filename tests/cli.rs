@@ -16843,6 +16843,53 @@ fn a_write_over_an_element_through_a_dyad_place_ends_each_value_once() {
     }
 }
 
+/// A call that uses an element of the list a `dyad` place holds is refused where a function it runs
+/// may end that element, however the list is reached (›A `static` function writes the value it is
+/// called on, and respects `mut`‹ [[R239]]).
+#[test]
+fn a_call_on_an_element_through_a_dyad_place_is_refused_where_it_may_end_the_element() {
+    let defs = "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ), \
+                ask := static pub fn (w := fn () -> i32) -> i32 ( n := w(), n + x ) ), \
+                h := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+                mh := fn (n := i32) -> h ( t := mut h, t.b = bag (n), t ), \
+                r := type ( l := pub mut dyad ? ), c := mut bag (7), \
+                put := fn (l := mut dyad) -> void ( l[0] = c )";
+    let held = "d := mut dyad ?, d = LIST mut bag [mut bag (4)]";
+    let through = "g := fn (l := mut dyad) -> void ( print «{l[0].ask(w)}» )";
+    for list in ["array", "vec"] {
+        for (made, ends, calls, says) in [
+            (held, "d[0] = c", "print «{d[0].ask(w)}»", "while `d[0]` is in use"),
+            (held, "d[0] = bag (9)", "print «{d[0].ask(w)}»", "while `d[0]` is in use"),
+            (held, "put(d)", "print «{d[0].ask(w)}»", "while `d[0]` is in use"),
+            (held, "d[0] = c", "g(d)", "while `l[0]` is in use"),
+            (
+                "d := mut dyad ?, d = LIST mut h [mh(4)]",
+                "d[0].b = c",
+                "print «{d[0].b.ask(w)}»",
+                "while `d[0].b` is in use",
+            ),
+            (
+                "o := mut r, o.l = LIST mut bag [mut bag (4)]",
+                "put(o.l)",
+                "g(o.l)",
+                "while `l[0]` is in use",
+            ),
+            (
+                "m := mut hashmap i32 -> mut dyad, m.set(1, LIST mut bag [mut bag (4)])",
+                "put(m[1])",
+                "g(m[1])",
+                "while `l[0]` is in use",
+            ),
+        ] {
+            let made = made.replace("LIST", list);
+            let start = format!("{defs}, {made}, w := fn () -> i32 ( {ends}, 1 ), {through}");
+            for call in [calls.to_string(), format!("f := fn () -> void ( {calls} ), f()")] {
+                assert_refused(&[(&format!("{start}, {call}"), says)]);
+            }
+        }
+    }
+}
+
 /// A write into a list or a map that a `dyad` place holds goes on from what the place holds once the
 /// `free` it ran is over, where that `free` gave the place another (›`=` sits beside `:=`, and
 /// returns nothing‹ [[R277]]).
