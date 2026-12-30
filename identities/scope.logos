@@ -125,7 +125,7 @@ scope := pub type (
             if not (tape.tape@.is_parsed_at(k)) (
                 d := tape.tape@.get(k, 0),
                 rank := _rank(d),
-                if best_rank == 0 or rank < best_rank (
+                if rank > best_rank (
                     best = k,
                     best_rank = rank
                 ) else if rank == best_rank and rank > 0 (
