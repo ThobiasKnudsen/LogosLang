@@ -200,6 +200,30 @@ impl RunError {
     }
 }
 
+/// A call in flight, or a waiting line, on the stack of what runs it: what such a line, once
+/// parsed, is asked against ([`crate::parse`]). Machine code lists a call only where a waiting line
+/// may run under it.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Running {
+    /// The one around it, or null.
+    pub(crate) outer: *const Running,
+    /// The function called; null for a waiting line.
+    pub(crate) f: DyadPtr,
+    /// The node of the call or the line; null for a call no node holds.
+    pub(crate) node: DyadPtr,
+}
+
+impl Running {
+    /// The one around it.
+    ///
+    /// # Safety
+    /// Neither may have returned.
+    pub(crate) unsafe fn around(self) -> Option<Running> {
+        self.outer.as_ref().copied()
+    }
+}
+
 /// What compiled code reaches the run through, its first argument. The fields
 /// machine code reads sit first, at the offsets the compiler takes with `offset_of!`.
 /// DESIGN ›The calling convention is not part of `@exec`‹.
@@ -214,6 +238,8 @@ pub struct Context {
     /// How many faults were parked in this run, never reset: compiled code leaves the moment
     /// it reads a count above the one it last saw, a fault its cleanup meets included.
     pub faults: usize,
+    /// The innermost call or waiting line in flight, or null.
+    pub(crate) running: *const Running,
     /// The checked error a step under compiled code raised; an `extern "C"`
     /// function cannot return it, so the runtime reads it back the moment the
     /// machine code returns.
@@ -232,6 +258,7 @@ impl Context {
             stack_limit: crate::stack::limit(),
             root: std::ptr::null_mut(),
             faults: 0,
+            running: std::ptr::null(),
             pending: None,
             runtime: std::ptr::null_mut(),
             way_out: std::ptr::null(),
@@ -279,6 +306,23 @@ pub unsafe extern "C" fn interpret_call(
     interpret_step(ctx, |rt| unsafe {
         let args = if argc == 0 { &[][..] } else { std::slice::from_raw_parts(argv, argc) };
         rt.apply_values(fn_node, args)
+    })
+}
+
+/// [`interpret_call`] of a call its caller listed in [`Context::running`].
+///
+/// # Safety
+/// As [`interpret_call`].
+pub(crate) unsafe extern "C" fn interpret_listed_call(
+    ctx: *mut Context,
+    fn_node: *mut Dyad,
+    argc: usize,
+    argv: *const i64,
+) -> i64 {
+    // SAFETY: as [`interpret_call`].
+    interpret_step(ctx, |rt| unsafe {
+        let args = if argc == 0 { &[][..] } else { std::slice::from_raw_parts(argv, argc) };
+        rt.apply_listed(fn_node, args)
     })
 }
 
@@ -520,6 +564,7 @@ pub(crate) struct Depth {
     activations: usize,
     stack: StackMark,
     constructing: u32,
+    running: *const Running,
 }
 
 /// The nodes whose values a line being run holds to its end.
@@ -1437,6 +1482,7 @@ impl<'a> Runtime<'a> {
             activations: self.activations.len(),
             stack: self.stack.mark(),
             constructing: self.constructing,
+            running: self.ctx.running,
         }
     }
 
@@ -1445,6 +1491,7 @@ impl<'a> Runtime<'a> {
         self.activations.truncate(depth.activations);
         self.stack.release(depth.stack);
         self.constructing = depth.constructing;
+        self.ctx.running = depth.running;
     }
 
     /// The core handles, for a native's run to ask the reading rule as `run` does.
@@ -1545,9 +1592,10 @@ impl<'a> Runtime<'a> {
         let (f, hidden) = self.function_in(f)?;
         let block = by_copy::block(self.types, f);
         let (mut values, mut filled) = (Vec::new(), 0);
-        let result = self
-            .eval_args(&block, hidden, node, dest, &mut values, &mut filled)
-            .and_then(|()| self.apply_block(f, |_| &block, &values));
+        let result =
+            self.eval_args(&block, hidden, node, dest, &mut values, &mut filled).and_then(|()| {
+                self.while_running(f, node, |rt| rt.apply_block(f, |_| &block, &values))
+            });
         // A fault in a later argument or in the callee ends what the call holds as its end would.
         let ended = crate::identities::drop_model::end_held_args(
             self,
@@ -1585,7 +1633,37 @@ impl<'a> Runtime<'a> {
     /// `f` must be a `fn` node from the store; `values` its argument block, whose first
     /// word is a live result slot's address when the result is a record.
     pub unsafe fn apply_values(&mut self, f: DyadPtr, values: &[i64]) -> Result<i64, RunError> {
+        self.while_running(f, std::ptr::null_mut(), |rt| rt.apply_listed(f, values))
+    }
+
+    /// [`Self::apply_values`] for a call that stands in [`Context::running`] already.
+    ///
+    /// # Safety
+    /// As [`Self::apply_values`].
+    unsafe fn apply_listed(&mut self, f: DyadPtr, values: &[i64]) -> Result<i64, RunError> {
         self.apply_block(f, |types| by_copy::block(types, f), values)
+    }
+
+    /// `step`, which runs the call `node` of `f`, or the waiting line `node` where `f` is null.
+    #[inline]
+    pub(crate) fn while_running<T>(
+        &mut self,
+        f: DyadPtr,
+        node: DyadPtr,
+        step: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let running = Running { outer: self.ctx.running, f, node };
+        self.ctx.running = &running;
+        let given = step(self);
+        self.ctx.running = running.outer;
+        given
+    }
+
+    /// The innermost call or waiting line in flight.
+    pub(crate) fn innermost_running(&self) -> Option<Running> {
+        // SAFETY: each stands on the stack of a call that has not returned: what lists one takes it
+        // off as it returns, and `back_to` as a panic unwinds it.
+        unsafe { self.ctx.running.as_ref() }.copied()
     }
 
     /// Apply `f` to the words `values` of its argument block: jump to the installed entry, or
