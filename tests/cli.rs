@@ -28270,6 +28270,28 @@ fn values_never_share_what_a_default_made() {
             ("v := ti, z := move v, print «{z.items[0]}»", "1|end 1|free 3"),
         ],
     );
+    let written_over = format!(
+        "{NUMBERED}, b9 := bag (9), \
+         t := type ( b := pub mut mk(), free := static pub fn () -> void ( b.free() ) )"
+    );
+    assert_runs_in_every_scope(
+        &written_over,
+        &[
+            (
+                "v := mut t, z := mut t, v.b = b9, print «{v.b.n} {z.b.n}»",
+                "made 1|made 2|freed 1|9 2|freed 2|freed 9|freed 9",
+            ),
+            (
+                "v := mut t, z := mut t, l := mut vec mut t [move v, move z], l[0].b = b9, \
+                 print «{l[0].b.n} {l[1].b.n}»",
+                "made 1|made 2|freed 1|9 2|freed 9|freed 2|freed 9",
+            ),
+            (
+                "v := mut t, z := mut t, l := mut vec mut t [move v], l[0] = z, print «{l[0].b.n}»",
+                "made 1|made 2|freed 1|2|freed 2|freed 2|freed 9",
+            ),
+        ],
+    );
 }
 
 /// ›Two muts, and the storage partition‹ [[R129]]: a pointer default holds the address its line
