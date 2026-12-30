@@ -780,7 +780,7 @@ impl<'a> Parser<'a> {
         // The line's scan read the quote as one token, so its interior is scanned on its own.
         let cuts = std::mem::take(&mut self.cx.cuts);
         let cuts_end = std::mem::replace(&mut self.cx.cuts_end, from);
-        let parsed = self.parse_block(false, LinesEnd::TextEnd).map(|(scope, value)| {
+        let parsed = self.parse_block(LinesEnd::TextEnd).map(|(scope, value)| {
             // SAFETY: `scope` is the scope node just built; its lines are reduced dyads.
             let lines = unsafe { crate::identities::scope::exprs_of(scope) }.unwrap_or_default();
             // SAFETY: as above.

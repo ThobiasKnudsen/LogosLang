@@ -103,6 +103,10 @@ pub fn render(file: &str, source: &str, offset: usize, message: &str) -> String 
     out
 }
 
+/// A call, by `f(…)` or by the `[…]` that calls `at`, of more or fewer values than its function
+/// takes (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]).
+const ARGUMENT_COUNT: &str = "a call's argument count does not match its function";
+
 /// `⊆` met two types neither the seed nor the rules settle, at a parse or at a run.
 const UNSETTLED_INCLUSION: &str = "`⊆` answers only for a type and itself, between pointer \
      types, between function signatures, or between number types and `bool`; between other \
@@ -438,6 +442,15 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::NoMint => "this operation has no mint for these field types".into(),
         ParseError::ExpectedIndexBracket => {
             "expected `[index]` — element access is `[…]`, `(…)` is application".into()
+        }
+        ParseError::IndexCount { takes, over } => {
+            let values = if *takes == 1 { "value" } else { "values" };
+            let instead = if *over && *takes == 1 {
+                "; an element of an element is written `xs[k][j]`"
+            } else {
+                ""
+            };
+            format!("{ARGUMENT_COUNT}: this `[…]` takes {takes} {values}{instead}")
         }
         ParseError::NoNodeYet => {
             "this name has no node yet: its bytes lie in its frame and its type on its binding, \
@@ -1376,7 +1389,7 @@ pub fn run_message(e: &RunError) -> String {
              result past what a fraction of two i64s holds"
                 .into()
         }
-        RunError::ArityMismatch => "a call's argument count does not match its function".into(),
+        RunError::ArityMismatch => ARGUMENT_COUNT.into(),
         RunError::CompilerUnavailable => {
             "compile() is not available here (parse-time evaluation runs without the compiler)"
                 .into()
@@ -1475,7 +1488,7 @@ pub fn compile_message(e: &CompileError) -> String {
         CompileError::NoLayout(_) => "this type has no field layout to construct".into(),
         CompileError::EmptyScope => "a scope with nothing in it has no value".into(),
         CompileError::Internal(what) => format!("the seed broke its own rule: {what}"),
-        CompileError::ArityMismatch => "a call's argument count does not match its function".into(),
+        CompileError::ArityMismatch => ARGUMENT_COUNT.into(),
         CompileError::Cranelift(msg) => format!("the backend rejected this: {msg}"),
         CompileError::TooDeep => {
             format!(
