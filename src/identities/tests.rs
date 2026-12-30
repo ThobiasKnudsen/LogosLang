@@ -9272,6 +9272,30 @@ fn a_call_made_again_is_given_its_facts_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// write into a place that owns nothing is no fact of the function it stands in, so its callers are
+/// given no more than of a read. Each run on a thread of its own.
+#[test]
+fn a_write_that_ends_nothing_is_handed_to_no_caller() {
+    let steps = |line: &str, count: usize| {
+        let names: String = (0..count).map(|i| format!("a{i} := mut i32 1, ")).collect();
+        let lines: String = (0..count).map(|i| line.replace('@', &format!("a{i}"))).collect();
+        let src = format!(
+            "{names}t := type ( x := pub i32, c := static pub fn (k := i32) -> i32 ( \
+             if k > 0 ( return e(k - 1) ), {lines}7 ), \
+             e := static pub fn (k := i32) -> i32 ( if k > 2 ( return c(k) ), 7 ) ), t.c(i32 1)"
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    let [read, written] =
+        ["if @ > 5 ( return 0 ), ", "@ = 5, "].map(|line| steps(line, 40) - steps(line, 20));
+    assert!(read >= 20, "{read} steps");
+    assert_eq!(read, written, "steps for 20 more names read, then written");
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: of
 /// functions that each call the next and the one before, each waits for the one before. What the
 /// last one waits for is looked up along them all once, however often it is called after that.

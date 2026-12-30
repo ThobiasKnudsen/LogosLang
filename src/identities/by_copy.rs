@@ -420,6 +420,27 @@ pub(crate) unsafe fn handed_where_it_lies(types: &Core, node: DyadPtr) -> Option
         .then(|| out_of(types, node))
 }
 
+/// Whether a value of type `ty` handed on as its place holds it shares what it owns with that
+/// place: a call takes its bytes, or the address in them, and copies nothing deep.
+///
+/// # Safety
+/// `ty` must be null or a type node from the store.
+pub(crate) unsafe fn shares(types: &Core, ty: DyadPtr) -> bool {
+    super::drop_model::holds_by_address(types, ty)
+        || teardown_of_type(types, ty) != Teardown::Nothing
+}
+
+/// Whether a call that takes `arg` has a value of its own: one made or moved there, an element's
+/// deep copy among them, or one that owns nothing (›A filled `free` is the value's teardown; one
+/// name owns each value‹ [[R65]]).
+///
+/// # Safety
+/// `arg` must be a reduced dyad from the store.
+pub(crate) unsafe fn is_own_copy(types: &Core, arg: DyadPtr) -> bool {
+    let ty = super::gate::under(super::read::output_type(types, arg));
+    !shares(types, ty) || super::drop_model::moves_out(types, arg)
+}
+
 fn run_out(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an out node from `build_out`; a place it empties is `width` bytes.
     unsafe {

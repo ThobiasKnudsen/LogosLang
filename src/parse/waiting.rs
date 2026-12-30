@@ -139,6 +139,7 @@ struct Flags {
     each_pass: bool,
     each_pass_read: bool,
     pending_binding: DyadPtr,
+    lists: super::in_use::ListsMark,
     member_fn_depth: Option<usize>,
     next_passes_out: bool,
     next_block: super::bodies::BlockValue,
@@ -734,6 +735,7 @@ impl<'a> Parser<'a> {
                 each_pass: cx.each_pass,
                 each_pass_read: cx.each_pass_read,
                 pending_binding: cx.pending_binding,
+                lists: cx.lists.mark(),
                 member_fn_depth: cx.member_fn_depth,
                 next_passes_out: cx.next_passes_out,
                 next_block: cx.next_block,
@@ -800,6 +802,7 @@ impl<'a> Parser<'a> {
         cx.each_pass = f.each_pass;
         cx.each_pass_read = f.each_pass_read;
         cx.pending_binding = f.pending_binding;
+        cx.lists.back_to(f.lists);
         cx.member_fn_depth = f.member_fn_depth;
         cx.next_passes_out = f.next_passes_out;
         cx.next_block = f.next_block;

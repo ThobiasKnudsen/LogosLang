@@ -707,7 +707,7 @@ pub struct Ends {
 #[derive(Default, Clone)]
 struct Left {
     /// The names it leaves the body through, each with [`At::owned`] there.
-    names: Vec<(DyadPtr, Option<bool>)>,
+    names: Vec<(DyadPtr, Option<Owned>)>,
     /// What it met in the body, and in each it went into from there.
     met: Vec<Met>,
 }
@@ -916,13 +916,33 @@ enum Step {
     Pointee(DyadPtr),
 }
 
+/// Whether a new value of the place a walk of [`holders`] is at ends the memory it asks of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Owned {
+    /// No: the address asked of leads to this very place, which a new value leaves where it is.
+    AtAddress,
+    /// Where the place's type ends its parts.
+    ByType,
+    /// Yes, as of every place further out.
+    Always,
+}
+
+impl Owned {
+    /// The same, asked of the place around this one.
+    fn further_out(self) -> Self {
+        match self {
+            Owned::AtAddress => Owned::ByType,
+            further => further,
+        }
+    }
+}
+
 /// A step, and what the walk to it passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct At {
     step: Step,
-    /// For [`holders`], whether the walk passed a pointer that owns what it points at; `None` for
-    /// [`unheld`], which does not ask.
-    owned: Option<bool>,
+    /// `None` for [`unheld`], which does not ask.
+    owned: Option<Owned>,
 }
 
 /// What [`holders`] meets on the way to a value.
@@ -1015,7 +1035,7 @@ impl Bodies {
         types: &Core,
         from: usize,
         name: DyadPtr,
-        owned: Option<bool>,
+        owned: Option<Owned>,
     ) -> Vec<(usize, At)> {
         let body = &mut self.all[from];
         if body.left.names.contains(&(name, owned)) {
@@ -1050,7 +1070,7 @@ impl Bodies {
 /// # Safety
 /// As `place_of`.
 pub(crate) unsafe fn unheld(ends: &mut Ends, types: &Core, node: DyadPtr) -> Option<Unheld> {
-    walk(ends, types, Step::Node(node), None)
+    walk(ends, types, Step::Node(node), &HashMap::new(), None)
 }
 
 /// A place whose end or new value ends the memory a value lies in.
@@ -1063,10 +1083,35 @@ pub(crate) struct Holder {
     pub kept_pointer: bool,
 }
 
+/// The last step to a place. Two that differ never lead to one place, as far as each is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LastStep {
+    /// None: a declared name's own place, which lies in no other value.
+    Name,
+    /// To the field of this binding.
+    Field(DyadPtr),
+    /// To the element of this index in a block its pointer owns, where the index is known here.
+    Element(Option<i64>),
+}
+
+impl LastStep {
+    pub(crate) fn is_apart(self, other: LastStep) -> bool {
+        use LastStep::{Element, Field, Name};
+        match (self, other) {
+            (Field(field), Field(of)) => field != of,
+            (Element(Some(index)), Element(Some(of))) => index != of,
+            (Name, step) | (step, Name) => step != Name,
+            (Field(_), Element(_)) | (Element(_), Field(_)) => true,
+            (Element(_), Element(_)) => false,
+        }
+    }
+}
+
 /// What holds the memory a value lies in: [`holders`].
 #[derive(Default)]
 pub(crate) struct Holders {
-    /// Each place that does, from the innermost pointer that owns that memory outwards.
+    /// Each place that does, outwards: from the value itself where it owns memory, else from the
+    /// innermost place that does.
     pub within: Vec<Holder>,
     /// Whether the path goes through a pointer that a place keeps and that only borrows.
     pub kept_pointer: bool,
@@ -1074,6 +1119,10 @@ pub(crate) struct Holders {
     pub roots: Vec<DyadPtr>,
     /// The type of each place written on the path, from the value itself out to the name.
     pub written: Vec<DyadPtr>,
+    /// The last step to the value itself, where it is known here.
+    pub last: Option<LastStep>,
+    /// Whether more than one path leads to the value, so the last of the holders may lie on one.
+    pub forks: bool,
 }
 
 impl Holders {
@@ -1093,6 +1142,100 @@ impl Holders {
     }
 }
 
+/// What holds the memory the value `node` lies in, by the steps [`unheld`] takes, each copy the
+/// pass reads for a place seen as that place, which `stood` gives; empty for a value nothing
+/// holds, which no other code reaches.
+///
+/// # Safety
+/// As `place_of`, of `node` and each node of `stood`.
+pub(crate) unsafe fn holders(
+    ends: &mut Ends,
+    types: &Core,
+    node: DyadPtr,
+    stood: &HashMap<DyadPtr, DyadPtr>,
+) -> Holders {
+    let mut found = Holders::default();
+    walk(ends, types, Step::Node(node), stood, Some(&mut found));
+    found.last = last_step(ends, types, place_stood_for(types, node, stood));
+    found
+}
+
+/// The place `node` is read for in `stood`, or `node`.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn place_stood_for(
+    types: &Core,
+    node: DyadPtr,
+    stood: &HashMap<DyadPtr, DyadPtr>,
+) -> DyadPtr {
+    if stood.is_empty() {
+        return node;
+    }
+    let copy = super::by_copy::handed_where_it_lies(types, node).unwrap_or(node);
+    stood.get(&copy).copied().unwrap_or(node)
+}
+
+/// The last step to the place `node`; `None` where the place is reached another way.
+///
+/// # Safety
+/// As `place_of`.
+unsafe fn last_step(ends: &mut Ends, types: &Core, node: DyadPtr) -> Option<LastStep> {
+    use super::{binary, drop_model, pointer, tape, this};
+    let mut at = types.through(super::scope::value_node(types, node));
+    let lies_in = |at| {
+        super::by_copy::handed_where_it_lies(types, at)
+            .or_else(|| pointer::lent_where_it_lies(types, at))
+            .or_else(|| this::reads_into(types, at).filter(|_| dyad::ty(at) == types.this.block))
+    };
+    while let Some(place) = lies_in(at) {
+        at = types.through(place);
+    }
+    if dyad::ty(at) == types.binding_ {
+        // A parameter may stand for any place.
+        let own = types.denoted(at).storage.is_some() && !drop_model::is_parameter(types, at);
+        return own.then_some(LastStep::Name);
+    }
+    let (at, call) = match place_by(types, at, |f| ends.of(types, f))? {
+        Place::Itself => (at, None),
+        Place::Call(call) => (types.through(call.end.tail), Some(call)),
+    };
+    // A union's members lie in one place.
+    if super::slots::is_member_step(types, at) {
+        return None;
+    }
+    let field = match this::field_step(types, at) {
+        Some((_, field)) => field,
+        None if dyad::ty(at) == types.deref_ => pointer::field_of(at),
+        None => return None,
+    };
+    if !field.is_null() {
+        return Some(LastStep::Field(field));
+    }
+    if !pointer::is_cell(types, at) {
+        return None;
+    }
+    // The place of a call that ends in a dereference is reached by a call that gives its address.
+    let mut pointer = pointer::deref_parts(at).0;
+    let mut call = call;
+    if let Some((node, callee)) = called(types, pointer) {
+        let found = call_end(node, callee, |f| ends.of(types, f))?;
+        pointer = found.end.tail;
+        call = Some(found);
+    }
+    let (pointer, index) = binary::step_parts(types, pointer)?;
+    if !drop_model::is_owning_place(types, pointer) {
+        return None;
+    }
+    let handed = call.and_then(|call| call.handed_to(types, types.through(index)));
+    let given = match handed {
+        Some(Step::Node(given)) => given,
+        _ => index,
+    };
+    let ty = super::gate::under(output_type(types, index));
+    Some(LastStep::Element(tape::constant_of(types, types.through(given), ty)))
+}
+
 /// Whether `root`, one of [`Holders::roots`], may stand for a place some other name holds: what a
 /// pointer that only borrows points at, or what a call was given for a parameter.
 ///
@@ -1102,24 +1245,13 @@ pub(crate) unsafe fn stands_for_any(types: &Core, root: DyadPtr) -> bool {
     root.is_null() || super::drop_model::is_parameter(types, root)
 }
 
-/// What holds the memory the value `node` lies in, by the steps [`unheld`] takes; empty for a
-/// value nothing holds, which no other code reaches.
-///
-/// # Safety
-/// As `place_of`.
-pub(crate) unsafe fn holders(ends: &mut Ends, types: &Core, node: DyadPtr) -> Holders {
-    let mut found = Holders::default();
-    walk(ends, types, Step::Node(node), Some(&mut found));
-    found
-}
-
 /// [`holders`] of the value the address `pointer` gives points at.
 ///
 /// # Safety
 /// `pointer` must be a reduced dyad from the store whose type is a pointer type.
 pub(crate) unsafe fn holders_at(ends: &mut Ends, types: &Core, pointer: DyadPtr) -> Holders {
     let mut found = Holders::default();
-    walk(ends, types, Step::Pointee(pointer), Some(&mut found));
+    walk(ends, types, Step::Pointee(pointer), &HashMap::new(), Some(&mut found));
     found
 }
 
@@ -1183,11 +1315,12 @@ unsafe fn made_of(types: &Core, name: DyadPtr) -> Option<DyadPtr> {
 /// end.
 ///
 /// # Safety
-/// As `place_of`.
+/// As [`holders`].
 unsafe fn walk(
     ends: &mut Ends,
     types: &Core,
     step: Step,
+    stood: &HashMap<DyadPtr, DyadPtr>,
     mut found: Option<&mut Holders>,
 ) -> Option<Unheld> {
     let mut bodies = Bodies {
@@ -1196,16 +1329,46 @@ unsafe fn walk(
         at: HashMap::new(),
         unread: false,
     };
-    let start = At { step, owned: found.is_some().then_some(false) };
+    let itself = match step {
+        Step::Node(at)
+            if super::by_copy::shares(types, super::gate::under(output_type(types, at))) =>
+        {
+            Owned::Always
+        }
+        Step::Node(_) => Owned::ByType,
+        Step::Pointee(_) => Owned::AtAddress,
+    };
+    let start = At { step, owned: found.is_some().then_some(itself) };
     let mut todo = vec![(0, start, Unheld::Value)];
     while let Some((body, At { step, owned }, end)) = todo.pop() {
         #[cfg(test)]
         UNHELD_STEPS.with(|n| n.set(n.get() + 1));
+        let step = match step {
+            Step::Node(at) => Step::Node(place_stood_for(types, at, stood)),
+            Step::Pointee(_) => step,
+        };
+        // The end of a value held by its address, or of a union that owns, ends the memory of each
+        // part of it, whatever that part owns. Any other record keeps a part that owns nothing.
+        let ends_parts = |ty| {
+            super::drop_model::holds_by_address(types, ty)
+                || super::union::is_union(types, ty) && super::by_copy::shares(types, ty)
+        };
+        let owned = match (step, owned) {
+            (Step::Node(at), Some(Owned::ByType))
+                if ends_parts(super::gate::under(output_type(types, at))) =>
+            {
+                Some(Owned::Always)
+            }
+            _ => owned,
+        };
         let on = |step| At { step, owned };
+        let out = |step| At { step, owned: owned.map(Owned::further_out) };
+        let always = |step| At { step, owned: owned.map(|_| Owned::Always) };
         if let Some(found) = found.as_deref_mut() {
+            found.forks |= !todo.is_empty();
             if let Step::Node(at) = step {
                 let ty = super::gate::under(output_type(types, at));
-                if owned == Some(true) {
+                if owned == Some(Owned::Always) {
                     bodies.meet(body, Met::Holder(ty));
                 }
                 found.take(&mut bodies.all[0]);
@@ -1219,8 +1382,7 @@ unsafe fn walk(
             Step::Pointee(pointer) => {
                 let pointer = super::binary::step_base(types, pointer);
                 if super::drop_model::is_owning_place(types, pointer) {
-                    let at = At { step: Step::Node(pointer), owned: owned.map(|_| true) };
-                    todo.push((body, at, Unheld::Within));
+                    todo.push((body, always(Step::Node(pointer)), Unheld::Within));
                     continue;
                 }
                 if let Some(found) = found.as_deref_mut().filter(|_| body == 0) {
@@ -1266,13 +1428,20 @@ unsafe fn walk(
                 match place_by(types, at, |f| ends.of(types, f)) {
                     Some(Place::Itself) => {
                         let from = read_from(types, at);
-                        if let Some(found) = found.as_deref_mut().filter(|_| body == 0) {
-                            if let Some(Step::Pointee(pointer)) = from {
-                                found.written.extend(folded_records(types, at, pointer));
+                        let folded = match (from, &found) {
+                            (Some(Step::Pointee(pointer)), Some(_)) => {
+                                folded_records(types, at, pointer)
                             }
+                            _ => Vec::new(),
+                        };
+                        // A dereference that reads the whole is the very place its pointer gives.
+                        let whole = matches!(from, Some(Step::Pointee(_))) && folded.is_empty();
+                        if let Some(found) = found.as_deref_mut().filter(|_| body == 0) {
+                            found.written.extend(folded);
                         }
                         match from {
-                            Some(step) => todo.push((body, on(step), Unheld::Within)),
+                            Some(step) if whole => todo.push((body, on(step), Unheld::Within)),
+                            Some(step) => todo.push((body, out(step), Unheld::Within)),
                             None => bodies.meet(body, Met::Root(std::ptr::null_mut())),
                         }
                         continue;
@@ -1280,9 +1449,11 @@ unsafe fn walk(
                     Some(Place::Call(call)) => (call, Step::Node(call.end.tail)),
                     None => {
                         let lies_in = owned.and_then(|_| goes_on_in(types, at));
-                        if let Some(place) = super::dyad_place::reached_place(types, at).or(lies_in)
-                        {
-                            todo.push((body, on(Step::Node(place)), Unheld::Within));
+                        if let Some(place) = super::dyad_place::reached_place(types, at) {
+                            // The end of a `dyad` ends the node it holds, whatever that owns.
+                            todo.push((body, always(Step::Node(place)), Unheld::Within));
+                        } else if let Some(place) = lies_in {
+                            todo.push((body, out(Step::Node(place)), Unheld::Within));
                         } else if super::drop_model::only_borrows(types, at) {
                             bodies.meet(body, Met::Root(std::ptr::null_mut()));
                         } else if let Some(operands) = super::drop_model::handed_operands(types, at)
@@ -1408,44 +1579,35 @@ pub(crate) unsafe fn path_of(
     }
     let (mut ahead, mut arguments, mut once) = (Vec::new(), Vec::new(), None);
     let whole = super::scope::value_node(types, node);
-    let mut next = Some(node);
-    while let Some(node) = next {
-        let at = super::scope::value_node(types, node);
+    for (at, goes) in path(types, node) {
         if ran(at) {
             ahead.push(Ahead::Value(at));
             break;
         }
-        next = goes_on_in(types, at);
         if dyad::ty(at) == types.hashmap.get {
             ahead.push(Ahead::Value(super::hashmap::key_of(at)));
         }
         let above = (at, ahead.len(), arguments.len());
-        if next.is_some() {
-            if super::slots::run_by(types, at).is_some_and(&shows) {
-                once.get_or_insert(above);
+        match goes {
+            Goes::In(_) => {
+                if super::slots::run_by(types, at).is_some_and(&shows) {
+                    once.get_or_insert(above);
+                }
             }
-            continue;
-        }
-        let Read::Executable(does) = read_kind(types, at) else { continue };
-        if let Some((pointer, bytes)) = super::binary::step_of(types, at) {
-            if matches!(read_kind(types, bytes), Read::Executable(_)) {
-                arguments.push(Ahead::Value(bytes));
+            Goes::By(_, bytes) => {
+                if matches!(read_kind(types, bytes), Read::Executable(_)) {
+                    arguments.push(Ahead::Value(bytes));
+                }
             }
-            next = Some(pointer);
-            continue;
-        }
-        match does {
-            Dispatch::Call(finder) if crate::parse::is_finder(finder) => {
+            Goes::Finds(finder) => {
                 if shows(crate::parse::found_by(finder)) || is_handed_address(types, at, finder) {
                     once.get_or_insert(above);
                 }
                 arguments.push(Ahead::Arguments { call: at, finder });
-                if super::is_receiver(finder, 0) {
-                    next = Some(*(dyad::value(at) as *const DyadPtr));
-                }
             }
-            _ if at == whole => return None,
-            _ => ahead.push(Ahead::Value(at)),
+            Goes::Value if at == whole => return None,
+            Goes::Value => ahead.push(Ahead::Value(at)),
+            Goes::Place => {}
         }
     }
     let all = ahead.len() + arguments.len();
@@ -1517,6 +1679,78 @@ pub(crate) unsafe fn is_found_again(
     !holders.kept_pointer
         && !holders.roots.iter().any(|&root| stands_for_any(types, root))
         && addresses_kept(ends, types, node, shows).is_some_and(|kept| kept.is_empty())
+}
+
+/// Whether the path `node` reads what another place holds before the arguments that follow it run,
+/// so what those end it has already read: a node on it stands in `stood` for a place the pass has
+/// read, or a pointer leads it out of a value that [`path_of`] runs ahead.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn reads_ahead(
+    types: &Core,
+    node: DyadPtr,
+    stood: &HashMap<DyadPtr, DyadPtr>,
+) -> bool {
+    let mut leads_out = false;
+    path(types, node).any(|(at, goes)| {
+        leads_out |= dyad::ty(at) == types.deref_;
+        stood.contains_key(&at) || leads_out && matches!(goes, Goes::Value)
+    })
+}
+
+/// How a path goes on from one of its nodes.
+#[derive(Clone, Copy)]
+enum Goes {
+    /// In this node ([`goes_on_in`]).
+    In(DyadPtr),
+    /// From this pointer, by this many bytes.
+    By(DyadPtr, DyadPtr),
+    /// Where this finder finds: in the value it is called on, where it takes one.
+    Finds(DyadPtr),
+    /// It starts here, with a value that no place holds.
+    Value,
+    /// It starts here otherwise.
+    Place,
+}
+
+/// The nodes the path `node` goes through, from the place it gives to where it starts, each with
+/// how it goes on.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn path(types: &Core, node: DyadPtr) -> impl Iterator<Item = (DyadPtr, Goes)> + '_ {
+    let mut next = Some(node);
+    std::iter::from_fn(move || {
+        let at = super::scope::value_node(types, next.take()?);
+        let goes = goes_on(types, at);
+        next = match goes {
+            Goes::In(node) | Goes::By(node, _) => Some(node),
+            Goes::Finds(finder) => {
+                super::is_receiver(finder, 0).then(|| *(dyad::value(at) as *const DyadPtr))
+            }
+            Goes::Value | Goes::Place => None,
+        };
+        Some((at, goes))
+    })
+}
+
+/// How the path to a place goes on from `at`, a node on it.
+///
+/// # Safety
+/// `at` must be a reduced dyad from the store.
+unsafe fn goes_on(types: &Core, at: DyadPtr) -> Goes {
+    if let Some(node) = goes_on_in(types, at) {
+        return Goes::In(node);
+    }
+    let Read::Executable(does) = read_kind(types, at) else { return Goes::Place };
+    if let Some((pointer, bytes)) = super::binary::step_of(types, at) {
+        return Goes::By(pointer, bytes);
+    }
+    match does {
+        Dispatch::Call(finder) if crate::parse::is_finder(finder) => Goes::Finds(finder),
+        _ => Goes::Value,
+    }
 }
 
 /// What `at`, a node on the path to a place, finds its own place through: what it hands on, the

@@ -7,7 +7,7 @@
 //! it reaches does, as far as those have been read, also where functions call each other. Its facts
 //! stand, and grow no more, once the body of the first opened of those has ended.
 
-use super::in_use::{Hands, InUse, Moves};
+use super::in_use::{Hands, InUse, LetThrough, Moves};
 use super::*;
 use crate::dyad;
 use std::rc::Rc;
@@ -117,6 +117,11 @@ pub(super) struct Unfinished<'a> {
     opened: usize,
     /// The first use of a function that came to be refused.
     refused: Option<Refusal<'a>>,
+    /// The parameters given a value another place holds, each with the names that place may be
+    /// reached from.
+    shared: HashMap<DyadPtr, Vec<DyadPtr>>,
+    /// The uses let through in each function being read that may give a parameter such a value.
+    let_through: HashMap<DyadPtr, Vec<LetThrough<'a>>>,
 }
 
 impl<'a> Parser<'a> {
@@ -192,7 +197,6 @@ impl<'a> Parser<'a> {
         hands: Hands,
         awaited: bool,
     ) {
-        let Some(caller) = self.hearing() else { return };
         let hands = match hands {
             // SAFETY: as this function's.
             Hands::Call(call) if unsafe { *(dyad::value(call) as *const DyadPtr) }.is_null() => {
@@ -200,6 +204,9 @@ impl<'a> Parser<'a> {
             }
             hands => hands,
         };
+        // SAFETY: as this function's.
+        unsafe { self.note_argument_calls(callee, hands) };
+        let Some(caller) = self.hearing() else { return };
         let Some(own) = self.unfinished.facts.get_mut(&caller) else { return };
         if !matches!(hands, Hands::Call(_)) && !own.moves_given.insert((callee, hands)) {
             return;
@@ -285,8 +292,10 @@ impl<'a> Parser<'a> {
         let moves = if read.moves.is_empty() {
             std::ptr::null_mut()
         } else {
-            let words: Vec<DyadPtr> = read.moves.iter().flat_map(|m| [m.root, m.ty]).collect();
-            crate::identities::array::build(self.rt.store, self.types.array_, &words)
+            let store = &mut *self.rt.store;
+            let words: Vec<DyadPtr> =
+                read.moves.iter().flat_map(|m| m.words(store, self.types)).collect();
+            crate::identities::array::build(store, self.types.array_, &words)
         };
         // SAFETY: as this function's.
         unsafe {
@@ -372,11 +381,21 @@ impl<'a> Parser<'a> {
 
     /// `f` does `facts`: whether any of them is new.
     fn take_in(&mut self, f: DyadPtr, facts: impl IntoIterator<Item = Fact>) -> bool {
-        // SAFETY: the root of a [`Moves`] is null or a binding dyad from the store. What lies in
-        // the frame of `f` ends with its call, and no caller holds it.
-        let ends_with_call = |p: &Self, fact: &Fact| matches!(fact, Fact::Moves(m) if unsafe { p.ends_with_call(f, m.root) });
-        let facts: Vec<Fact> =
-            facts.into_iter().filter(|fact| !ends_with_call(self, fact)).collect();
+        let tells = |p: &Self, fact: &Fact| match *fact {
+            // SAFETY: `f` is a function node, and a [`Moves`] holds dyads from the store.
+            Fact::Moves(moves) => unsafe { p.tells_callers(f, moves) },
+            _ => true,
+        };
+        // What is done to a parameter given a value is done to what it was given.
+        let each = |p: &Self, fact: Fact| match fact {
+            Fact::Moves(moves) if p.unfinished.is_shared(moves.root) => {
+                let roots = p.unfinished.shares(moves.root).into_iter();
+                roots.map(|root| Fact::Moves(Moves { root, ..moves })).collect()
+            }
+            fact => vec![fact],
+        };
+        let facts = facts.into_iter().flat_map(|fact| each(self, fact));
+        let facts: Vec<Fact> = facts.filter(|fact| tells(self, fact)).collect();
         let known = self.unfinished.moves(f).map_or(0, <[Moves]>::len);
         let learned = self.add_facts(f, facts);
         let Some(own) = self.unfinished.facts.get(&f) else { return learned };
@@ -420,13 +439,15 @@ impl<'a> Parser<'a> {
                 }
             }
             *slots.add(FN_UNKNOWN) = own.unknown;
-            let words = own.moves[moves..].iter().flat_map(|m| [m.root, m.ty]);
+            let new = own.moves[moves..].iter();
+            let words: Vec<DyadPtr> = new.flat_map(|m| m.words(store, self.types)).collect();
             let kept = slots.add(FN_MOVES);
-            if (*kept).is_null() && own.moves.len() > moves {
-                let words: Vec<DyadPtr> = words.collect();
+            if (*kept).is_null() && !words.is_empty() {
                 *kept = crate::identities::array::build(store, self.types.array_, &words);
             } else {
-                words.for_each(|word| crate::identities::array::push(store, *kept, word));
+                for word in words {
+                    crate::identities::array::push(store, *kept, word);
+                }
             }
             if new_effect != 0 {
                 *slots.add(FN_EFFECT) = self.effect_leaf(effect);
@@ -507,6 +528,7 @@ impl<'a> Unfinished<'a> {
     /// The body of `f` has been read, or refused: what [`Parser::write_facts`] takes. A refused
     /// one hands on nothing more.
     pub(super) fn close(&mut self, f: DyadPtr) -> Facts<'a> {
+        self.let_through.remove(&f);
         self.facts.remove(&f).expect("opened as its frame was")
     }
 
@@ -533,6 +555,49 @@ impl<'a> Unfinished<'a> {
         if let Some(own) = self.facts.get_mut(&f) {
             own.in_use.push(in_use);
         }
+    }
+
+    /// Whether the parameter `name` was given a value another place holds.
+    pub(super) fn is_shared(&self, name: DyadPtr) -> bool {
+        self.shared.contains_key(&name)
+    }
+
+    /// The parameter `name` is given a value a path from one of `roots` leads to: whether that is
+    /// new.
+    pub(super) fn share(&mut self, name: DyadPtr, roots: &[DyadPtr]) -> bool {
+        let known = self.shared.entry(name).or_default();
+        let from = known.len();
+        for root in roots {
+            if !known.contains(root) {
+                known.push(*root);
+            }
+        }
+        known.len() > from
+    }
+
+    /// The names a path from `name` may start at: itself, and what it was given.
+    pub(super) fn shares(&self, name: DyadPtr) -> Vec<DyadPtr> {
+        let mut names = vec![name];
+        let mut at = 0;
+        while let Some(name) = names.get(at) {
+            for root in self.shared.get(name).into_iter().flatten() {
+                if !names.contains(root) {
+                    names.push(*root);
+                }
+            }
+            at += 1;
+        }
+        names
+    }
+
+    /// `f`, being read, holds the use `through`, which is not refused as far as known.
+    pub(super) fn let_by(&mut self, f: DyadPtr, through: LetThrough<'a>) {
+        self.let_through.entry(f).or_default().push(through);
+    }
+
+    /// The uses `f`, being read, holds that were let through.
+    pub(super) fn let_through(&self, f: DyadPtr) -> Vec<LetThrough<'a>> {
+        self.let_through.get(&f).cloned().unwrap_or_default()
     }
 
     /// The function `f` stands no sooner than, where the body of `f` has ended and awaits one.

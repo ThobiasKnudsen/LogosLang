@@ -284,6 +284,8 @@ pub(super) struct OpenScope {
     /// it holds for `&` goes to the scope the call stands in. It holds the callee where the call
     /// knows it before it reads the list, whose parameters say where each line lands.
     pub(super) arguments: Option<Option<DyadPtr>>,
+    /// Its values read so far, where it is such a list.
+    pub(super) parts: Vec<in_use::Part>,
     /// A quote's parts read so far, its text and its `{…}` alike, which are its lines: they go to
     /// the word that reads the quote, and one the pass ran first stands here for the value it
     /// gave.
@@ -388,6 +390,13 @@ pub(super) struct KeptValue {
     pub(super) depth: (usize, usize),
     /// Its names lie in the program frame, which every call reaches.
     pub(super) in_program_frame: bool,
+}
+
+impl Spot<'_> {
+    /// The place in the text the parse at it was reading.
+    pub(super) fn at(&self) -> usize {
+        self.at
+    }
 }
 
 impl OpenScope {
@@ -554,9 +563,12 @@ pub const FN_TEARDOWN: usize = 10;
 /// slot, as [`FN_EFFECT`] is.
 pub const FN_FINDS: usize = 11;
 
-/// An `array` of the memory the body may end, each a pair of words: the outer name or parameter it
-/// is reached from, null through a pointer, and the type of the place that owns it, both null for
-/// any memory; null for none. Read at every call. The seed's own slot, as [`FN_EFFECT`] is.
+/// An `array` of the memory the body may end, each three words: the outer name or parameter it is
+/// reached from, null through a pointer; the type of the place that owns it, both null for any
+/// memory; and the last step to that place, a field's binding or an element's index as a literal,
+/// null where it is not known. The type `fn` says instead that the body calls a function it was
+/// handed while it uses something inside that parameter. Null for none. Read at every call. The
+/// seed's own slot, as [`FN_EFFECT`] is.
 pub const FN_MOVES: usize = 12;
 
 pub const FN_SLOTS: usize = FN_MOVES + 1;
@@ -848,12 +860,12 @@ pub(crate) unsafe fn fn_effect(f: DyadPtr) -> u64 {
     bits | if writes { EFFECT_RUNS } else { 0 }
 }
 
-/// The [`FN_MOVES`] pairs; none for anything but a built function node, and any memory for one
+/// What [`FN_MOVES`] holds; none for anything but a built function node, and any memory for one
 /// the parse has no body of, whose effect is not known.
 ///
 /// # Safety
 /// `f` must be null or a resolved dyad from the store.
-pub(super) unsafe fn fn_moves(f: DyadPtr) -> Vec<in_use::Moves> {
+pub(super) unsafe fn fn_moves(types: &Core, f: DyadPtr) -> Vec<in_use::Moves> {
     use in_use::Moves;
     if f.is_null() || !crate::identities::meta::is_function(f) {
         return Vec::new();
@@ -861,11 +873,11 @@ pub(super) unsafe fn fn_moves(f: DyadPtr) -> Vec<in_use::Moves> {
     let slots = dyad::value(f) as *const DyadPtr;
     let moves = *slots.add(FN_MOVES);
     if !moves.is_null() {
-        let (pairs, _) = crate::identities::array::items(moves).as_chunks();
-        return pairs.iter().map(|&[root, ty]| Moves { root, ty }).collect();
+        let (each, _) = crate::identities::array::items(moves).as_chunks();
+        return each.iter().map(|words| Moves::of_words(types, words)).collect();
     }
     let unseen = (*slots.add(FN_BODY)).is_null() && fn_effect(f) & EFFECT_UNSEEN != 0;
-    unseen.then_some(Moves::UNKNOWN).into_iter().collect()
+    unseen.then(|| Moves::of_foreign(types)).into_iter().collect()
 }
 
 /// Deliberately no scope unwrapping: a sequence-valued condition may carry
@@ -1809,9 +1821,12 @@ impl<'a> Parser<'a> {
         *slots.add(FN_EFFECT) = self.effect_leaf(EFFECT_RUNS);
         use crate::identities::drop_model::{teardown_of_type, Teardown};
         if teardown_of_type(types, ends) != Teardown::Nothing {
-            let in_use::Moves { root, ty } = in_use::Moves::of_dyad(types);
+            let entry = in_use::Moves { root: bindings[0], ty: ends, last: None };
+            let words = [entry, in_use::Moves::of_dyad(types)]
+                .map(|moves| moves.words(self.rt.store, types))
+                .concat();
             *slots.add(FN_MOVES) =
-                crate::identities::array::build(self.rt.store, types.array_, &[root, ty]);
+                crate::identities::array::build(self.rt.store, types.array_, &words);
         }
         let gates = self.member_gates()?;
         let line = self.static_line(owner, name, f, gates)?;
@@ -3287,7 +3302,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(Some((line, self.cx.pos)));
         }
-        let mut tail = None;
+        let (mut tail, mut from) = (None, self.cx.pos);
         loop {
             let held = (self.cx.held_back.len(), self.cx.held_unknown.len());
             let Some(item) = self.next_cell() else {
@@ -3305,6 +3320,9 @@ impl<'a> Parser<'a> {
             unsafe { self.close_line(line.value(self.types)) };
             if !prose {
                 tail = Some((line, self.cx.pos));
+                // SAFETY: as above.
+                unsafe { self.note_part(&line, from) };
+                from = self.cx.pos;
             }
         }
         if end == LinesEnd::TextEnd {
@@ -3722,6 +3740,8 @@ impl<'a> Parser<'a> {
         let array_ = self.types.array_;
         // A hole names a field's type on the field's own line, not in a bracket its value opens.
         let field_hole = self.cx.field_hole.take();
+        let taken = arguments.is_some() || list;
+        let around = taken.then(|| self.cx.lists.open(self.cx.frames.len()));
         let read =
             self.declare_name_next().and_then(|()| self.read_lines(end)).and_then(
                 |tail| match lines {
@@ -3731,6 +3751,9 @@ impl<'a> Parser<'a> {
                 },
             );
         self.cx.field_hole = field_hole;
+        if let Some(around) = around {
+            self.cx.lists.close(around);
+        }
         let tail = match read {
             Ok(tail) => tail,
             Err(e) => {
@@ -3764,6 +3787,9 @@ impl<'a> Parser<'a> {
         self.hand_on_notes(&mut closed);
         if closed.arguments.is_some() {
             self.hand_on_address_holds(&mut closed);
+        }
+        if taken {
+            self.cx.lists.keep(scope, std::mem::take(&mut closed.parts));
         }
         let own = closed.own_lines();
         // Prose and a `defer` (it runs at exit, never as the tail) are
