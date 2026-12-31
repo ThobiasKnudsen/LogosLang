@@ -614,7 +614,7 @@ unsafe fn ownership(
     let ends = teardown_of_type(types, super::read::output_type(types, place)) != Teardown::Nothing;
     let owner = name.is_some_and(|e| p.name_holds(e.binding))
         || p.is_owning_read(place)
-        || is_owning_place(types, place) && !super::read::found_by_call(types, place)
+        || owns_block(types, place) && !super::read::found_by_call(types, place)
         || is_held_entry(types, place)
         || block;
     (owner, !owner && ends && name.is_some())
@@ -1619,13 +1619,24 @@ pub(crate) unsafe fn holds_by_address(types: &Core, ty: DyadPtr) -> bool {
             || meta::is_record_type(ty) && !super::this::in_bytes(types, ty))
 }
 
+/// Whether `place` owns the block its owning pointer points at: any but a parameter, whose block
+/// its argument's owner ends (›Holding is decided at the binding site, parameters included‹
+/// [[R61]]).
+///
+/// # Safety
+/// `place` must be a reduced dyad from the store.
+unsafe fn owns_block(types: &Core, place: DyadPtr) -> bool {
+    is_owning_place(types, place)
+        && !(dyad::ty(place) == types.binding_ && is_parameter(types, place))
+}
+
 /// Whether the binding site made the name an owner: of a block, its place an owning
 /// pointer's, of a node, or of what its `dyad ?` place holds.
 ///
 /// # Safety
 /// `binding` must be a binding dyad from the store.
 pub(crate) unsafe fn name_holds(types: &Core, binding: DyadPtr) -> bool {
-    is_owning_place(types, binding)
+    owns_block(types, binding)
         || crate::binding::Binding::read(binding).holds
         || holds_dyad(types, binding)
 }

@@ -16552,8 +16552,9 @@ const LISTS: &str =
                      free := static pub fn () -> void ( print «freed {n}» ) )";
 
 /// `vec` and `array` take `own @T` as the element type: each element ends as a name of that type
-/// does, when it is written over and when the list ends, wherever the list is (›A `dyad` is typed
-/// like everything else, and `@T` needs only an address‹ [[R414]]).
+/// does, when it is written over and when the list ends, wherever the list is (›A list or a map of
+/// dyads holds pointers: `vec @dyad` only points, `vec (own @dyad)` owns and frees; `dyad` itself is
+/// refused as an element type‹ [[R414]]).
 #[test]
 fn a_list_ends_what_its_elements_own_once() {
     let defs = format!(
@@ -16626,8 +16627,43 @@ fn a_plain_pointer_result_lends_what_its_owner_holds() {
     assert_runs_compiled_or_not(defs, &rows);
 }
 
+/// A parameter of an owner's type only borrows the block, however its type is spelled: its argument's
+/// owner ends it, once (›Holding is decided at the binding site, parameters included‹ [[R61]]).
+#[test]
+fn a_parameter_of_an_owners_type_borrows_its_block() {
+    let defs = format!(
+        "{LISTS}, a := (alloc 1 of i32 5).value, b := vec (own @i32) [(alloc 1 of i32 5).value]"
+    );
+    let params = [("a:type", "a"), ("b.element_type", "b[0]"), ("b[0]:type", "b[0]")];
+    let (free, moves) = ("so it cannot free it", "so it cannot move it");
+    let mut refused = Vec::new();
+    let mut runs = Vec::new();
+    for (ty, given) in params {
+        for (result, body, says) in [
+            ("void", "q.free()", free),
+            ("void", "defer q.free()", free),
+            ("own @i32", "move q", moves),
+            ("void", "y := move q", moves),
+        ] {
+            let f = format!("{defs}, g := fn (q := {ty}) -> {result} ( {body} )");
+            refused.push((format!("{f}, g({given})"), says));
+            refused.push((format!("{f}, g.compile(), g({given})"), says));
+        }
+        for body in ["print «{q@}»", "y := q, print «{y@}»"] {
+            let f = format!("{defs}, g := fn (q := {ty}) -> void ( {body} )");
+            runs.push((format!("{f}, g({given}), g({given}), print «{{{given}@}}»"), "5\n5\n5\n"));
+        }
+    }
+    // The block written into a `mut` parameter is never freed: stand-in for #256.
+    let write = "g := fn (q := mut a:type) -> void ( q = (alloc 1 of i32 6).value, print «{q@}» )";
+    runs.push((format!("{defs}, {write}, g(a), print «{{a@}}»"), "6\n5\n"));
+    let refused: Vec<_> = refused.iter().map(|(src, says)| (src.as_str(), *says)).collect();
+    assert_refused(&refused);
+    assert_runs_on_any_heap(&runs);
+}
+
 /// An `own @bag` ends its block and never runs `bag`'s `free`, as a name and as an element, and a
-/// `vec bag` runs it (›`free` is that slot's definition, not a rule of `alloc`‹ [[R56]]).
+/// `vec bag` runs it (›Explicit heap: `alloc n` and `alloc n of T v`‹ [[R56]]).
 #[test]
 fn an_owner_of_a_bag_ends_alike_as_a_name_and_as_an_element() {
     let rows = [
@@ -16640,8 +16676,9 @@ fn an_owner_of_a_bag_ends_alike_as_a_name_and_as_an_element() {
     assert_runs_on_any_heap(&cases);
 }
 
-/// A `vec (own @dyad)` ends each value its elements hold, as a `vec dyad` does (›A `dyad` is typed
-/// like everything else, and `@T` needs only an address‹ [[R414]]).
+/// A `vec (own @dyad)` ends each value its elements hold, as a `vec dyad` does (›A list or a map of
+/// dyads holds pointers: `vec @dyad` only points, `vec (own @dyad)` owns and frees; `dyad` itself is
+/// refused as an element type‹ [[R414]]).
 #[test]
 fn a_list_of_owned_dyads_ends_what_they_hold() {
     let rows = [
@@ -16649,12 +16686,17 @@ fn a_list_of_owned_dyads_ends_what_they_hold() {
             "b := mut vec (ELEM) [dyad (bag (1))], b.append(bag (2)), b.append(i32 4), \
              print «{b.size} end»",
             "freed 2|3 end|freed 1|freed 2",
+            &["dyad", "own @dyad"][..],
         ),
-        ("b := vec (ELEM) [dyad (i32 5)], print «{b[0]} {b[0]:type}»", "5 i32"),
+        (
+            "b := vec (ELEM) [dyad (i32 5)], print «{b[0]} {b[0]:type}»",
+            "5 i32",
+            &["dyad", "own @dyad", "mut own @dyad"],
+        ),
     ];
     let mut cases = Vec::new();
-    for (body, want) in rows {
-        for elem in ["dyad", "own @dyad"] {
+    for (body, want, elems) in rows {
+        for elem in elems {
             cases.push((format!("{LISTS}, {}", body.replace("ELEM", elem)), want));
         }
     }
