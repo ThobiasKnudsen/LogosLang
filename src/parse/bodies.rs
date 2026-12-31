@@ -119,11 +119,17 @@ impl OpenFn {
     /// The frame of `f`, open where a held body was written, as that body is parsed at its run:
     /// a read of `f`'s names is no capture, and nothing is claimed in it.
     pub(super) fn reopened(f: DyadPtr) -> Self {
+        OpenFn::over(f, 0, 0)
+    }
+
+    /// The frame of `f`, whose code is read next inside `below` scopes, `open_below` of them of
+    /// [`Context::open`].
+    pub(super) fn over(f: DyadPtr, below: usize, open_below: usize) -> Self {
         OpenFn {
             frame: f,
             size: 0,
-            below: 0,
-            open_below: 0,
+            below,
+            open_below,
             returns: Vec::new(),
             result: std::ptr::null_mut(),
             gives_at: None,
@@ -1952,16 +1958,7 @@ impl<'a> Parser<'a> {
         // A call frame is an instance of its function, so a parameter resolves
         // to a frame slot as a local does (DESIGN ›Resolution is one rule‹). The
         // parameter scope opens at the current depth, so a lesser depth is outside the function.
-        self.cx.frames.push(OpenFn {
-            frame: node,
-            size: 0,
-            below: self.cx.scopes.depth(),
-            open_below: self.cx.open.len(),
-            returns: Vec::new(),
-            result: std::ptr::null_mut(),
-            gives_at: None,
-            statics: Vec::new(),
-        });
+        self.cx.frames.push(OpenFn::over(node, self.cx.scopes.depth(), self.cx.open.len()));
         // SAFETY: `input` is the record just built, `params` its bindings.
         let size = unsafe { self.lay_out_parameters(node, input, params) };
         self.cx.frames.last_mut().expect("pushed above").size = size;

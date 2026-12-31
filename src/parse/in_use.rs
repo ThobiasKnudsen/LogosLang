@@ -12,9 +12,7 @@ use crate::identities::by_copy;
 use crate::identities::drop_model;
 use crate::identities::numtype::NumType;
 use crate::identities::rational;
-use crate::identities::read::{
-    holders_handed, output_type, stands_for_any, Holder, Holders, LastStep,
-};
+use crate::identities::read::{holders, output_type, stands_for_any, Holder, Holders, LastStep};
 use crate::run::RunError;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -429,6 +427,10 @@ unsafe fn parameter_of(f: DyadPtr, name: DyadPtr) -> Option<usize> {
         return None;
     }
     let input = *(dyad::value(f) as *const DyadPtr).add(FN_INPUT);
+    // What a default does takes none ([`Parser::joined`]).
+    if input.is_null() {
+        return None;
+    }
     let names = crate::identities::meta::record_field_bindings_of(input);
     crate::identities::array::items(names).iter().position(|&param| param == name)
 }
@@ -703,12 +705,21 @@ impl<'a> Parser<'a> {
         seen
     }
 
-    /// [`holders_handed`] of `node`.
+    /// [`holders`] of `node`, seen through the `dyad` a call hands a node on in.
     ///
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
     unsafe fn holders_of(&mut self, node: DyadPtr) -> Holders {
-        holders_handed(&mut self.rt.store.ends, self.types, node, &self.kept.places)
+        // A call of a type's function that names no value hands on none.
+        if node.is_null() || crate::identities::is_no_value(self.types, node) {
+            return Holders::default();
+        }
+        let places = &self.kept.places;
+        // A node that is its own value is nobody's.
+        let Some(node) = crate::identities::dyad_place::quoted(self.types, node) else {
+            return Holders::default();
+        };
+        holders(&mut self.rt.store.ends, self.types, node, places)
     }
 
     /// Whether the code being read stands in an argument list, and in no function written there.

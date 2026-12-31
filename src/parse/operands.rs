@@ -4,11 +4,13 @@
 //! Operands: the reading rule a constructor takes its cells through, the left side of
 //! `=`, a prefix word's operand, and the capture and liveness checks on a name's use.
 
+use super::bodies::OpenFn;
 use super::facts::Fact;
 use super::in_use::Moves;
 use super::*;
 use crate::binding::ends_written;
 use crate::dyad;
+use crate::identities::default::{Outside, Use};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -16,6 +18,8 @@ use std::rc::Rc;
 thread_local! {
     /// How many times [`Parser::standing`] read a group's members on this thread.
     pub(crate) static GROUP_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread asked whether a name that code read elsewhere uses is live.
+    pub(crate) static NAMES_CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What the functions written into each place of a signature read, gathered as the writes are
@@ -2910,6 +2914,8 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `binding` must be a binding dyad from the store.
     unsafe fn check_live(&self, binding: DyadPtr) -> Result<(), ParseError> {
+        #[cfg(test)]
+        NAMES_CHECKED.with(|n| n.set(n.get() + 1));
         // SAFETY: as this function's.
         let name = || unsafe { Binding::spelling(binding) };
         // SAFETY: as this function's.
@@ -2924,64 +2930,173 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// The defaults of a value run here, each time `node` does: each thing they do is checked and
-    /// noted as it would be written here, done by that run.
+    /// The defaults of a value run here, each time `node` does: what they do is checked and noted as
+    /// it would be written here, done by that run.
     ///
     /// # Safety
     /// `outside` must be an answer of [`crate::identities::default::outside`], or of several.
     pub(super) unsafe fn use_outside(
         &mut self,
         node: DyadPtr,
-        outside: Rc<crate::identities::default::Outside>,
+        outside: &Rc<Outside>,
     ) -> Result<(), ParseError> {
-        let around = std::mem::replace(&mut self.done_there, outside.clone());
         let deeds = self.cx.lists.deeds();
         // SAFETY: as this function's.
-        let used = unsafe { self.use_each(&outside) };
+        let used = unsafe { self.use_here(outside) };
         self.cx.lists.all_done_by(deeds, node);
-        self.done_there = around;
         used
     }
 
     /// # Safety
     /// As [`Self::use_outside`].
-    unsafe fn use_each(
-        &mut self,
-        outside: &crate::identities::default::Outside,
-    ) -> Result<(), ParseError> {
-        use crate::identities::default::{count_steps, Use};
-        // The names read since the last other use, told at once.
+    unsafe fn use_here(&mut self, outside: &Rc<Outside>) -> Result<(), ParseError> {
         let mut read = Vec::new();
-        for used in outside.uses() {
-            count_steps(1);
-            if !matches!(used, Use::Name(_)) {
-                self.note_facts(read.drain(..));
-            }
+        for &name in &outside.names {
             // SAFETY: as this function's.
-            unsafe {
-                match used {
-                    Use::Name(name) => {
-                        self.check_live(name)?;
-                        self.check_made(name)?;
-                        read.extend(self.heard_read(name));
-                    }
-                    Use::Call(callee, hands) => {
-                        self.check_call_reads(callee)?;
-                        self.note_call_effect(callee, hands);
-                    }
-                    Use::Handed(value) => {
-                        self.check_call_reads(self.types.through(value))?;
-                        self.note_handed_moves(value);
-                    }
-                    Use::Makes(teardown) => self.check_end(teardown)?,
-                    Use::Ends(place, ty, field) => self.note_ended_in(place, ty, field),
-                    Use::Line => self.note_effect(),
-                    Use::Unseen => self.note_unseen(),
-                }
-            }
+            unsafe { self.check_live(name) }?;
+            self.check_made(name)?;
+            read.extend(self.heard_read(name));
         }
         self.note_facts(read);
+        // A branch the pass drops runs nothing.
+        if outside.only_reads() || self.cx.dropping > 0 {
+            return Ok(());
+        }
+        // SAFETY: as this function's.
+        unsafe {
+            let f = self.joined(outside)?;
+            self.check_call_reads(f)?;
+            self.note_call_effect(f, Hands::Nothing);
+        }
         Ok(())
+    }
+
+    /// The function that does what `outside` does but read its names, so that a value made with it
+    /// asks what a call of one function asks, whatever number of others it calls (›Reading a
+    /// program takes time in step with its size; no walk runs once per path‹ [[R170]]). It is made
+    /// where a value is first made with it, and again once every function it calls has been read,
+    /// where one had not.
+    ///
+    /// # Errors
+    /// What refuses one of the things it does here.
+    ///
+    /// # Safety
+    /// As [`Self::use_outside`].
+    unsafe fn joined(&mut self, outside: &Rc<Outside>) -> Result<DyadPtr, ParseError> {
+        let mut todo = vec![outside.clone()];
+        while let Some(next) = todo.last().cloned() {
+            let known = todo.len();
+            // SAFETY: a joined function is a function node.
+            let joined = |of: &Outside| unsafe {
+                of.joined.get().is_some_and(|f| fn_built(f) || self.is_unfinished(f))
+            };
+            if !joined(&next) {
+                todo.extend(next.parts.iter().filter(|part| !joined(part)).cloned());
+                if todo.len() > known {
+                    continue;
+                }
+                // SAFETY: as this function's.
+                next.joined.set(Some(unsafe { self.join(&next) }?));
+            }
+            todo.pop();
+        }
+        Ok(outside.joined.get().expect("joined above"))
+    }
+
+    /// [`Self::joined`] of `outside`, whose `parts` are.
+    ///
+    /// # Errors
+    /// As that function's.
+    ///
+    /// # Safety
+    /// As that function's.
+    unsafe fn join(&mut self, outside: &Rc<Outside>) -> Result<DyadPtr, ParseError> {
+        let types = self.types;
+        let parts = outside.parts.iter().map(|part| part.joined.get().expect("joined before"));
+        let parts: Vec<DyadPtr> = parts.collect();
+        let f = self.rt.store.alloc_words(types.fn_type, &[std::ptr::null_mut(); FN_SLOTS]);
+        self.open_facts(f);
+        self.cx.frames.push(OpenFn::over(f, self.cx.scopes.depth(), self.cx.open.len()));
+        for &name in &outside.own {
+            self.note_own_name(f, name);
+        }
+        let around = std::mem::replace(&mut self.done_there, outside.clone());
+        // SAFETY: as this function's.
+        let done = unsafe { self.do_each(&outside.uses, &parts) };
+        self.done_there = around;
+        self.cx.frames.pop();
+        let read = self.unfinished.close(f);
+        done?;
+        // SAFETY: as this function's; `f` is the `FN_SLOTS`-word node made above.
+        unsafe {
+            self.write_facts(f, read);
+            let called = outside.uses.iter().flat_map(|used| used.functions(types));
+            let is_function = |&g: &DyadPtr| crate::identities::meta::is_function(g);
+            let called: Vec<DyadPtr> = called.chain(parts).filter(is_function).collect();
+            if called.iter().all(|&g| self.is_read(g)) {
+                let statics = called.iter().flat_map(|&g| fn_statics(g)).copied();
+                let statics: Vec<DyadPtr> = statics.collect();
+                let slots = dyad::value(f) as *mut DyadPtr;
+                if !statics.is_empty() {
+                    *slots.add(FN_STATICS) =
+                        crate::identities::array::build(self.rt.store, types.array_, &statics);
+                }
+                // What runs is the default itself.
+                *slots.add(FN_BODY) = types.void_;
+            }
+        }
+        self.finish_facts(f)?;
+        Ok(f)
+    }
+
+    /// The code being read does each of `uses`, and calls each of `parts`.
+    ///
+    /// # Safety
+    /// `uses` must hold reduced dyads from the store, and `parts` function nodes.
+    unsafe fn do_each(&mut self, uses: &[Use], parts: &[DyadPtr]) -> Result<(), ParseError> {
+        for &used in uses {
+            crate::identities::default::count_steps(1);
+            match used {
+                Use::Call(callee, hands) => {
+                    self.check_called(callee)?;
+                    self.note_call_effect(callee, hands);
+                }
+                Use::Handed(value) => {
+                    self.check_called(self.types.through(value))?;
+                    self.note_handed_moves(value);
+                }
+                Use::Makes(teardown) => self.check_end(teardown)?,
+                Use::Ends(place, ty, field) => self.note_ended_in(place, ty, field),
+                Use::Line => self.note_effect(),
+                Use::Unseen => self.note_unseen(),
+            }
+        }
+        for &part in parts {
+            self.check_call_reads(part)?;
+            self.note_call_effect(part, Hands::Nothing);
+        }
+        Ok(())
+    }
+
+    /// [`Self::check_call_reads`] of `callee`, for each code that comes to call the code being read
+    /// too: what a place holds is asked of the place there.
+    ///
+    /// # Safety
+    /// As that function's.
+    unsafe fn check_called(&mut self, callee: DyadPtr) -> Result<(), ParseError> {
+        self.check_call_reads(callee)?;
+        if !callee.is_null() && dyad::ty(callee) == self.types.binding_ {
+            self.note_outer_read(callee);
+        }
+        Ok(())
+    }
+
+    /// Whether the body of `f` has been read, or there is none to read.
+    ///
+    /// # Safety
+    /// `f` must be a function node from the store.
+    unsafe fn is_read(&self, f: DyadPtr) -> bool {
+        fn_built(f) || !self.is_unfinished(f) && !self.waiting_fns.contains_key(&f)
     }
 
     /// Whether a use here may read `binding`: its scope is open, or it is no place of a scope.

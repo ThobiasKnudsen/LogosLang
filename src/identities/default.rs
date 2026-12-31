@@ -6,31 +6,28 @@
 //! wherever the value is made, so none that needs the call or the function its line stands in; and
 //! what it does there, for the code that makes the value to answer for.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::iter::once;
 use std::rc::Rc;
 
 use super::binding::Binding;
 use super::drop_model::{teardown_of_type, Teardown};
 use super::place::{words_of, Layout};
-use super::ran::stands_ran;
-use super::read::{self, holders_handed, read_kind, Dispatch, LastStep, Read};
+use super::read::{self, read_kind, Dispatch, Read};
 use super::start::{self, Starts};
 use super::{
-    array, by_copy, carried, declare, drop_model, fn_mod, for_mod, gate, meta, mint, pointer,
-    scope, slots, this, union, waiting,
+    array, carried, declare, drop_model, fn_mod, for_mod, gate, meta, mint, pointer, scope, slots,
+    this, union, waiting,
 };
 use crate::binding::Frame;
 use crate::dyad;
 use crate::dyad::DyadPtr;
-use crate::parse::{null_terminated, Hands, Unfit};
+use crate::parse::{Hands, Unfit};
 use crate::Core;
 
 /// One thing a default does that a function doing it itself is checked for where it is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Use {
-    /// It reads, writes or points at this name.
-    Name(DyadPtr),
     /// It calls this, a function or a place that holds one, with these.
     Call(DyadPtr, Hands),
     /// It hands this where what is there is called.
@@ -46,24 +43,61 @@ pub(crate) enum Use {
     Unseen,
 }
 
+impl Use {
+    /// The functions, and the places that hold one, it calls or hands on.
+    ///
+    /// # Safety
+    /// It must hold reduced dyads from the store.
+    pub(crate) unsafe fn functions(self, types: &Core) -> Vec<DyadPtr> {
+        match self {
+            Use::Call(callee, _) => vec![callee],
+            Use::Handed(value) => drop_model::functions_in(types, value),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// What a default does in the code that runs it.
 #[derive(Debug, Default)]
 pub(crate) struct Outside {
-    /// Each thing once.
-    uses: Vec<(Use, Rc<Like>)>,
-    /// Of the names a line or a loop in it declares, each that a function it calls or hands on is
-    /// held in or reads: no code outside it meets another.
+    /// The names it reads, writes or points at, each once, those of the defaults it runs too.
+    pub names: Vec<DyadPtr>,
+    /// Each other thing its own code does.
+    pub uses: Vec<Use>,
+    /// What the defaults it runs do, of those that do more than read names, each once.
+    pub parts: Vec<Rc<Outside>>,
+    /// The names a line or a loop in it declares, which no code outside it meets.
     pub own: HashSet<DyadPtr>,
+    /// Whether a line that waits for the run may run while it does.
+    pub may_wait: bool,
+    /// The function that does its `uses` and `parts`, as far as it was read off them
+    /// ([`crate::parse::Parser::joined`]).
+    pub joined: Cell<Option<DyadPtr>>,
 }
 
 impl Outside {
-    pub(crate) fn uses(&self) -> impl Iterator<Item = Use> + '_ {
-        self.uses.iter().map(|&(used, _)| used)
+    fn of(
+        mut names: Vec<DyadPtr>,
+        uses: Vec<Use>,
+        mut parts: Vec<Rc<Outside>>,
+        own: HashSet<DyadPtr>,
+    ) -> Outside {
+        if !parts.is_empty() {
+            let mut seen: HashSet<DyadPtr> = names.iter().chain(&own).copied().collect();
+            for part in &parts {
+                count_steps(part.names.len());
+                names.extend(part.names.iter().filter(|&&name| seen.insert(name)));
+            }
+            parts.retain(|part| !part.only_reads());
+        }
+        let may_wait = uses.iter().any(|used| !matches!(used, Use::Line))
+            || parts.iter().any(|part| part.may_wait);
+        Outside { names, uses, parts, own, may_wait, joined: Cell::new(None) }
     }
 
-    /// Whether a line that waits for the run may run while it does.
-    pub(crate) fn may_wait(&self) -> bool {
-        self.uses().any(|used| !matches!(used, Use::Name(_) | Use::Line))
+    /// Whether it does nothing but read, write or point at names.
+    pub(crate) fn only_reads(&self) -> bool {
+        self.uses.is_empty() && self.parts.is_empty()
     }
 
     /// What all of `parts` do together.
@@ -73,11 +107,7 @@ impl Outside {
         if parts.len() == 1 {
             return parts.remove(0);
         }
-        let mut noted = Noted::default();
-        for part in &parts {
-            noted.note_all(part);
-        }
-        Rc::new(noted.outside)
+        Rc::new(Outside::of(Vec::new(), Vec::new(), parts, HashSet::new()))
     }
 }
 
@@ -89,55 +119,8 @@ struct Each(HashSet<*const Outside>);
 impl Each {
     /// Whether `part`, which its asker keeps, does anything and was not met before.
     fn is_new(&mut self, part: &Rc<Outside>) -> bool {
-        !part.uses.is_empty() && self.0.insert(Rc::as_ptr(part))
+        !(part.names.is_empty() && part.only_reads()) && self.0.insert(Rc::as_ptr(part))
     }
-}
-
-/// What is noted of an [`Outside`] so far.
-#[derive(Default)]
-struct Noted {
-    seen: HashSet<Rc<Like>>,
-    /// Each function whose names are in [`Outside::own`].
-    met: HashSet<DyadPtr>,
-    outside: Outside,
-}
-
-impl Noted {
-    fn note(&mut self, used: Use, like: Rc<Like>) {
-        count_steps(1);
-        if self.seen.insert(like.clone()) {
-            self.outside.uses.push((used, like));
-        }
-    }
-
-    fn note_all(&mut self, part: &Outside) {
-        count_steps(part.own.len());
-        self.outside.own.extend(&part.own);
-        for (used, like) in &part.uses {
-            self.note(*used, like.clone());
-        }
-    }
-
-    /// Keeps those of the names `own` that code which calls `f` meets.
-    ///
-    /// # Safety
-    /// `f` must be a dyad from the store.
-    unsafe fn keep_met(&mut self, own: &HashSet<DyadPtr>, f: DyadPtr) {
-        if self.met.insert(f) {
-            let met = once(&f).chain(names_read(f)).filter(|&name| own.contains(name));
-            self.outside.own.extend(met);
-        }
-    }
-}
-
-/// The names outside `f` that its body reads, where it is a function.
-///
-/// # Safety
-/// `f` must be a dyad from the store.
-unsafe fn names_read<'a>(f: DyadPtr) -> &'a [DyadPtr] {
-    let read = if meta::is_function(f) { crate::parse::fn_outer(f) } else { &[] };
-    count_steps(1 + read.len());
-    read
 }
 
 /// Whether `name` is written in the text the run starts with, so no program ends or writes it.
@@ -149,117 +132,33 @@ unsafe fn is_of_start(types: &Core, name: DyadPtr) -> bool {
     !home.is_null() && scope::section_of(home).is_none_or(|s| carried::is_section(types, s))
 }
 
-/// Code of a default, whose lines and loops declare the names `own`.
-struct Within<'a> {
-    starts: &'a Starts,
-    types: &'a Core,
-    own: &'a HashSet<DyadPtr>,
-    /// [`Self::stays_inside`]'s answers.
-    inside: HashMap<DyadPtr, bool>,
-}
-
-impl Within<'_> {
-    /// Whether `f` is a function that does nothing outside the default. One that calls a function
-    /// still being read, which may yet do more, reads that one's name, declared outside.
-    ///
-    /// # Safety
-    /// `f` must be a dyad from the store.
-    unsafe fn stays_inside(&mut self, f: DyadPtr) -> bool {
-        let (types, own) = (self.types, self.own);
+/// Whether `f` is a function that does nothing outside a default that declares `own`, kept in
+/// `inside`. One that calls a function still being read, which may yet do more, reads that one's
+/// name, declared outside.
+///
+/// # Safety
+/// `f` must be a dyad from the store.
+unsafe fn stays_inside(
+    types: &Core,
+    own: &HashSet<DyadPtr>,
+    inside: &mut HashMap<DyadPtr, bool>,
+    f: DyadPtr,
+) -> bool {
+    *inside.entry(f).or_insert_with(|| {
+        if !crate::parse::only_reads(types, f) {
+            return false;
+        }
+        let read = crate::parse::fn_outer(f);
+        count_steps(read.len());
         // SAFETY: a function lists binding dyads from the store.
-        let inside = |&name: &DyadPtr| unsafe { own.contains(&name) || is_of_start(types, name) };
-        *self.inside.entry(f).or_insert_with(|| {
-            crate::parse::only_reads(types, f) && names_read(f).iter().all(inside)
-        })
-    }
-
-    /// # Safety
-    /// `used` must hold reduced dyads from the store.
-    unsafe fn like(&self, used: Use) -> Like {
-        let types = self.types;
-        match used {
-            Use::Ends(place, ty, field) => {
-                let place = self.place_like(place);
-                (Use::Ends(std::ptr::null_mut(), ty, field), vec![Some(place)])
-            }
-            Use::Call(callee, Hands::Call(call)) => {
-                // One is made of `at` for each `a[k] = …`, and does what `at` does.
-                let callee = match crate::parse::is_finder(callee) {
-                    true => crate::parse::found_by(callee),
-                    false => callee,
-                };
-                let args = null_terminated(dyad::value(call) as *const DyadPtr).iter();
-                let handed = args.map(|&arg| {
-                    let ty = gate::under(read::output_type(types, arg));
-                    let place = by_copy::shares(types, ty).then(|| self.place_like(arg))?;
-                    // A callee asks which name holds it, and no more.
-                    Some(match place {
-                        PlaceLike::In(name, _) => PlaceLike::In(name, None),
-                        place => place,
-                    })
-                });
-                (Use::Call(callee, Hands::Nothing), handed.collect())
-            }
-            used => (used, Vec::new()),
-        }
-    }
-
-    /// # Safety
-    /// `node` must be a reduced dyad from the store.
-    unsafe fn place_like(&self, node: DyadPtr) -> PlaceLike {
-        let types = self.types;
-        let held = holders_handed(&mut self.starts.ends.borrow_mut(), types, node, &HashMap::new());
-        if let ([name], false) = (&held.roots[..], held.forks) {
-            if self.own.contains(name) {
-                return PlaceLike::Own;
-            }
-            if !name.is_null() {
-                return PlaceLike::In(*name, held.last);
-            }
-        }
-        let (mut at, mut path) = (node, Vec::new());
-        loop {
-            if let Some((into, field)) = this::field_step(types, at).filter(|(_, f)| !f.is_null()) {
-                path.push(field);
-                at = into;
-            } else if dyad::ty(at) == types.deref_ {
-                path.push(types.deref_);
-                at = pointer::deref_parts(at).0;
-            } else if let Some(place) = by_copy::handed_where_it_lies(types, at) {
-                at = place;
-            } else {
-                break;
-            }
-        }
-        // A node the pass read for a place gives what lies there, and runs nothing.
-        let runs = matches!(read_kind(types, at), Read::Executable(_)) && !stands_ran(types, at);
-        if runs && held.roots.is_empty() && !held.forks {
-            return PlaceLike::Own;
-        }
-        path.push(at);
-        PlaceLike::By(path)
-    }
-}
-
-/// A use without the nodes written for it, and for each place it ends or hands on, where a callee
-/// may end what that owns, what tells that place apart: two alike do the same.
-type Like = (Use, Vec<Option<PlaceLike>>);
-
-#[derive(Debug, PartialEq, Eq, Hash)]
-enum PlaceLike {
-    /// In a name the default declares or a value it makes, which nothing outside it reaches.
-    Own,
-    /// In what this name holds, by this last step where it is known.
-    In(DyadPtr, Option<LastStep>),
-    /// By these fields and pointers, the last first, from a node.
-    By(Vec<DyadPtr>),
+        read.iter().all(|name| own.contains(name) || unsafe { is_of_start(types, *name) })
+    })
 }
 
 #[cfg(test)]
 thread_local! {
-    /// How many nodes of defaults this thread asked what they do, and how many times it noted a
-    /// thing they do, with the others or where a value is made or read, or looked at a name that
-    /// such a thing may meet.
+    /// How many nodes of defaults this thread asked what they do, how many of the things found it
+    /// noted, and how many names it looked at for that.
     pub(crate) static DEFAULT_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -270,6 +169,8 @@ pub(crate) fn count_steps(_steps: usize) {
 
 /// A thing a default does, or what a default of a value it makes does.
 enum Found {
+    /// It reads, writes or points at this name.
+    Name(DyadPtr),
     Used(Use),
     Made(Rc<Outside>),
 }
@@ -299,26 +200,23 @@ pub(crate) unsafe fn outside(
     value: DyadPtr,
 ) -> Result<Outside, Unfit> {
     let Asked { found, own, .. } = Asked::of(starts, types, value)?;
-    let mut within = Within { starts, types, own: &own, inside: HashMap::new() };
-    let mut noted = Noted::default();
-    for found in &found {
+    let (mut names, mut uses, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+    let mut inside = HashMap::new();
+    for found in found {
         match found {
-            Found::Used(Use::Name(name)) if own.contains(name) => {}
-            &Found::Used(used) => {
-                let called = match used {
-                    Use::Call(callee, _) => vec![callee],
-                    Use::Handed(value) => drop_model::functions_in(types, value),
-                    _ => Vec::new(),
-                };
-                if called.is_empty() || !called.iter().all(|&f| within.stays_inside(f)) {
-                    noted.note(used, Rc::new(within.like(used)));
-                    called.into_iter().for_each(|f| noted.keep_met(&own, f));
+            Found::Name(name) if own.contains(&name) => {}
+            Found::Name(name) => names.push(name),
+            Found::Used(used) => {
+                let called = used.functions(types);
+                let mut inside = |&f: &DyadPtr| stays_inside(types, &own, &mut inside, f);
+                if called.is_empty() || !called.iter().all(&mut inside) {
+                    uses.push(used);
                 }
             }
-            Found::Made(made) => noted.note_all(made),
+            Found::Made(made) => parts.push(made),
         }
     }
-    Ok(noted.outside)
+    Ok(Outside::of(names, uses, parts, own))
 }
 
 /// Whether `value` gives the same whenever it runs, and does nothing else.
@@ -328,7 +226,7 @@ pub(crate) unsafe fn outside(
 pub(crate) unsafe fn gives_same(starts: &Starts, types: &Core, value: DyadPtr) -> bool {
     let nothing = |asked: Asked| {
         asked.found.iter().all(|found| match found {
-            Found::Used(Use::Name(name)) => asked.own.contains(name),
+            Found::Name(name) => asked.own.contains(name),
             Found::Used(_) | Found::Made(_) => false,
         })
     };
@@ -509,7 +407,7 @@ impl<'a> Asked<'a> {
         if let Some((Frame::Call(_), _)) = types.frame_of(name) {
             return Err(Unfit::OfCall(Binding::spelling(name)));
         }
-        self.note(Use::Name(name));
+        self.found.push(Found::Name(name));
         Ok(())
     }
 }

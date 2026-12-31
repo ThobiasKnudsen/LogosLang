@@ -600,7 +600,7 @@ impl<'a> Parser<'a> {
                 return Ok(());
             }
             match start::read_outside(&self.rt.store.starts, self.types, value, t, at) {
-                Some(outside) => self.use_outside(read, outside),
+                Some(outside) => self.use_outside(read, &outside),
                 None => Ok(()),
             }
         }

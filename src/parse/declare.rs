@@ -1894,7 +1894,7 @@ impl<'a> Parser<'a> {
                 }
                 let outside = start.outside();
                 let node = crate::identities::start::build(self.rt.store, self.types, place, t);
-                self.use_outside(node, outside).map_err(|e| self.fail_at(at, e))?;
+                self.use_outside(node, &outside).map_err(|e| self.fail_at(at, e))?;
                 node
             } else if dyad::ty(read) == self.types.construct_
                 || dyad::ty(read) == self.types.by_copy.result

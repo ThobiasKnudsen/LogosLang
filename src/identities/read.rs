@@ -1144,34 +1144,13 @@ impl Holders {
     }
 }
 
-/// [`holders`] of `node`, seen through the `dyad` a call hands a node on in.
-///
-/// # Safety
-/// As [`holders`], but `node` may be null.
-pub(crate) unsafe fn holders_handed(
-    ends: &mut Ends,
-    types: &Core,
-    node: DyadPtr,
-    stood: &HashMap<DyadPtr, DyadPtr>,
-) -> Holders {
-    // A call of a type's function that names no value hands on none.
-    if node.is_null() || super::is_no_value(types, node) {
-        return Holders::default();
-    }
-    // A node that is its own value is nobody's.
-    match super::dyad_place::quoted(types, node) {
-        Some(node) => holders(ends, types, node, stood),
-        None => Holders::default(),
-    }
-}
-
 /// What holds the memory the value `node` lies in, by the steps [`unheld`] takes, each copy the
 /// pass reads for a place seen as that place, which `stood` gives; empty for a value nothing
 /// holds, which no other code reaches.
 ///
 /// # Safety
 /// As `place_of`, of `node` and each node of `stood`.
-unsafe fn holders(
+pub(crate) unsafe fn holders(
     ends: &mut Ends,
     types: &Core,
     node: DyadPtr,

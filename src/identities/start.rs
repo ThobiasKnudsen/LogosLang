@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::iter::once;
+use std::ops::Range;
 use std::rc::Rc;
 
 use cranelift_codegen::ir::{types::I64, Value};
@@ -20,7 +21,7 @@ use super::callable::{self, Callables};
 use super::default::Outside;
 use super::drop_model::EndAt;
 use super::fills::Waits;
-use super::read::{carry_of, place_layout, Carry, Ends, Read};
+use super::read::{carry_of, place_layout, Carry, Read};
 use super::Cx;
 use super::{
     array, by_copy, copy, default, drop_model, hashmap, hole, instance, meta, this, union,
@@ -39,9 +40,8 @@ pub struct StartIds {
     pub leaf: DyadPtr,
 }
 
-/// Some fields of a type that have a default, by their places in order among its fields; all of
-/// them where `None`.
-type FieldsOf = (DyadPtr, Option<Vec<usize>>);
+/// The fields of a type from one place in their order up to another, but those at some, in order.
+type FieldsOf = (DyadPtr, Range<usize>, Vec<usize>);
 
 /// What a new place starts with and what waits in it, for each type asked of in a run (›Reading a
 /// program takes time in step with its size; no walk runs once per path‹ [[R170]]).
@@ -52,8 +52,6 @@ pub(crate) struct Starts {
     outsides: RefCell<HashMap<DyadPtr, Rc<Outside>>>,
     /// What the defaults of some fields of a type do together.
     held: RefCell<HashMap<FieldsOf, Rc<Outside>>>,
-    /// What [`default`] found of the functions a default hands a place on through.
-    pub(crate) ends: RefCell<Ends>,
     /// [`super::fills::in_new`]'s answers.
     pub(crate) waits: RefCell<HashMap<DyadPtr, Waits>>,
 }
@@ -229,7 +227,7 @@ impl Start {
             First::Nothing | First::EmptyMap => false,
             First::Default(Default { outside, .. })
             | First::Node { outside, .. }
-            | First::Record { outside, .. } => outside.may_wait(),
+            | First::Record { outside, .. } => outside.may_wait,
         }
     }
 
@@ -259,19 +257,33 @@ unsafe fn outside_of(starts: &Starts, types: &Core, value: DyadPtr) -> Rc<Outsid
 }
 
 /// What the defaults of the fields `asked` use of the code around them, kept from the first time
-/// it is asked of a type that is defined.
+/// it is asked of a type that is defined. Those around a field left out are asked by halves, which
+/// the answers for other fields left out share (›Reading a program takes time in step with its
+/// size; no walk runs once per path‹ [[R170]]).
 ///
 /// # Safety
-/// `asked` must be of a record type from the store.
+/// `asked` must be of a record type from the store, its places those of its fields.
 unsafe fn held_by(starts: &Starts, types: &Core, asked: FieldsOf) -> Rc<Outside> {
     if let Some(outside) = starts.held.borrow().get(&asked) {
         return outside.clone();
     }
-    let (t, at) = &asked;
-    let held = given(*t).filter(|(k, _)| at.as_ref().is_none_or(|at| at.binary_search(k).is_ok()));
-    // SAFETY: a field's default is a reduced dyad from the store.
-    let outside =
-        Outside::of_all(held.map(|(_, value)| unsafe { outside_of(starts, types, value) }));
+    let (t, Range { start: from, end: to }, but) = &asked;
+    let outside = if but.is_empty() {
+        let held = given_among(*t, *from..*to);
+        // SAFETY: a field's default is a reduced dyad from the store.
+        Outside::of_all(held.map(|(_, value)| unsafe { outside_of(starts, types, value) }))
+    } else if to - from == 1 {
+        Rc::default()
+    } else {
+        let half = from + (to - from) / 2;
+        let (before, after) = but.split_at(but.partition_point(|&at| at < half));
+        let halves = [(*from..half, before), (half..*to, after)];
+        // SAFETY: as this function's.
+        let part = |(among, but): (_, &[usize])| unsafe {
+            held_by(starts, types, (*t, among, but.to_vec()))
+        };
+        Outside::of_all(halves.into_iter().map(part))
+    };
     if meta::defined(*t) {
         starts.held.borrow_mut().insert(asked, outside.clone());
     }
@@ -295,8 +307,9 @@ pub(crate) unsafe fn held_in(node: DyadPtr) -> impl Iterator<Item = (usize, Dyad
 /// As [`held_in`].
 pub(crate) unsafe fn held_outside(starts: &Starts, types: &Core, node: DyadPtr) -> Rc<Outside> {
     let t = dyad::ty(node);
-    let all = held_in(node).count() == given(t).count();
-    held_by(starts, types, (t, (!all).then(|| held_in(node).map(|(at, _)| at).collect())))
+    let slots = dyad::value(node) as *const DyadPtr;
+    let written = given(t).filter(|&(at, default)| *slots.add(at) != default);
+    held_by(starts, types, (t, places_of(t), written.map(|(at, _)| at).collect()))
 }
 
 /// What a read of the field `at` of `value`, a value of `t`, uses of the code around it: what the
@@ -326,15 +339,31 @@ pub(crate) unsafe fn read_outside(
     (!written).then(|| outside_of(starts, types, default))
 }
 
-/// The defaults the fields of `t` declare, each with the place of its field.
+/// The places of the fields of `t`, counted from the first.
 ///
 /// # Safety
 /// `t` must be a record type from the store.
+unsafe fn places_of(t: DyadPtr) -> Range<usize> {
+    0..array::items(meta::record_fields_of(t)).len()
+}
+
+/// The defaults the fields of `t` declare, each with the place of its field.
+///
+/// # Safety
+/// As [`places_of`].
 unsafe fn given(t: DyadPtr) -> impl Iterator<Item = (usize, DyadPtr)> {
+    given_among(t, places_of(t))
+}
+
+/// [`given`] of the fields at `among`, some of [`places_of`] `t`.
+///
+/// # Safety
+/// As [`places_of`].
+unsafe fn given_among(t: DyadPtr, among: Range<usize>) -> impl Iterator<Item = (usize, DyadPtr)> {
+    let fields = &array::items(meta::record_fields_of(t))[among.clone()];
     // SAFETY: each field is a hole from the store.
-    let default = |&field: &DyadPtr| unsafe { hole::default_in(field) };
-    let fields = array::items(meta::record_fields_of(t)).iter();
-    fields.map(default).enumerate().filter(|(_, default)| !default.is_null())
+    let defaults = fields.iter().map(|&field| unsafe { hole::default_in(field) });
+    among.zip(defaults).filter(|(_, default)| !default.is_null())
 }
 
 /// What a new place of type `t` starts with, kept from the first time it is asked of a type that
@@ -550,7 +579,7 @@ unsafe fn held(starts: &Starts, types: &Core, t: DyadPtr) -> Vec<Held> {
 /// # Safety
 /// `t` must be a type that [`starts_as_node`], and `held` empty or [`held`]'s answer for it.
 unsafe fn as_node(starts: &Starts, types: &Core, t: DyadPtr, held: Vec<Held>) -> First {
-    let defaults = held_by(starts, types, (t, None));
+    let defaults = held_by(starts, types, (t, places_of(t), Vec::new()));
     let outside = Outside::of_all(once(defaults).chain(held.iter().map(|h| h.start.outside())));
     First::Node { t, held, outside }
 }
