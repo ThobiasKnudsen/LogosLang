@@ -570,14 +570,6 @@ impl<'a> Parser<'a> {
         !d.is_null() && unsafe { crate::identities::copy::is_owning_read(self.types, d) }
     }
 
-    /// Whether the name owns the node it holds, as its binding site decided.
-    ///
-    /// # Safety
-    /// `binding` must be a binding dyad from the store.
-    pub(crate) unsafe fn owns_node(&self, binding: DyadPtr) -> bool {
-        Binding::read(binding).holds
-    }
-
     /// As [`crate::identities::drop_model::name_holds`].
     ///
     /// # Safety

@@ -252,14 +252,6 @@ fn write_into(
         tape.place(node);
         return Ok(crate::parse::Constructed::Placed);
     }
-    // A value whose type owns nothing, a `&` or a plain `@T`, has no copy an owner could free.
-    // SAFETY: `target` and `value` are reduced dyads from the store.
-    if unsafe {
-        (dyad::ty(target) == types.binding_ && p.owns_node(target) || p.is_owning_read(target))
-            && super::drop_model::teardown_of(types, value) == super::drop_model::Teardown::Nothing
-    } {
-        return Err(ParseError::NonOwningIntoOwning);
-    }
     // SAFETY: `target` is the reduced dyad of the cell to the left, here a binding dyad;
     // `handed` the reduced dyad the right side gave.
     unsafe {
@@ -416,14 +408,6 @@ pub(super) fn build_store(
             }
         }
     };
-    // A value that owns nothing here, in an owning place, is freed by an owner that never had it.
-    // SAFETY: `rhs` is a reduced dyad from the store.
-    let rhs_ends = unsafe { super::drop_model::teardown_of(types, rhs) };
-    if super::drop_model::is_owning_place(types, lhs_d)
-        && rhs_ends == super::drop_model::Teardown::Nothing
-    {
-        return Err(ParseError::NonOwningIntoOwning);
-    }
     // A frame's place stays the name, which lifting a `?`'s read veto reads; a cell is held as
     // its dereference, which both tiers write through.
     let written = if through_pointer { lhs_d } else { lhs };
