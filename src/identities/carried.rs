@@ -28,7 +28,7 @@ pub(super) struct File {
     pub(super) path: &'static str,
     pub(super) source: &'static str,
     pub(super) writes: &'static [&'static str],
-    after: Option<After>,
+    pub(super) after: Option<After>,
 }
 
 impl File {

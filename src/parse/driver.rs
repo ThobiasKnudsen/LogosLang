@@ -1960,6 +1960,7 @@ impl<'a> Parser<'a> {
             named: Self::named_host,
             fn_step: Self::fn_step_host,
             reaches: Self::reaches_host,
+            logos_step: Self::logos_step_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
     }

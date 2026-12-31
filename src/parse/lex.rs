@@ -414,6 +414,9 @@ pub(crate) struct ListedText {
     /// word through a pointer that owns nothing, as long as it runs (›An owning pointer is
     /// `own @T`‹ [[R68]]).
     unread: BTreeMap<(usize, DyadPtr), KeptError>,
+    /// The cell of each word read, by the byte it ends at, for a `parse` in Rust that the driver
+    /// written in Logos hands the word to.
+    read: BTreeMap<usize, Cell>,
 }
 
 /// Where a word that cannot be read starts, what its error says, and the dyad that holds it.
@@ -441,7 +444,59 @@ impl ListedText {
     /// # Safety
     /// No byte of `text` may be written or freed while the store that lists it lives.
     pub(crate) unsafe fn new(text: &str) -> Self {
-        ListedText { text, ended: HashMap::new(), unread: BTreeMap::new() }
+        ListedText { text, ended: HashMap::new(), unread: BTreeMap::new(), read: BTreeMap::new() }
+    }
+
+    /// The text, which stays as it is while the store lives.
+    pub(super) fn text<'a>(&self) -> &'a str {
+        // SAFETY: `ListedText::new` was given a text that stays as it is while the store lives.
+        unsafe { &*self.text }
+    }
+
+    /// `cell`, a word of this text, was read.
+    pub(crate) fn note_read(&mut self, cell: Cell) {
+        self.read.insert(cell.end(), cell);
+    }
+
+    /// How many words of it were read.
+    #[cfg(test)]
+    pub(crate) fn words_read(&self) -> usize {
+        self.read.len()
+    }
+
+    /// The last word read that ends before `at`.
+    pub(super) fn last_before(&self, at: usize) -> Option<Cell> {
+        self.read.range(..at).next_back().map(|(_, cell)| *cell)
+    }
+
+    /// The words read that stand from the byte `from` up to `to`, in order.
+    pub(super) fn between(
+        &self,
+        from: usize,
+        to: usize,
+    ) -> impl DoubleEndedIterator<Item = Cell> + '_ {
+        let read = self.read.range(from.min(to)..=to).map(|(_, cell)| *cell);
+        read.filter(move |cell| cell.start >= from)
+    }
+
+    /// The path of the word `own`, which has had its turn, goes on at the byte `after`, where
+    /// `stood` stands left: what `own` left there as it was read holds no longer.
+    pub(super) fn goes_on(&mut self, types: &Core, own: &Cell, stood: Option<&Cell>, after: usize) {
+        let text = self.text();
+        let Some(next) = word_start(text, after) else { return };
+        let ended = |cell: Option<&Cell>, value| Ended {
+            left: left_of(types, text, next, cell, value),
+            value: value_ends(types, cell, value),
+        };
+        let was = [false, true].map(|value| ended(Some(own), value));
+        let now = ended(stood, false);
+        let answers = self.ended.entry(after).or_default();
+        if own.end() == after {
+            answers.retain(|answer| !was.contains(answer));
+        }
+        if !answers.contains(&now) {
+            answers.push(now);
+        }
     }
 
     /// How many answers the byte with the most keeps.

@@ -175,6 +175,9 @@ pub enum RunError {
     /// A `type (…)` held in a body, or a line that waits for the run, ran where no parser is
     /// running the pass.
     NoParser,
+    /// A word built in Rust, or the end of a line or a scope, in no scope identities/scope.logos
+    /// reads.
+    NoLogosScope,
     /// A held `type (…)` failed to build at its call; the rendered parse error.
     MintFailed(Box<String>),
     /// An `inline` ran where no `macro` runs, as a function written inside one and called later.
@@ -721,6 +724,8 @@ pub(crate) struct Host {
     /// Whether a line written where the running constructor's tape is may read a place, as the
     /// parse decides a name there.
     pub(crate) reaches: unsafe fn(*mut (), DyadPtr) -> bool,
+    /// Does what identities/scope.logos asks of Rust.
+    pub(crate) logos_step: unsafe fn(*mut (), crate::parse::LogosStep) -> Result<(), RunError>,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -1193,6 +1198,19 @@ impl<'a> Runtime<'a> {
         (host.fn_step)(host.parser, step)
     }
 
+    /// What identities/scope.logos asks of the parser running the pass.
+    ///
+    /// # Safety
+    /// The nodes of `step` must be dyads from the store, and its `beside` the address of a live one.
+    pub(crate) unsafe fn logos_step(
+        &mut self,
+        step: crate::parse::LogosStep,
+    ) -> Result<(), RunError> {
+        let host = self.lexer.and_then(|l| l.host).ok_or(RunError::NoParser)?;
+        // SAFETY: as `reach`.
+        (host.logos_step)(host.parser, step)
+    }
+
     /// Parse `node`, a line that waits for the run, through the parser running the pass; `placed`:
     /// the write running now keeps what the parse makes of it. `stood` is given the values with an
     /// end of their own the parse ran early that still stand, one that failed included.
@@ -1386,7 +1404,10 @@ impl<'a> Runtime<'a> {
             // SAFETY: the host is the parser that owns this runtime and is running it, set by
             // `hosting` for exactly this call.
             None => match unsafe { (host.word)(host.parser, cell) } {
-                Ok(node) => return Ok(Some((node, after))),
+                Ok(node) => {
+                    self.store.listed[number as usize].note_read(cell.standing_as(node));
+                    return Ok(Some((node, after)));
+                }
                 Err(RunError::Parse(e)) => {
                     crate::parse::Unread { at: cell.start, why: crate::report::parse_message(&e) }
                 }

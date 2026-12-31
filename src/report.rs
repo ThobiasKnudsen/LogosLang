@@ -1391,6 +1391,11 @@ pub fn run_message(e: &RunError) -> String {
              run, which needs the parser running"
                 .into()
         }
+        RunError::NoLogosScope => {
+            "a word, a line or the end of a scope was handed to Rust outside a scope that \
+             identities/scope.logos reads"
+                .into()
+        }
         RunError::MintFailed(rendered) => format!("building this `type (…)` failed:\n{rendered}"),
         RunError::InlineOutsideMacro => {
             "`inline` puts its code where the `macro` around it stands, and no `macro` is running \

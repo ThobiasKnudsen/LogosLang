@@ -9816,6 +9816,9 @@ const PREFIX: [[&str; 5]; 8] = [
     ],
 ];
 
+/// `open` and `read`, by which a test has identities/scope.logos read a text.
+const SCOPE_WORDS: &str = include_str!("../../tests/fixtures/scope_words.logos");
+
 /// The words of tests/fixtures/driver_words.logos, with those of [`INFIX`] and [`PREFIX`] in their
 /// places.
 fn driver_words() -> String {
@@ -9892,6 +9895,7 @@ fn driver_words() -> String {
         .map(|word| format!("    if kind == named(lexed(«{word}»)) ( return true ),\n"))
         .collect::<String>();
     include_str!("../../tests/fixtures/driver_words.logos")
+        .replace("# SCOPE WORDS\n", &format!("{},\n", SCOPE_WORDS.trim_end()))
         .replace("# INFIX WORDS\n", &INFIX.map(word).concat())
         .replace("# PREFIX WORDS\n", &PREFIX.map(prefix).concat())
         .replace(
@@ -10173,11 +10177,190 @@ fn tape_files(names: &str) -> Vec<carried::File> {
             "identities/parse_node.logos",
             include_str!("../../identities/parse_node.logos"),
         ),
-        carried::File::plain(
-            "identities/parse_tape.logos",
-            format!("{tape},\n{LEXER},\n{names}").leak(),
-        ),
+        carried::File {
+            after: Some(parse_tape::read),
+            ..carried::File::plain(
+                "identities/parse_tape.logos",
+                format!("{tape},\n{LEXER},\n{names}").leak(),
+            )
+        },
     ]
+}
+
+/// What a program gives, or its refusal, by the parser built in Rust, then by the driver in
+/// identities/scope.logos.
+struct BothRuns {
+    given: [Result<String, String>; 2],
+    /// How many of the program's words identities/scope.logos read itself, and how many it holds.
+    words: (usize, usize),
+}
+
+/// How many words `text` holds, a quote and a number each being one.
+fn words_of(text: &str) -> usize {
+    let (mut words, mut chars) = (0, text.chars().peekable());
+    let is_part = |c: &char| c.is_alphanumeric() || *c == '_';
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        words += 1;
+        if is_part(&c) {
+            while chars.next_if(is_part).is_some() {}
+        } else if "()[]{},".contains(c) {
+        } else {
+            while chars.next_if(|c| !is_part(c) && !" ()[]{},".contains(*c)).is_some() {}
+        }
+    }
+    words
+}
+
+/// Runs each of `programs` as a line of its own by both parsers, over `files` and `scope`, the text of
+/// identities/scope.logos.
+fn run_by_both(
+    files: Vec<carried::File>,
+    scope: &str,
+    programs: Vec<String>,
+    mut each: impl FnMut(&str, &BothRuns) + Send + 'static,
+) {
+    let scope = scope.lines().filter(|line| !line.starts_with("import "));
+    let session = [scope.collect::<Vec<_>>().join("\n"), SCOPE_WORDS.to_string()];
+    on_work_stack(move || {
+        let (mut store, mut trie, core) = new_core();
+        carried::read_after_start(&mut store, &mut trie, &core, &files).unwrap();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let mut places = Default::default();
+        let mut run = |line: &str, by_logos: bool, kept: bool| {
+            // SAFETY: the open scope is the root, or a session's.
+            unsafe { scopes.open_new(&mut store, core.scope) };
+            let around = scopes.depth();
+            let mut p =
+                Parser::new(line, &mut store, &mut trie, &core, std::mem::take(&mut scopes))
+                    .with_places(std::mem::take(&mut places))
+                    .with_lower(&core.lower);
+            let given = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
+            // SAFETY: the scope read last is a block of the pass that has just run.
+            let given = given.and_then(|last| unsafe {
+                let last = if by_logos {
+                    let (block, refused) =
+                        crate::parse::LAST_READ.take().expect("the text was read to its end");
+                    match refused {
+                        Some(e) => return Err(e),
+                        None => Some((block, p.value_of(block)?)),
+                    }
+                } else {
+                    last
+                };
+                match last.filter(|&(node, _)| read::gives_value(&core, node).unwrap_or(false)) {
+                    Some((node, bits)) => display_value(&core, node, bits).map_err(ParseError::Run),
+                    None => Ok("nothing".to_string()),
+                }
+            });
+            let given = given.map_err(|e| match e {
+                ParseError::Run(e) => crate::report::run_message(&e),
+                e => crate::report::parse_message(&e),
+            });
+            let freed = if given.is_ok() {
+                p.hand_exit();
+                Vec::new()
+            } else {
+                let freed = p.end_failed_earlier_holds();
+                p.exit_after_fault();
+                freed
+            };
+            places = p.take_places();
+            scopes = p.into_scopes();
+            if given.is_ok() {
+                scopes.commit();
+            } else {
+                scopes.rollback(&mut trie, &freed);
+            }
+            if !kept {
+                scopes.truncate(around - 1);
+            }
+            let words = store.listed.last().map_or(0, crate::parse::ListedText::words_read);
+            (given, words)
+        };
+        for line in &session {
+            run(line, false, true).0.unwrap();
+        }
+        for program in programs {
+            let (by_rust, _) = run(&format!("({program})"), false, false);
+            let text = format!("open {program})");
+            let (by_logos, read) = run(&format!("try read(«{text}»)"), true, false);
+            let both = BothRuns { given: [by_rust, by_logos], words: (read, words_of(&text)) };
+            each(&program, &both);
+        }
+    });
+}
+
+/// Both parsers over the identity files as they are, each program's outcome given to `each`.
+fn over_identities(programs: Vec<String>, each: impl FnMut(&str, &BothRuns) + Send + 'static) {
+    let names = "lexed := pub fn (text := string) -> @dyad (\n    \
+                 byte := mut u32 0,\n    \
+                 return lex_next(text_number(text), &byte, &void)\n\
+              )";
+    run_by_both(tape_files(names), include_str!("../../identities/scope.logos"), programs, each);
+}
+
+/// A word built in Rust runs from identities/scope.logos through the one `parse` all such words
+/// share: the lines before it have run where it needs what they give, a value that ended reaches the
+/// word after it, and an error leaves nothing behind for the next text (›An identity whose work
+/// is still done in Rust is written in Logos and calls Rust over the C ABI‹ [[R410]]; ›One line at a
+/// time runs in a frame‹ [[R288]]).
+#[test]
+fn the_driver_written_in_logos_runs_the_words_built_in_rust() {
+    const RUNS: &[(&str, &str)] = &[
+        ("n := mut u64 8, n = 64, t := type ( a := offset n pub i32 ), t.size_bytes", "12"),
+        ("p := type ( a := pub i32, b := pub i32 ), v := p (7, 9), v.b - 1", "8"),
+        (
+            "p := type ( a := pub i32, b := pub i32 ), v := p (7, 9), \
+             if v.a < v.b (v.b) else (v.a)",
+            "9",
+        ),
+        ("x := i32 5, y := nosuch", "unknown name `nosuch`"),
+        ("x := i32 5, x + 1", "6"),
+        ("x := mut i32 1, x = 2, x", "2"),
+    ];
+    let programs = RUNS.iter().map(|&(program, _)| program.to_string()).collect();
+    let mut given = RUNS.iter();
+    over_identities(programs, move |program, both| {
+        let (_, given) = given.next().unwrap();
+        for by in &both.given {
+            let (Ok(by) | Err(by)) = by;
+            assert_eq!(by, given, "{program}");
+        }
+    });
+}
+
+/// The programs of tests/fixtures/both_parsers.txt, each by both parsers.
+#[test]
+fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
+    let mut expected = Vec::new();
+    let mut refusal = None;
+    for line in include_str!("../../tests/fixtures/both_parsers.txt").lines() {
+        match line.split_at_checked(1) {
+            None | Some(("#", _)) => {}
+            Some(("=", _)) => refusal = None,
+            Some(("!", error)) => refusal = Some(error.trim()),
+            Some(_) => expected.push((line, refusal)),
+        }
+    }
+    let programs = expected.iter().map(|&(program, _)| program.to_string()).collect();
+    let (mut expected, mut wrong) = (expected.into_iter(), Vec::new());
+    let mut left = expected.len();
+    over_identities(programs, move |program, BothRuns { given: [rust, logos], words }| {
+        let (_, refusal) = expected.next().unwrap();
+        let as_expected = match refusal {
+            None => rust == logos,
+            Some(error) => rust.is_ok() && logos.as_ref().is_err_and(|e| e.starts_with(error)),
+        };
+        if !as_expected {
+            wrong.push(format!("{program}\n  Rust {rust:?}\n  Logos {logos:?}, {words:?} words"));
+        }
+        left -= 1;
+        assert!(left > 0 || wrong.is_empty(), "{}", wrong.join("\n"));
+    });
 }
 
 /// The tape written in Logos gives the answers written in tests/fixtures/parse_tape_cases.logos

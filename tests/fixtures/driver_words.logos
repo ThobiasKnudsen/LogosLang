@@ -244,37 +244,7 @@ stuck := type (
     parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(1) ),
     parse_on := static pub fn (tape := parse_tape_view) -> void! ( try tape.tape@.remove(tape.index_of(1)) )
 ),
-# `open` stands where a text has `(`, whose own `parse` only the tape built in Rust runs.
-# A dyad that is a scope: its type word, then the address of its fields. A row that owns one is held the same way.
-scope_row := pub type (
-    kind := pub @dyad,
-    value := pub mut scope,
-    free := static pub fn () -> void ( value.free() )
-),
-scope_address := pub type (
-    as_dyad := offset 0 pub mut @dyad,
-    as_scope := offset 0 pub mut @scope,
-    as_held := offset 0 pub mut @mut scope_row,
-    as_holder := offset 0 pub mut @ @dyad
-),
-in_scope := fn (tape := parse_tape_view) -> void! (
-    lines_read := mut (parse_tape.empty()),
-    around := mut scope_address,
-    around.as_dyad = &void,
-    code := mut text_view (0, 0, 0),
-    inside := mut scope (lines_read, around.as_scope, 0, 0, code),
-    whole := mut scope_row (&scope, inside),
-    made := mut scope_address,
-    made.as_held = (alloc 1 of mut whole).value,
-    try tape.set_dyad(made.as_holder@),
-    row := made.as_held,
-    try row@.value.parse_on(tape)
-),
-open := type (
-    parse_rank := static pub f64 90,
-    associativity := static pub right,
-    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try in_scope(tape) )
-),
+# SCOPE WORDS
 # Hands its place on to the first line of the bracket to its right.
 digs := type (
     parse_rank := static pub f64 94,
@@ -296,15 +266,6 @@ digs := type (
         try tape.tape@.set_parsed_at(tape.origin, true),
         try tape.tape@.remove(right)
     )
-),
-# The scope that the first word of `text`, an `open`, starts.
-read := fn (text := string) -> @dyad! (
-    around := mut (parse_tape.empty()),
-    start := mut node,
-    try start.set_position(text_number(text), 0),
-    try around.start(start),
-    try open.parse_on(parse_tape_view (&around, around.first())),
-    return around.get(around.first(), 0)
 ),
 # What `d` holds, with each scope as a chain of its lines, which Rust reads as it reads an operation: `()` is one with
 # no line and no rest.

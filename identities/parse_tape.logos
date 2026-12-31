@@ -28,6 +28,14 @@ COMMA := pub (_word(«,»)),
 CLOSER := pub (_word(«)»)),
 OPENER := pub (_word(«(»)),
 
+# The scope Rust keeps beside each one identities/scope.logos reads, whose lines it runs before a word needs what they
+# give: that scope opens, has finished a line, `&void` where nothing is left of it, has read its last one, and is left,
+# by an error too.
+scope_opens := pub extern «logos_scope_opens» fn (scope := @dyad, text := u32, byte := u32) -> void,
+scope_line := pub extern «logos_scope_line» fn (line := @dyad) -> void,
+scope_ends := pub extern «logos_scope_ends» fn (scope := @dyad) -> void,
+scope_leaves := pub extern «logos_scope_leaves» fn (scope := @dyad) -> void,
+
 # The brackets round a call such as `(_tape[idx].is_parsed())` in a condition or a `return`: stand-in for #500.
 
 # The dyads of one scope. Its finished lines stand first, packed. After them stands the line being read, where each
@@ -677,4 +685,66 @@ parse_tape_view := pub type (
     ),
     # Puts `d` at the center, which keeps its links and its mark «not parsed».
     set_dyad := static pub fn (d := @dyad) -> void! ( try tape@.set_dyad_at(origin, d) )
+),
+
+# What Rust is given of a word whose `parse` is still Rust's, and what it gives back.
+_beside := type (
+    # The words on each side as they stand, the nearer first: `void` where none stands.
+    left := pub mut @dyad,
+    left_far := pub mut @dyad,
+    right := pub mut @dyad,
+    right_far := pub mut @dyad,
+    # Where the text goes on after them, -1 where the line has been read to its end.
+    byte := pub mut i64,
+    # What stands in the word's place now, whether anything does, and whether it is parsed.
+    node := pub mut @dyad,
+    stands := pub mut u64,
+    parsed := pub mut u64,
+    # How many words it took on each side.
+    took_left := pub mut u64,
+    took_right := pub mut u64
+),
+_parse_word := extern «logos_parse_word» fn (word := @dyad, beside := @mut _beside) -> void,
+# The word after `idx` that is read already. `VOID_INDEX` where the text still holds it, or the line ends.
+_read_after := fn (lines := @mut parse_tape, idx := i32) -> i32 (
+    if (lines@.is_unread(idx, 0)) ( return parse_tape.VOID_INDEX ),
+    next := lines@.index_of(idx, 1),
+    if (lines@.ends_line_at(next)) ( return parse_tape.VOID_INDEX ),
+    return next
+),
+# The `parse` every word built in Rust shares, until it is written in Logos: Rust runs its own on a tape that holds this
+# one word and its neighbours, and says what became of it. Only here is this tape written.
+parse_in_rust := fn (tape := parse_tape_view) -> void! (
+    lines := tape.tape,
+    word := lines@.get(tape.origin, 0),
+    near := _read_after(lines, tape.origin),
+    far := _read_after(lines, near),
+    last := if far != parse_tape.VOID_INDEX ( far ) else if near != parse_tape.VOID_INDEX ( near ) else ( tape.origin ),
+    reads_on := lines@.is_unread(last, 0),
+    text := mut u32 0,
+    beside := mut _beside (
+        lines@.get(tape.origin, -1), lines@.get(tape.origin, -2), lines@.get(near, 0), lines@.get(far, 0),
+        i64 -1, word, u64 0, u64 0, u64 0, u64 0
+    ),
+    if reads_on (
+        here := try lines@.position_after(last),
+        text = here.text(),
+        beside.byte = i64 (here.byte())
+    ),
+    _parse_word(word, &beside),
+    for i in 0..beside.took_right ( try lines@.remove(lines@.index_of(tape.origin, 1)) ),
+    for i in 0..beside.took_left ( try lines@.remove(lines@.index_of(tape.origin, -1)) ),
+    if reads_on (
+        ends := mut tape.origin,
+        while not (lines@.is_unread(ends, 0)) ( ends = lines@.index_of(ends, 1) ),
+        there := mut node,
+        try there.set_position(text, u32 lossy (beside.byte)),
+        try lines@.read_on(ends, there)
+    ),
+    if beside.stands == 0 (
+        try lines@.remove(tape.origin)
+    ) else (
+        if beside.node != word ( try tape.set_dyad(beside.node) ),
+        if beside.parsed == 1 ( try lines@.set_parsed_at(tape.origin, true) )
+    )
 )

@@ -45,7 +45,10 @@ scope := pub type (
         address.as_dyad = tape.tape@.get(tape.origin, 0),
         lines := address.as_row@.dyads,
         line := parse_tape_view (lines, 0),
-        try lines@.start(try tape.tape@.position_after(tape.origin)),
+        here := try tape.tape@.position_after(tape.origin),
+        try lines@.start(here),
+        scope_opens(address.as_dyad, here.text(), here.byte()),
+        defer scope_leaves(address.as_dyad),
         i := mut (lines@.first()),
         open := mut true,
         while open (
@@ -69,7 +72,10 @@ scope := pub type (
                     built.as_dyad = try lines@.at(finished),
                     if built.as_row@.kind == &unknown_name (
                         error.unknown_name «unknown name»
-                    )
+                    ),
+                    scope_line(built.as_dyad)
+                ) else (
+                    scope_line(&void)
                 ),
                 if open ( i = lines@.first() )
             ) else if _has_turn(lines, i) (
@@ -84,6 +90,7 @@ scope := pub type (
                 i = lines@.index_of(i, 1)
             )
         ),
+        scope_ends(address.as_dyad),
         try tape.tape@.set_parsed_at(tape.origin, true),
         try tape.tape@.read_on(tape.origin, try lines@.stop())
     ),

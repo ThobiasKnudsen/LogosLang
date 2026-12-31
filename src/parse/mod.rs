@@ -28,6 +28,7 @@ mod lex;
 mod mint_key;
 mod operands;
 mod quotes;
+mod read_in_logos;
 mod scopes;
 mod tape;
 mod types;
@@ -53,6 +54,9 @@ pub(crate) use operands::TapeRead;
 #[cfg(test)]
 pub(crate) use operands::GROUP_WALKS;
 pub use quotes::*;
+#[cfg(test)]
+pub(crate) use read_in_logos::LAST_READ;
+pub(crate) use read_in_logos::{Beside, LogosStep};
 pub use scopes::*;
 pub use tape::*;
 pub use types::*;
@@ -74,6 +78,8 @@ pub struct Parser<'a> {
     /// For each constructor written in Logos that is running, innermost last: where it was
     /// handed its tape, which is lexed on and read there ([`Parser::lex_on`]).
     tape_hosts: Vec<Handed>,
+    /// Each text identities/scope.logos is reading, innermost last.
+    logos_texts: Vec<read_in_logos::LogosText<'a>>,
     trie: &'a mut RegexTrie,
     types: &'a Core,
     imports: Imports,
@@ -492,6 +498,7 @@ impl<'a> Parser<'a> {
             cx: Context { open: vec![OpenScope::program()], ..Context::top(source, scopes) },
             outer: Vec::new(),
             tape_hosts: Vec::new(),
+            logos_texts: Vec::new(),
             rt,
             trie,
             types,

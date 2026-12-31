@@ -146,6 +146,15 @@ impl Cell {
         (!name.is_null() && self.value(types) == node).then_some(name)
     }
 
+    /// The cell of a word lexed on its own, which `node` stands for: built where that is no longer
+    /// the dyad it was lexed as.
+    pub(crate) fn standing_as(mut self, node: DyadPtr) -> Self {
+        if node != self.dyad {
+            self.over(node);
+        }
+        self
+    }
+
     /// The cell over `group`, the node a `(` landed, with the facts of this cell, its line.
     pub(super) fn grouped(self, group: DyadPtr) -> Self {
         Cell { dyad: group, ..self }

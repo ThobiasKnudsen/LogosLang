@@ -1,0 +1,84 @@
+// Copyright 2026 Thobias Melfjord Knudsen
+// SPDX-License-Identifier: Apache-2.0
+
+//! What identities/parse_tape.logos reaches in Rust: the scope Rust keeps beside each one
+//! identities/scope.logos reads, and the one `parse` every word built in Rust shares there.
+
+use crate::dyad::DyadPtr;
+use crate::parse::{Beside, LogosStep};
+use crate::run::{RunError, Runtime};
+
+/// Finds in `section`, identities/parse_tape.logos's, the `parse` every word built in Rust shares.
+///
+/// # Errors
+/// Where the file declares no such function, what it lacks.
+#[cfg(test)]
+pub(super) fn read(
+    _: &mut crate::store::Store,
+    trie: &mut crate::regex_trie::RegexTrie,
+    core: &crate::Core,
+    section: DyadPtr,
+) -> Result<(), String> {
+    core.parse_in_rust.set(super::carried::function_in(trie, section, "parse_in_rust")?);
+    Ok(())
+}
+
+/// `(scope := @dyad, text := u32, byte := u32) -> void`: `scope` starts to read the text `text`
+/// numbers at `byte`.
+///
+/// # Safety
+/// `scope` must be a dyad from the store.
+pub(super) unsafe fn scope_opens(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., scope, text, byte] = args else { panic!("three words, got {}", args.len()) };
+    let step = LogosStep::Opens { scope: scope as DyadPtr, number: text as u32, byte: byte as u32 };
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(step) }.map(|()| 0)
+}
+
+/// `(line := @dyad) -> void`: the innermost scope has finished `line`, `&void` where
+/// nothing is left of it.
+///
+/// # Safety
+/// `line` must be a dyad from the store.
+pub(super) unsafe fn scope_line(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., line] = args else { panic!("one word, got {}", args.len()) };
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(LogosStep::Line(line as DyadPtr)) }.map(|()| 0)
+}
+
+/// `(scope := @dyad) -> void`: `scope` has read its last line.
+///
+/// # Safety
+/// `scope` must be a dyad from the store.
+pub(super) unsafe fn scope_ends(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., scope] = args else { panic!("one word, got {}", args.len()) };
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(LogosStep::Ends(scope as DyadPtr)) }.map(|()| 0)
+}
+
+/// `(scope := @dyad) -> void`: `scope` is left, and ends here where an error kept it from its last
+/// line.
+///
+/// # Safety
+/// `scope` must be a dyad from the store.
+pub(super) unsafe fn scope_leaves(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., scope] = args else { panic!("one word, got {}", args.len()) };
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(LogosStep::Leaves(scope as DyadPtr)) }.map(|()| 0)
+}
+
+/// `(word := @dyad, beside := @mut _beside) -> void`: runs the `parse` of `word` over the words
+/// `beside` it, which it is given back what became of.
+///
+/// # Safety
+/// `word` must be a dyad from the store, and `beside` null or the address of a live `_beside` of
+/// such dyads.
+pub(super) unsafe fn parse_word(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., word, beside] = args else { panic!("two words, got {}", args.len()) };
+    let beside = beside as *mut Beside;
+    if beside.is_null() {
+        return Err(RunError::NullPointer);
+    }
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(LogosStep::Word { word: word as DyadPtr, beside }) }.map(|()| 0)
+}

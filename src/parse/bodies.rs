@@ -403,6 +403,11 @@ impl OpenScope {
         OpenScope { scope: Some(scope), ..OpenScope::default() }
     }
 
+    /// The scope of a `( … )` that is a cell of the line it stands in.
+    pub(super) fn bracket(scope: DyadPtr) -> Self {
+        OpenScope { cell: true, ..OpenScope::block(scope) }
+    }
+
     /// How many of the scope's lines completed when its end is reached, as
     /// [`ExitItem::held_at`] reads it: up to the line that gave it its value, else all.
     pub(super) fn reached_lines(&self) -> usize {
