@@ -1383,10 +1383,10 @@ unsafe fn land_leaf(
         }
         read::Read::Pointer(_) => {
             let lands = subset::includes(types, from, ty) == Some(true);
-            // The line that takes what the run lands knows it by the place's type, so only this
-            // sees that the value's own type owns no block an owner could copy or free.
+            // Landed, the value is known by the place's type, so only this sees that its own type
+            // owns no block an owner could copy or free.
             let owns = |t| drop_model::teardown_of_type(types, t) != drop_model::Teardown::Nothing;
-            if how.at_run && lands && owns(ty) && !owns(from) {
+            if lands && owns(ty) && !owns(from) {
                 return Err(ParseError::NonOwningIntoOwning);
             }
             lands
@@ -1812,6 +1812,24 @@ pub(crate) unsafe fn receiver_body(f: DyadPtr) -> DyadPtr {
     binding::Binding::read(array::items(meta::record_field_bindings_of(input))[0]).receiver
 }
 
+/// `value`, which a call gives, landed in `ty`: its caller holds it. What a `dyad` gives is of a
+/// type of its own only once it has landed, so its copy is taken here.
+///
+/// # Safety
+/// As [`land`].
+pub(crate) unsafe fn land_given(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+    ty: DyadPtr,
+) -> Result<DyadPtr, ParseError> {
+    let landed = land_held(store, types, value, ty, dyad_place::Holder::Owner)?;
+    if read::output_type(types, value) != types.dyad_ || numtype::is_pointer_type(ty) {
+        return Ok(landed);
+    }
+    copy::taken(store, types, landed).map_err(ParseError::Run)
+}
+
 /// Land every value a body gives, each of its lines' that give one, or a `return`'s, in the
 /// declared output type; a body that can end without one is refused (›A scope's value is what
 /// it evaluates to, and `return` is an optional early exit from the enclosing function‹
@@ -1853,12 +1871,7 @@ pub(crate) unsafe fn commit_fn_body(
             copy::taken(store, types, leaf).map_err(ParseError::Run)?
         };
         let leaf = union::filled(store, types, output, leaf)?;
-        // The caller holds what the call gives.
-        let mut landed = land_held(store, types, leaf, output, dyad_place::Holder::Owner)?;
-        // What a `dyad` gives is of a type of its own only once it has landed.
-        if from == types.dyad_ && !numtype::is_pointer_type(output) {
-            landed = copy::taken(store, types, landed).map_err(ParseError::Run)?;
-        }
+        let landed = land_given(store, types, leaf, output)?;
         if by_bytes {
             return Ok(by_copy::build_out(store, types, landed));
         }
