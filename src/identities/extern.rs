@@ -6,7 +6,7 @@
 //! the word. ›Foreign code is a declaration, and the C ABI is the common language‹ [[R186]]
 
 use super::cranelift::translate;
-use super::{callable, entries, fn_mod, lex, membership, meta, scope, Cx};
+use super::{callable, entries, fn_mod, lex, membership, meta, parse_tape, scope, Cx};
 use crate::dyad::DyadPtr;
 use crate::parse::{Assoc, EFFECT_RUNS, EFFECT_UNSEEN};
 use crate::run::{interpret_step, Context, MachineFn};
@@ -57,6 +57,15 @@ const EXPORTED: &[Exported] = &[
     exported!("logos_key_slot", entries::key_slot, 0),
     exported!("logos_text_number", lex::text_number, EFFECT_RUNS),
     exported!("logos_lex_next", lex::next, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_scope_opens", parse_tape::scope_opens, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_scope_line", parse_tape::scope_line, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_scope_ends", parse_tape::scope_ends, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_scope_leaves", parse_tape::scope_leaves, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_parse_word", parse_tape::parse_word, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_stands", parse_tape::stands, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_holds", parse_tape::holds, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_run_by", parse_tape::run_by, EFFECT_RUNS),
+    exported!("logos_bracket_wakes", parse_tape::bracket_wakes, EFFECT_RUNS),
     #[cfg(test)]
     exported!("logos_test_digits", tested::digits, 0),
     #[cfg(test)]

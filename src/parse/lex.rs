@@ -415,6 +415,9 @@ pub(crate) struct ListedText {
     /// word through a pointer that owns nothing, as long as it runs (›An owning pointer is
     /// `own @T`‹ [[R68]]).
     unread: BTreeMap<(usize, DyadPtr), KeptError>,
+    /// The cell of each word read, by the byte it ends at, for a `parse` in Rust that the driver
+    /// written in Logos hands the word to.
+    read: BTreeMap<usize, Cell>,
 }
 
 /// Where a word that cannot be read starts, what its error says, and the dyad that holds it.
@@ -442,7 +445,52 @@ impl ListedText {
     /// # Safety
     /// No byte of `text` may be written or freed while the store that lists it lives.
     pub(crate) unsafe fn new(text: &str) -> Self {
-        ListedText { text, ended: HashMap::new(), unread: BTreeMap::new() }
+        ListedText { text, ended: HashMap::new(), unread: BTreeMap::new(), read: BTreeMap::new() }
+    }
+
+    /// The text, which stays as it is while the store lives.
+    pub(super) fn text<'a>(&self) -> &'a str {
+        // SAFETY: `ListedText::new` was given a text that stays as it is while the store lives.
+        unsafe { &*self.text }
+    }
+
+    /// `cell`, a word of this text, was read.
+    pub(crate) fn note_read(&mut self, cell: Cell) {
+        self.read.insert(cell.end(), cell);
+    }
+
+    /// How many words of it were read.
+    #[cfg(test)]
+    pub(crate) fn words_read(&self) -> usize {
+        self.read.len()
+    }
+
+    /// The last word read that ends before `at`.
+    pub(super) fn last_before(&self, at: usize) -> Option<Cell> {
+        self.read.range(..at).next_back().map(|(_, cell)| *cell)
+    }
+
+    /// The words read that stand from the byte `from` up to `to`, in order.
+    pub(super) fn between(
+        &self,
+        from: usize,
+        to: usize,
+    ) -> impl DoubleEndedIterator<Item = Cell> + '_ {
+        let read = self.read.range(from.min(to)..=to).map(|(_, cell)| *cell);
+        read.filter(move |cell| cell.start >= from)
+    }
+
+    /// The path of a word that has had its turn goes on at the byte `after`, where `stood` stands
+    /// left.
+    pub(super) fn goes_on(&mut self, types: &Core, stood: Option<&Cell>, after: usize) {
+        let text = self.text();
+        let Some(next) = word_start(text, after) else { return };
+        let left = left_of(types, text, next, stood, false);
+        let now = Ended { left, value: value_ends(types, stood, false) };
+        let answers = self.ended.entry(after).or_default();
+        if !answers.contains(&now) {
+            answers.push(now);
+        }
     }
 
     /// How many answers the byte with the most keeps.
@@ -680,9 +728,7 @@ impl<'a> Parser<'a> {
         };
         let types = self.types;
         let before = tape.iter_back().next().copied();
-        let member = before.is_some_and(|c| c.reads_member(types));
-        let prev = before.map(|c| self.cell_identity(&c));
-        let mut cell = if self.cx.feed.is_some() {
+        let cell = if self.cx.feed.is_some() {
             let Some(cell) = self.feed_take() else { return Ok(None) };
             cell
         } else {
@@ -707,7 +753,8 @@ impl<'a> Parser<'a> {
             // A name still building its value is read nowhere in its declaration, though a scope
             // inside may declare its spelling again (›Every name of a scope is seen from anywhere
             // in it; written order counts in four cases only‹ [[R372]]).
-            if !member && cell.is_fresh(types) {
+            if cell.is_fresh(types) && !before.is_some_and(|c| c.reads_member(types)) {
+                let prev = before.map(|c| self.cell_identity(&c));
                 let named = self.cx.scopes.resolve_written(self.trie, cell.spelling());
                 if let Err(e @ ResolveError::Unbuilt(_)) = named {
                     if !self.declares_next(prev) {
@@ -718,15 +765,57 @@ impl<'a> Parser<'a> {
             }
             cell
         };
+        let start = cell.start;
+        let cell = self.word_lexed(cell, before, in_run_order.then_some(tape))?;
+        Ok(Some((cell, start)))
+    }
+
+    /// `cell`, just lexed after `before` by either parser, the cursor behind it, as it stands
+    /// there: its name is noted as read, and refused where it holds nothing yet, and a `try` covers
+    /// what is lexed after it. Where parse order is run order, `tape` is the one it goes onto; a
+    /// word that identities/scope.logos lexed runs what it needs at its turn.
+    pub(super) fn word_lexed(
+        &mut self,
+        mut cell: Cell,
+        before: Option<Cell>,
+        tape: Option<&mut ParsingTape>,
+    ) -> Result<Cell, ParseError> {
+        let types = self.types;
+        let prev = before.map(|c| self.cell_identity(&c));
         // A member's spelling, right of `.` or `:`, reads no declaration of the open scopes.
-        if !member {
+        if !before.is_some_and(|c| c.reads_member(types)) {
             self.note_read(&cell, prev);
             self.build_named(cell.identity(types))?;
         }
-        if in_run_order {
+        if let Some(tape) = tape {
             self.read_where_lexed(tape, &mut cell)?;
         }
-        Ok(Some((cell, cell.start)))
+        if cell.constructed {
+            return Ok(cell);
+        }
+        let start = cell.start;
+        if !before.is_some_and(|c| self.is_unbuilt_tight_read(&c)) {
+            if self.reads_result_place(&cell) {
+                cell.set_node(self.result_place(start)?);
+            } else {
+                let next = self.peek_token().map(|(id, _)| id);
+                let field = self.own_field(&cell, next);
+                if field.is_err() {
+                    self.cx.pos = start;
+                }
+                if field? {
+                    // Left unbuilt, as a name is, so a value whose type has a parse wakes it:
+                    // `items[1]`.
+                    let name = cell.spelling().trim_start_matches('.');
+                    cell.set_node(self.this_field(name, start)?);
+                }
+            }
+        }
+        self.check_unwritten(&cell)?;
+        if self.cell_identity(&cell) == types.try_.try_ {
+            self.open_try(start);
+        }
+        Ok(cell)
     }
 
     /// `cell`, lexed where parse order is run order, read as the pass reads it there. A place
@@ -1078,7 +1167,7 @@ impl<'a> Parser<'a> {
     }
 
     /// [`Self::takes_spelling`] for the spelling just lexed after `prev`; the cursor stays.
-    fn declares_next(&mut self, prev: Option<DyadPtr>) -> bool {
+    pub(super) fn declares_next(&mut self, prev: Option<DyadPtr>) -> bool {
         let pos = self.cx.pos;
         let next = self.peek_token().map(|(next, _)| next);
         self.cx.pos = pos;
@@ -1087,7 +1176,7 @@ impl<'a> Parser<'a> {
 
     /// The name `cell` lexed to, after `prev`, is noted in every open scope inside the one that
     /// declares it ([`ScopeStack::note_read`]): stand-in for #356.
-    fn note_read(&mut self, cell: &Cell, prev: Option<DyadPtr>) {
+    pub(super) fn note_read(&mut self, cell: &Cell, prev: Option<DyadPtr>) {
         let binding = cell.binding(self.types);
         if binding.is_null() {
             return;

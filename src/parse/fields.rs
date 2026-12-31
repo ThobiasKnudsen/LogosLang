@@ -116,6 +116,9 @@ pub(super) struct Scanned {
     pub(super) root: DyadPtr,
 }
 
+/// The slot `parse` as a type spells it for the tape written in Logos: stand-in for #1100.
+const PARSE_ON: &str = "parse_on";
+
 impl<'a> Parser<'a> {
     /// The cell before is an unbuilt `.`, `:` or `.:`, whose right side is a spelling.
     pub(super) fn after_tight_read(&self, tape: &ParsingTape) -> bool {
@@ -3270,6 +3273,17 @@ impl<'a> Parser<'a> {
             found = if self.fill_body(logos)? { self.static_member_of(logos, name)? } else { None };
             if found.is_none() {
                 return Ok(self.recorded_slot(logos, name));
+            }
+        }
+        // Every word built in Rust answers with one `parse`; the record keeps its Rust constructor
+        // for the tape built in Rust: stand-in for #1100.
+        let shared = self.types.parse_in_rust.get();
+        if found.is_none() && name == PARSE_ON && !shared.is_null() {
+            // A function's `parse`, its call, stands in the record of its parameters.
+            let called = crate::identities::fn_mod::signature_under(self.types, logos)
+                .map(|signature| meta::signature_input_of(signature));
+            if self.ctor_of(called.unwrap_or(logos)).is_some() {
+                return Ok(Some(shared));
             }
         }
         let Some((identity, binding)) = found else {
