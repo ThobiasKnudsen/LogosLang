@@ -345,31 +345,23 @@ unsafe fn copy_block(
 }
 
 /// A new node of `ty` holding a copy of each of `node`'s values that owns memory or is written in
-/// part. A field that holds no value keeps what its slot holds, null or the operand a parse put
+/// place. A field that holds no value keeps what its slot holds, null or the operand a parse put
 /// there.
 ///
 /// # Safety
 /// `node` must be a node of `ty`, a type a Logos `parse` builds, laid out as its fresh nodes are.
 unsafe fn copy_node(rt: &mut Runtime, ty: DyadPtr, node: DyadPtr) -> Result<DyadPtr, RunError> {
+    let types: *const Core = rt.types();
     let copy = super::this::copy_of(rt.store(), node);
+    super::this::own_values(rt.store(), &*types, copy);
     let slots = dyad::value(copy) as *mut DyadPtr;
     for (k, (_, field_ty)) in fields(ty).enumerate() {
-        // A write of any other value gives the slot a new node, so the two may hold one.
-        let types = rt.types();
-        if owned(types, field_ty).is_none() && !super::this::in_bytes(types, field_ty) {
+        if owned(&*types, field_ty).is_none() {
             continue;
         }
-        let slot = slots.add(k);
-        let Some(mut at) = super::this::value_in(types, slot, field_ty) else {
-            continue;
-        };
-        if at != slot.cast() {
-            let width = super::by_copy::place_width(rt.types(), field_ty);
-            let bytes = std::slice::from_raw_parts(at, width);
-            *slot = rt.store().alloc_blob(field_ty, bytes);
-            at = dyad::value(*slot);
+        if let Some(at) = super::this::value_in(&*types, slots.add(k), field_ty) {
+            deepen(rt, field_ty, at)?;
         }
-        deepen(rt, field_ty, at)?;
     }
     Ok(copy)
 }

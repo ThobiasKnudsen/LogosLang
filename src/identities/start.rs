@@ -372,7 +372,9 @@ unsafe fn write(rt: &mut Runtime, at: *mut u8, start: &Start) -> Result<(), RunE
 /// # Safety
 /// `held` must be [`held`]'s answer for `t`, or empty.
 unsafe fn new_node(rt: &mut Runtime, t: DyadPtr, held: &[Held]) -> Result<DyadPtr, RunError> {
+    let types: *const Core = rt.types();
     let node = this::empty_node(rt.store(), t);
+    this::own_values(rt.store(), &*types, node);
     for Held { slot, ty, width, start } in held {
         let value = rt.store().alloc_blob(*ty, &vec![0; *width]);
         write(rt, dyad::value(value), start)?;

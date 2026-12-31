@@ -739,10 +739,11 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 .map_err(|e| RunError::Parse(Box::new(e)))
         };
         match named_slot(rt, ops)? {
-            Named::Slot(slot, _, declared) => {
+            Named::Slot(slot, k, declared) => {
                 let value =
                     if reads_whole(&*types, declared) { land(rt, declared)? } else { placed };
                 slot.write_unaligned(value);
+                super::run_body::set_owns_values(node_of_slot(slot, k), false);
             }
             // Kept as written until the parse ends (`Parser::settle_type`).
             Named::OfType(_, meta::TypeField::U64, at) => {
@@ -1019,7 +1020,11 @@ pub(crate) unsafe fn value_in(types: &Core, slot: *mut DyadPtr, ty: DyadPtr) -> 
         return Some(slot.cast());
     }
     let held = slot.read_unaligned();
-    if held.is_null() || super::read::type_under(types, dyad::ty(held)) != Some(under) {
+    if held.is_null() {
+        return None;
+    }
+    let held_ty = dyad::ty(held);
+    if held_ty != ty && super::read::type_under(types, held_ty) != Some(under) {
         return None;
     }
     Some(if by_address { slot.cast() } else { dyad::value(held) })
@@ -1037,6 +1042,51 @@ unsafe fn holding(store: &mut Store, ty: DyadPtr, carry: Carry, taken: i64) -> D
             store.alloc_blob(ty, std::slice::from_raw_parts(taken as usize as *const u8, width))
         }
     }
+}
+
+/// The node whose field `k` lies in `slot`.
+///
+/// # Safety
+/// `slot` must be slot `k` of a live node.
+unsafe fn node_of_slot(slot: *mut DyadPtr, k: usize) -> DyadPtr {
+    dyad::of_value(slot.sub(k).cast())
+}
+
+/// Whether a write of a field of `ty` writes the node its slot holds: a value that moves as bytes
+/// or has an end is held by a node no other slot holds. A number's or a plain pointer's node may
+/// be a copy's too, so its write makes a new one: stand-in for #1275.
+///
+/// # Safety
+/// `ty` must be a type node from the store whose values move as `carry`.
+unsafe fn written_in_place(types: &Core, ty: DyadPtr, carry: Carry) -> bool {
+    matches!(carry, Carry::Bytes(_)) || teardown_of_type(types, ty) != Teardown::Nothing
+}
+
+/// Gives each slot of `node` whose field is [`written_in_place`] a node of its own, where it
+/// holds a value another node may hold too: a default, an operand a parse put there, or what the
+/// node was copied with.
+///
+/// # Safety
+/// `node` must be a node of a type a Logos `parse` or `run` builds, laid out as [`empty_node`]
+/// lays one out.
+pub(crate) unsafe fn own_values(store: &mut Store, types: &Core, node: DyadPtr) {
+    if super::run_body::owns_values(node) {
+        return;
+    }
+    let slots = dyad::value(node) as *mut DyadPtr;
+    for (k, (_, ty)) in super::copy::fields(dyad::ty(node)).enumerate() {
+        let slot = slots.add(k);
+        if (*slot).is_null() {
+            continue;
+        }
+        let Some(carry) = carry_of(types, ty).filter(|&c| written_in_place(types, ty, c)) else {
+            continue;
+        };
+        if let Some(at) = value_in(types, slot, ty).filter(|&at| at != slot.cast()) {
+            *slot = store.alloc_blob(ty, std::slice::from_raw_parts(at, carry.width()));
+        }
+    }
+    super::run_body::set_owns_values(node, true);
 }
 
 /// Where the field `read` reaches lies: in a plain record's bytes, or where [`value_in`] finds the
@@ -1262,10 +1312,12 @@ unsafe extern "C" fn compiled_load(ctx: *mut crate::run::Context, read: DyadPtr,
     crate::run::interpret_step(ctx, |rt| load(rt, read, this as usize as DyadPtr))
 }
 
-/// Into a plain record's bytes, the value itself; into a slot, a new node of the field's type
-/// holding it, the way a literal holds its own. The right side runs before the field is reached
-/// (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), so one that replaces the node a `dyad`
-/// the path goes through holds is written into the node held then.
+/// Into a plain record's bytes, the value itself, and into the node a slot holds for its value, so
+/// an address of it stays valid (›Writing a value writes in place; the dyad keeps its address‹
+/// [[R99]]); into a slot that holds no value, or one [`written_in_place`] leaves out, a new node of
+/// the field's type holding it, the way a literal holds its own. The right side runs before the
+/// field is reached (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), so one that replaces
+/// the node a `dyad` the path goes through holds is written into the node held then.
 fn run_store(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: as `run_load`; the type operand is a type node a whole value of which moves.
     unsafe {
@@ -1275,7 +1327,19 @@ fn run_store(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         super::drop_model::store_over(rt, carry, value, |rt, taken| {
             match field_to_write(rt, ops, owner, *ops.add(5))? {
                 Field::Bytes(addr, ..) => super::assign::put(carry, addr, taken),
-                Field::Slot(slot, _) => *slot = holding(rt.store(), ty, carry, taken),
+                Field::Slot(slot, k) => {
+                    let types: *const Core = rt.types();
+                    let held = if written_in_place(&*types, ty, carry) {
+                        own_values(rt.store(), &*types, node_of_slot(slot, k));
+                        value_in(&*types, slot, ty)
+                    } else {
+                        None
+                    };
+                    match held {
+                        Some(at) if at != slot.cast() => super::assign::put(carry, at, taken),
+                        _ => *slot = holding(rt.store(), ty, carry, taken),
+                    }
+                }
             }
             Ok(0)
         })
@@ -1497,7 +1561,8 @@ unsafe extern "C" fn compiled_copy(ctx: *mut crate::run::Context, template: Dyad
     copy_of((*crate::run::runtime_of(ctx)).store(), template) as i64
 }
 
-/// The slots are copied, never the nodes they hold: a field write replaces its slot.
+/// The slots are copied, never the nodes they hold: a field write replaces its slot, or gives the
+/// copy nodes of its own first ([`own_values`]).
 ///
 /// # Safety
 /// `template` must be a node `run_logos_ctor` minted, `[field…]` and the words
