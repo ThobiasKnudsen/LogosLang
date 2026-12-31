@@ -1,8 +1,126 @@
+import file «parse_tape.logos»,
 
-scope := type (
-    dyads := pub array dyad []
-    back := pub @scope ?       # the one it stands in, null at the arche
-    parse = (
+error.unconstructed := «When a line has a word that nothing took»,
+error.not_closed := «When the text ends inside a scope»,
+error.unknown_name := «When a line has a name that nothing declares»,
 
+text_view := pub type (
+    # which text, its number in the list of all texts
+    text := pub u32,
+    # its first byte in that text
+    start := pub u32,
+    # how many bytes
+    size := pub u32
+),
+
+source_text := pub type (
+    # never changed
+    chars := pub string,
+    # the code a macro turned into this text, empty for a file
+    origin := pub text_view
+),
+
+scope := pub type (
+    # the finished lines first, then the line being read
+    dyads := pub mut parse_tape,
+    # the one it stands in, null at the arche
+    back := pub @scope,
+    # how many scopes lie outside it
+    depth := pub u32,
+    # the depth of the nearest scope around it that runs again
+    fence := pub u32,
+    # where its code stands; a macro that changes the code points it at a new text
+    text := pub mut text_view,
+
+    free := static pub fn () -> void ( dyads.free() ),
+
+    # A dyad that is a scope: its type word, then the address of its fields, of which `dyads` is the first.
+    _row := static pub type ( kind := pub @dyad, dyads := pub @mut parse_tape ),
+    _address := static pub type ( as_dyad := offset 0 pub mut @dyad, as_row := offset 0 pub mut @_row ),
+    # Scope doesnt need parse_rank and associativity because 
+    # its parse is started directly by «(»
+    # `parse_on` is `parse`: stand-in for #1100.
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        address := mut _address,
+        address.as_dyad = tape.tape@.get(tape.origin, 0),
+        lines := address.as_row@.dyads,
+        line := parse_tape_view (lines, 0),
+        try lines@.start(try tape.tape@.position_after(tape.origin)),
+        i := mut (lines@.first()),
+        open := mut true,
+        while open (
+            if i == parse_tape.VOID_INDEX
+                error.not_closed «this bracket is never closed»,
+            if (lines@.ends_line_at(i)) (
+                k := mut (try unparsed_highest_rank(line, lines@.first(), i)),
+                while k != parse_tape.VOID_INDEX (
+                    word := parse_tape_view (lines, k),
+                    try word.parse_word(),
+                    k = try unparsed_highest_rank(line, lines@.first(), i)
+                ),
+                finished := lines@.size,
+                open = lines@.get(i, 0) != CLOSER,
+                try lines@.end_line(i),
+                if lines@.size > finished + 1
+                    error.unconstructed «expected one expression, found more»,
+                if lines@.size > finished (
+                    # Its row, since `:type` of a built word would run the word's `parse`.
+                    built := mut _address,
+                    built.as_dyad = try lines@.at(finished),
+                    if built.as_row@.kind == &unknown_name (
+                        error.unknown_name «unknown name»
+                    )
+                ),
+                if open ( i = lines@.first() )
+            ) else if _has_turn(lines, i) (
+                word := parse_tape_view (lines, i),
+                lines@.changed = i,
+                try word.parse_word(),
+                # Another word may have its turn now wherever the `parse` wrote, its own place included.
+                i = if (lines@.is_dyad_at(lines@.changed)) ( lines@.changed ) else ( lines@.first() )
+            ) else (
+                word := parse_tape_view (lines, i),
+                if not (lines@.is_parsed_at(i)) ( try word.stand_alone() ),
+                i = lines@.index_of(i, 1)
+            )
+        ),
+        try tape.tape@.set_parsed_at(tape.origin, true),
+        try tape.tape@.read_on(tape.origin, try lines@.stop())
+    ),
+
+    # A word that ranks as high as `(` is built as soon as the driver meets it, and every other one waits for the
+    # line's end.
+    _has_turn := static fn (lines := @mut parse_tape, i := i32) -> bool (
+        if (lines@.is_parsed_at(i)) ( return false ),
+        d := lines@.get(i, 0),
+        if not (parse_tape_view.has_parse(d)) ( return false ),
+        return parse_tape_view.rank(d) >= parse_tape_view.rank(OPENER)
+    ),
+    # The word from `start` up to `end` whose turn it is: the highest `parse_rank`, and of several with that rank the
+    # last one that groups `right`, or else the first. `VOID_INDEX` when every word is parsed.
+    unparsed_highest_rank := static fn (tape:=parse_tape_view, start:=i32, end:=i32) -> i32! (
+        best := mut parse_tape.VOID_INDEX,
+        best_rank := mut f64 0,
+        k := mut start,
+        while k != end (
+            if not (tape.tape@.is_parsed_at(k)) (
+                d := tape.tape@.get(k, 0),
+                if not (parse_tape_view.has_parse(d)) (
+                    # A word has put a value in its own place, or in that of one that waited for its turn.
+                    word := parse_tape_view (tape.tape, k),
+                    try word.stand_alone()
+                ) else (
+                    rank := parse_tape_view.rank(d),
+                    if best == parse_tape.VOID_INDEX or rank > best_rank (
+                        best = k,
+                        best_rank = rank
+                    ) else if rank == best_rank (
+                        if (d@.associativity == right) ( best = k )
+                    )
+                )
+            ),
+            k = tape.tape@.index_of(k, 1)
+        ),
+        return best
     )
 )
