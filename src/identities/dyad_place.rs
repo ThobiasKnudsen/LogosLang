@@ -1431,14 +1431,19 @@ unsafe fn read_held(
             value_in(rt.store, carry, held, by)
         }
         _ => {
-            let node = stable(rt.store(), &*types, held, by);
+            let mut node = stable(rt.store(), &*types, held, by);
             if super::read::runs_when_read(&*types, node) {
                 return Err(RunError::Parse(Box::new(ParseError::TypeMismatch)));
             }
-            let given = super::read::output_type(&*types, node);
-            if marks.exact && !super::same_type(given, into) {
-                let named = [given, into].map(|t| super::message_name(&*types, t));
-                return Err(RunError::PartsDiffer(Box::new(named)));
+            if marks.exact {
+                // A node that is itself a `dyad` place is read on to what it holds.
+                node = read_exactly(rt.store(), &*types, node, into)
+                    .map_err(|e| RunError::Parse(Box::new(e)))?;
+                let given = super::read::output_type(&*types, node);
+                if !super::same_type(given, into) {
+                    let named = [given, into].map(|t| super::message_name(&*types, t));
+                    return Err(RunError::PartsDiffer(Box::new(named)));
+                }
             }
             let landed = super::land_read(rt.store(), &*types, node, into, marks.lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;

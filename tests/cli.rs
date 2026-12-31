@@ -43803,6 +43803,55 @@ fn a_part_known_only_at_run_that_owns_memory_is_freed_once() {
     assert_eq!((code, stdout), (Some(1), printed("3|free 3|free bog 2")), "{stderr}");
 }
 
+/// Such a part may be read through the address of a name that holds a `dyad`: what the name holds
+/// is the part, borrowed from it (›A `dyad ?` place is transparent: a placeholder for a new node
+/// of any type‹ [[R293]]).
+#[test]
+fn a_part_read_through_the_address_of_a_dyad_name_gives_the_known_parts_type() {
+    let program = |line: &str, calls: &str| {
+        format!(
+            "k := mut dyad ?, {ADDRESS_OF_A_NAME}, \
+             bag := type ( n := pub i64 ?, \
+             free := static pub fn () -> void ( print «free {{n}}» ) ), \
+             f := fn (d := @dyad, g := dyad, n := i32) -> void ( {line} ), {calls}"
+        )
+    };
+    let shown = "print «{x} {x:type}»";
+    let mut cases = Vec::new();
+    for (line, calls, want) in [
+        (
+            format!("x := if n > 0 ( d@ ) else ( i64 0 ), {shown}"),
+            "k = i64 5, f(e, 0, 1), k = i32 5, f(e, 0, 0)",
+            "5 i64|0 i64",
+        ),
+        (
+            format!("x := if n == 0 ( i64 0 ) else if n == 1 ( g ) else ( d@ + 1 ), {shown}"),
+            "k = i64 5, f(e, i64 7, 0), f(e, i64 7, 1), f(e, i64 7, 2)",
+            "0 i64|7 i64|6 i64",
+        ),
+        (
+            "x := if n > 0 ( d@ ) else ( vec i32 [1] ), print «{x.at(0)}»".to_owned(),
+            "k = vec i32 [7, 8], f(e, 0, 1), f(e, 0, 0), f(e, 0, 1)",
+            "7|1|7",
+        ),
+        (
+            "x := if n > 0 ( d@ ) else ( bag(3) ), print «{x.n}»".to_owned(),
+            "k = bag(2), f(e, 0, 1), f(e, 0, 0), print «end»",
+            "2|free 2|3|free 3|end|free 2",
+        ),
+    ] {
+        cases.push((program(&line, calls), printed(want)));
+    }
+    let cases: Vec<(String, &str)> = cases.iter().map(|(s, w)| (s.clone(), &**w)).collect();
+    assert_runs_on_any_heap(&cases);
+
+    let refused =
+        program(&format!("x := if n > 0 ( d@ ) else ( i64 0 ), {shown}"), "k = i32 5, f(e, 0, 1)");
+    let (code, stdout, stderr) = run_line(&refused);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    assert!(stderr.contains("`i32` here and `i64` in another"), "{stderr}");
+}
+
 /// `dyad (v)` takes either arm of an `if`, a new node of the type of the arm that runs (›`if`
 /// reads its own right side‹ [[R264]]).
 #[test]
