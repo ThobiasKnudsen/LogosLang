@@ -17,6 +17,9 @@ error.unfinished_word := «When a `parse` changed the tape and neither finished 
 _void_row := pub type ( kind := pub @dyad ),
 _void_address := pub type ( row := offset 0 pub mut @_void_row, as_dyad := offset 0 pub mut @dyad ),
 
+# What a word that cannot be read is, a name `&` takes the address of: stand-in for #1281.
+_unreadable := type error,
+
 # The dyads of `,`, `)` and `(`: each is `&lex «,»[0]` and its like, stand-in for #975.
 _text_number := extern «logos_text_number» fn (text := string) -> u32,
 _first_word := extern «logos_lex_next» fn (text := u32, byte := @mut u32, end := @dyad) -> @dyad,
@@ -512,8 +515,8 @@ parse_tape_view := pub type (
 
     # Only a type has a `parse`. Any other value stands as it is from the start.
     has_parse := static pub fn (d := @dyad) -> bool (
-        # A word is a name or a type. A built word is neither, and its `:type` answers for its first value:
-        # stand-in for #1273.
+        # A word is a name or a type. A built word is neither, and the type its `:type` gives would run
+        # the word's `parse`: stand-in for #1281.
         kind := _kind_of(d),
         if (kind != _kind_of(OPENER)) and (kind != &type) ( return false ),
         return (d@:type == type)
@@ -554,7 +557,8 @@ parse_tape_view := pub type (
     # Marks a value with no `parse`. A word that cannot be read holds its error.
     stand_alone := static pub fn () -> void! (
         d := tape@.get(origin, 0),
-        if (d@:type == error) (
+        # Its row, as in `has_parse`: stand-in for #1281.
+        if (_kind_of(d) == &_unreadable) (
             unread := d@,
             error.unreadable_word «{unread[0].message}»
         ),
