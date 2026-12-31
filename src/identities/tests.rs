@@ -10368,7 +10368,7 @@ fn the_tape_written_in_logos_answers_the_written_cases() {
 #[test]
 fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
     // One link each way is what a tape takes that is not told otherwise.
-    let started = "t := mut (parse_tape.empty()),\n\
+    let started = "t := mut parse_tape,\n\
          at := mut node,\n\
          try at.set_position(text_number(«1 2 3 4»), 0),\n\
          try t.start(at),\n\
@@ -10552,7 +10552,7 @@ fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
         ),
     ];
     // `1 , 2`: from each side of the `,` each read of a view gives what stands past an end, however far it goes.
-    let around = "t := mut (parse_tape.empty()),\n\
+    let around = "t := mut parse_tape,\n\
         at := mut node,\n\
         try at.set_position(text_number(«1 , 2»), 0),\n\
         try t.start(at),\n\

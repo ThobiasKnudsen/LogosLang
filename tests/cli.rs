@@ -16918,6 +16918,7 @@ fn an_owning_place_refuses_a_plain_address_however_it_comes() {
     let place = "this place owns what it holds";
     let result = "this function hands on a borrow";
     let differ = "these types do not match";
+    let hole = "`own` marks a hole";
     let record =
         "r := type ( p := pub mut own @i64 ?, free := static pub fn () -> void ( p.free() ) )";
     let defs =
@@ -16933,12 +16934,23 @@ fn an_owning_place_refuses_a_plain_address_however_it_comes() {
             "x := mut own @i64 ?, x = &y",
             "x := mut made(), x = &y",
             "x := mut made(), c := mut bool true, x = if c ( &y ) else ( made() )",
+            "s := type ( q := pub mut r (&y), free := static pub fn () -> void ( q.free() ) )",
+            "s := type ( q := pub mut r (dyad (&y)), free := static pub fn () -> void ( q.free() ) )",
         ],
     );
     let waits = "t := mut type i32, q := try alloc 1 of i32 4, po := fn (b := @i32, i := i32) -> @i32 ( b )";
     for (src, says) in [
         (format!("{defs}, d := mut dyad ?, d = &y, o := r (d)"), place),
         (format!("{defs}, z := made(), f := fn (q := @i64) -> void ( o := r (q) ), f(z)"), place),
+        (
+            format!(
+                "{defs}, d := mut dyad ?, d = &y, \
+                 s := type ( q := pub mut r (d), free := static pub fn () -> void ( q.free() ) ), v := s"
+            ),
+            place,
+        ),
+        (format!("{defs}, s := type ( p := pub mut own @i64 (&y), free := static pub fn () -> void ( p.free() ) )"), hole),
+        (format!("{defs}, s := type ( p := pub mut own @i64 (dyad (&y)), free := static pub fn () -> void ( p.free() ) )"), hole),
         (format!("{defs}, g := fn () -> own @i64 ( dyad (&y) ), w := g()"), result),
         (format!("{defs}, g := fn () -> own @i64 ( return dyad (&y) ), w := g()"), result),
         (format!("{defs}, g := fn () -> (own @i64)! ( dyad (&y) ), w := try g()"), result),
