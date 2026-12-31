@@ -318,7 +318,7 @@ g := fn () -> type ( i32 ), c := mut i32 0, h := fn () -> i32 ( c = c + 1, c ), 
 g := fn () -> type ( i32 ), c := mut i32 0, h := fn () -> i32 ( c = c + 1, c ), h() == g() 1
 x := mut i32 1, x + ( x = 10, x + 1 )
 x := mut i32 1, z := x + ( x = 10, x + 1 ) * 2, z
-p := mut type ( x := pub mut i32 1 ), x := mut i32 1, x + ( x = 10, x + 1 ) * 2
+p := type ( x := pub mut i32 ), q := mut p (1), q.x + ( q.x = 10, q.x + 1 ) * 2
 x := i32 5, x * 2 + x * 3
 x := i32 5, x * 2 + 3 * 4
 x := i32 5, x * 2 + 3
@@ -415,12 +415,18 @@ x := array i32 [1, 2], (x)[1]
 x := mut i32 ?, f := fn () -> i32 ( x := i32 5, x ), f()
 x := mut i32 ?, ( x := i32 5, x )
 a := array i32 [1, 2, 3], &a[1] == &a[1]
-a := array i32 [1, 2, 3], &a[1] == &a[2]
+a := array i32 [1, 1], &a[0] == &a[1]
 a := mut array i32 [1, 2, 3], c := mut i32 0, f := fn () -> i32 ( c = c + 1, print «f», 1 ), &a[f()] == &a[f()]
 a := array i32 [1, 2, 3], g := fn () -> type ( i32 ), &a[1] == &a[g() 1]
 x := i32 5, & & x == & & x
 x := i32 5, f := fn (p := @i32) -> i32 ( p@ ), f(&x) + f(&x)
 r := type ( x := pub i32, y := pub i32 ), q := r (5, 6), q.x.free(), q.y
+q := type ( x := pub i32 ), o := q (4), &o.x == &o.x and o.x == 4
+x := i32 5, p := &x, & & p@ == &p
+w := type ( parse_rank := static pub 90.75, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
+w := type ( parse_rank := static pub 91, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
+w := type ( parse_rank := static pub 92.75, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
+g := fn () -> type ( i32 ), x := mut i32 1, x + x * x + x + g() 5 * x + (x = 2, x) * x + g() 7 * (x = 3, x) + x
 
 ~
 x := mut pub i32 5, a := x:attributes, a

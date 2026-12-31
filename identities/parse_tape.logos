@@ -20,7 +20,7 @@ _void_address := pub type ( row := offset 0 pub mut @_void_row, as_dyad := offse
 # What a word that cannot be read is, a name `&` takes the address of: stand-in for #1281.
 _unreadable := type error,
 
-# The dyads of `,`, `)`, `(`, `&` and `:=`: each is `&lex «,»[0]` and its like, stand-in for #975.
+# The dyads of `,`, `)`, `(`, `&` and `.`: each is `&lex «,»[0]` and its like, stand-in for #975.
 _text_number := extern «logos_text_number» fn (text := string) -> u32,
 _first_word := extern «logos_lex_next» fn (text := u32, byte := @mut u32, end := @dyad) -> @dyad,
 _word := fn (text := string) -> @dyad (
@@ -31,7 +31,7 @@ COMMA := pub (_word(«,»)),
 CLOSER := pub (_word(«)»)),
 OPENER := pub (_word(«(»)),
 ADDRESS := pub (_word(«&»)),
-DECLARE := pub (_word(«:=»)),
+DOT := pub (_word(«.»)),
 
 # The scope Rust keeps beside each one identities/scope.logos reads, whose lines it runs before a word needs what they
 # give: that scope opens, has finished a line, `&void` where nothing is left of it, has read its last one, and is left,

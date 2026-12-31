@@ -26,7 +26,7 @@ pub(crate) enum LogosStep {
     /// Whether this dyad is no place of type `type` or `dyad` that holds nothing yet, once the
     /// lines before it have run.
     Holds(DyadPtr),
-    /// Whether this dyad, no type, is or gives a value whose type fills `parse`.
+    /// What this dyad runs in its turn ([`Parser::run_by`]).
     RunBy(DyadPtr),
     /// What this dyad gives where it is a bracket whose value wakes a `parse`, else `void`.
     BracketWakes(DyadPtr),

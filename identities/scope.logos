@@ -91,22 +91,19 @@ scope := pub type (
     ),
 
     # The word whose turn it is as the driver meets the word `i`, else `VOID_INDEX`: `i` where that ranks as high as
-    # `(`, or the `&` before it, which waits for the node on its right and the reads after that, as in `&p.x`. Every
-    # other word waits for the line's end.
+    # `(`, or the `&` before it, which waits for the node on its right and the reads after that, as in `&p.x`: the words
+    # that rank from a call, as `parse_tape` does, up to `.`. Every other word waits for the line's end.
     _turn_at := static fn (lines := @mut parse_tape, i := i32) -> i32 (
         d := lines@.get(i, 0),
-        has_turn := mut false,
+        open := parse_tape_view.rank(OPENER),
+        rank := mut f64 0,
         if not (lines@.is_parsed_at(i)) and (d != ADDRESS) and (parse_tape_view.has_parse(d)) (
-            rank := parse_tape_view.rank(d),
-            has_turn = rank >= parse_tape_view.rank(OPENER),
-            if has_turn and (rank < parse_tape_view.rank(DECLARE)) ( return i )
+            rank = parse_tape_view.rank(d),
+            if (rank >= parse_tape_view.rank(&parse_tape)) and (rank <= parse_tape_view.rank(DOT)) ( return i )
         ),
         near := lines@.index_of(i, -1),
-        if (lines@.is_parsed_at(near)) and (lines@.get(near, -1) == ADDRESS) (
-            address := lines@.index_of(near, -1),
-            if not (lines@.is_parsed_at(address)) ( return address )
-        ),
-        if has_turn ( return i ),
+        if (lines@.is_parsed_at(near)) and (lines@.get(near, -1) == ADDRESS) ( return (lines@.index_of(near, -1)) ),
+        if rank >= open ( return i ),
         return parse_tape.VOID_INDEX
     ),
     # The word from `start` up to `end` whose turn it is: the highest `parse_rank`, and of several with that rank the
