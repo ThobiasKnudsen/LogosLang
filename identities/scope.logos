@@ -72,23 +72,27 @@ scope := pub type (
                     )
                 ),
                 if open ( i = lines@.first() )
+            ) else if _has_turn(lines, i) (
+                word := parse_tape_view (lines, i),
+                lines@.changed = i,
+                try word.parse_word(),
+                # Another word may have its turn now wherever the `parse` wrote, its own place included.
+                i = if (lines@.is_dyad_at(lines@.changed)) ( lines@.changed ) else ( lines@.first() )
             ) else (
                 word := parse_tape_view (lines, i),
-                # A word whose `parse` looked ahead may have built this one.
-                if not (lines@.is_parsed_at(i)) (
-                    if _built_at_discovery(lines@.get(i, 0)) ( try word.parse_word() )
-                    else ( try word.stand_alone() )
-                ),
-                # A word may have taken itself off the tape, and those before it too. What is built already stays.
-                if (lines@.is_dyad_at(i)) ( i = lines@.index_of(i, 1) ) else ( i = lines@.first() )
+                if not (lines@.is_parsed_at(i)) ( try word.stand_alone() ),
+                i = lines@.index_of(i, 1)
             )
         ),
         try tape.tape@.set_parsed_at(tape.origin, true),
         try tape.tape@.read_on(tape.origin, try lines@.stop())
     ),
 
-    # A word that ranks as high as `(` is built as it is lexed, and every other one waits for the line's end.
-    _built_at_discovery := static fn (d := @dyad) -> bool (
+    # A word that ranks as high as `(` is built as soon as the driver meets it, and every other one waits for the
+    # line's end.
+    _has_turn := static fn (lines := @mut parse_tape, i := i32) -> bool (
+        if (lines@.is_parsed_at(i)) ( return false ),
+        d := lines@.get(i, 0),
         if not (parse_tape_view.has_parse(d)) ( return false ),
         return parse_tape_view.rank(d) >= parse_tape_view.rank(OPENER)
     ),

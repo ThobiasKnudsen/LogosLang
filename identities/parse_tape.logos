@@ -43,6 +43,8 @@ parse_tape := pub type (
     multiple_links := pub mut bool false,
     # Goes up with every write to the line being read, so the driver sees a `parse` that touched nothing.
     edits := pub mut u64 0,
+    # The first place on the line that was written since the driver put its own here: a word there may have its turn.
+    changed := pub mut i32 0,
     # What a view read ahead and could not build: its reads give no `!`, so the driver raises it after the `parse`.
     failed := pub mut void!,
 
@@ -50,7 +52,7 @@ parse_tape := pub type (
     empty := static pub fn () -> parse_tape (
         nodes := mut vec mut node [],
         nothing := _nothing(),
-        return parse_tape (nodes, 0, false, 0, nothing)
+        return parse_tape (nodes, 0, false, 0, 0, nothing)
     ),
     _nothing := static fn () -> void! ( ),
     has_failed := static pub fn () -> bool ( failed catch ( return true ), return false ),
@@ -88,13 +90,17 @@ parse_tape := pub type (
         if not is_dyad_at(idx)
             error.tape_index_not_valid «cannot mark {idx}, tape.size is {_tape.size}»,
         _tape[idx].set_parsed(parsed),
-        edits = edits + 1
+        _edited(idx)
     ),
     set_dyad_at := static pub fn (idx := i32, d := @dyad) -> void! (
         if not is_dyad_at(idx)
             error.tape_index_not_valid «cannot write a dyad at {idx}, tape.size is {_tape.size}»,
         _tape[idx].set_dyad(d),
-        edits = edits + 1
+        _edited(idx)
+    ),
+    _edited := static fn (idx := i32) -> void (
+        edits = edits + 1,
+        if idx < changed ( changed = idx )
     ),
 
     # How many holes right after, or right before, `idx` hold a link of it. With none, its neighbour is its only link.
@@ -393,7 +399,7 @@ parse_tape := pub type (
         if not _room_before(b) ( b = _move_to_end(b) ),
         _write_next(a + 1 + _next_links(a), b),
         _write_prev(b - 1 - _prev_links(b), a),
-        edits = edits + 1,
+        _edited(a),
         return a
     ),
     
@@ -412,7 +418,7 @@ parse_tape := pub type (
         _set_hole(idx),
         _replace_next(prev, idx, next),
         _replace_prev(next, idx, prev),
-        edits = edits + 1
+        _edited(prev)
     ),
 
     # Reading starts at `position`, which is byte 0 of a file, or right after the `(` of an inner scope.
@@ -453,7 +459,7 @@ parse_tape := pub type (
             _replace_next(idx, old, place),
             _write_prev(place - 1, idx)
         ),
-        edits = edits + 1
+        _edited(idx)
     ),
     # Ends the line at `idx`, its `,` or `)`, which leaves the tape. The dyads before it become finished lines, and
     # words that were read after it stay as the start of the next line.
@@ -511,7 +517,18 @@ parse_tape_view := pub type (
     origin := pub i32,
 
     # Only a type has a `parse`. Any other value stands as it is from the start.
-    has_parse := static pub fn (d := @dyad) -> bool ( return (d@:type == type) ),
+    has_parse := static pub fn (d := @dyad) -> bool (
+        # A word is a name or a type. A built word is neither, and its `:type` answers for its first value:
+        # stand-in for #1273.
+        kind := _kind_of(d),
+        if (kind != _kind_of(OPENER)) and (kind != &type) ( return false ),
+        return (d@:type == type)
+    ),
+    _kind_of := static fn (d := @dyad) -> @dyad (
+        address := mut _void_address,
+        address.as_dyad = d,
+        return address.row@.kind
+    ),
     rank := static pub fn (d := @dyad) -> f64 ( return f64 (d@.parse_rank) ),
     # Whether building `d` is lexing it: a bracket, or a word that takes raw text.
     _built_as_lexed := static fn (d := @dyad) -> bool (
@@ -555,10 +572,12 @@ parse_tape_view := pub type (
         if _built_as_lexed(tape@.get(origin, 0)) ( try parse_word() ) else ( try stand_alone() )
     ),
     # Reads next number `k` of `idx` where the text still holds it. Where that word takes itself off the tape as it is
-    # lexed, the one after it is read.
-    _read_next := static fn (idx := i32, k := i32) -> void (
+    # lexed, the one after it is read. Gives whether a word was built, which may have changed the line on either side.
+    _read_next := static fn (idx := i32, k := i32) -> bool (
+        built := mut false,
         next := mut (_lex_unread(idx, k)),
         while next != parse_tape.VOID_INDEX (
+            if _built_as_lexed(tape@.get(next, 0)) ( built = true ),
             read := parse_tape_view (tape, next),
             # What is built as it is read was read, not edited: the `parse` that looked has changed nothing.
             edits := tape@.edits,
@@ -566,7 +585,8 @@ parse_tape_view := pub type (
             tape@.edits = edits,
             tape@.failed = outcome,
             next = _lex_unread(idx, k)
-        )
+        ),
+        return built
     ),
     # `VOID_INDEX` where that next is read already or ends the line, and after a failure.
     _lex_unread := static fn (idx := i32, k := i32) -> i32 (
@@ -586,15 +606,16 @@ parse_tape_view := pub type (
         return parse_tape_view (tape, idx)
     ),
 
-    # The usual way to move: the tape's `index_of` from here, which stops where the line ends.
+    # The usual way to move: the tape's `index_of` from here, which stops where the line ends. Once a word was built on
+    # the way, the steps are counted anew. Each time more of the text is read, so it ends.
     index_of := static pub fn (delta := i32) -> i32 (
         step := if delta < 0 ( i32 -1 ) else ( i32 1 ),
         steps := i64 (delta) * i64 (step),
         idx := mut origin,
         i := mut i64 0,
         while i < steps (
-            if step > 0 ( _read_next(idx, 0) ),
-            if _is_taken(idx) (
+            again := if step > 0 ( _read_next(idx, 0) ) else ( false ),
+            if again (
                 idx = origin,
                 i = 0
             ) else (
@@ -620,9 +641,8 @@ parse_tape_view := pub type (
                     if not (tape@.holds(there, here[j])) ( there.append(here[j]) )
                 ) else (
                     if step > 0 (
-                        for k in 0..(tape@.next_count(here[j])) ( _read_next(here[j], k) )
+                        for k in 0..(tape@.next_count(here[j])) ( if _read_next(here[j], k) ( again = true ) )
                     ),
-                    if _is_taken(here[j]) ( again = true ),
                     reached := tape@.many(here[j], step),
                     for k in 0..reached.size (
                         idx := _in_line(reached[k]),
@@ -640,15 +660,9 @@ parse_tape_view := pub type (
         ),
         return here
     ),
-    # Whether the word read after `idx` took `idx` off the tape as it was built, so the steps from the center count
-    # anew. Each time more of the text is read, so it ends.
-    _is_taken := static fn (idx := i32) -> bool (
-        if (tape@.is_dyad_at(idx)) ( return false ),
-        return (tape@.is_dyad_at(origin))
-    ),
     # One link of many, where the path splits here.
     next := static pub fn (k := i32) -> i32! (
-        _read_next(origin, k),
+        built := _read_next(origin, k),
         return _in_line(try tape@.next_at(origin, k))
     ),
     prev := static pub fn (k := i32) -> i32! ( return _in_line(try tape@.prev_at(origin, k)) ),

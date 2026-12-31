@@ -9845,7 +9845,7 @@ fn driver_words() -> String {
         left := tape.index_of(-1),
         right := {right},
         if (try {sides}(left != parse_tape.VOID_INDEX, right != parse_tape.VOID_INDEX)) (
-            word := named(tape.tape@.get(tape.origin, 0)),
+            word := named(lexed(«{word}»)),
             made := made_row(word, tape.tape@.get(left, 0), tape.tape@.get(right, 0)),
             try tape.set_dyad(made),
             try tape.tape@.set_parsed_at(tape.origin, true),
@@ -9876,7 +9876,7 @@ fn driver_words() -> String {
     parse_on := static pub fn (tape := parse_tape_view) -> void! (
         {found},
         if (try needs_sides(first != parse_tape.VOID_INDEX, second != parse_tape.VOID_INDEX)) (
-            word := named(tape.tape@.get(tape.origin, 0)),
+            word := named(lexed(«{word}»)),
             try tape.set_dyad(made_row(word, tape.tape@.get(first, 0), tape.tape@.get(second, 0))),
             try tape.tape@.set_parsed_at(tape.origin, true),
             try tape.tape@.remove(first),
@@ -9909,7 +9909,7 @@ fn both_drivers(texts: &[&str]) -> Vec<[Result<String, String>; 2]> {
         .iter()
         .map(|[word, ..]| *word)
         .chain(PREFIX.iter().map(|[word, ..]| *word))
-        .chain(["shy", "look", "wipes", "lines"])
+        .chain(["shy", "look", "wipes", "plants", "by", "gone", "lines"])
         .collect();
     let read = 2 + named.len();
     let scope = include_str!("../../identities/scope.logos");
@@ -9988,8 +9988,26 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         // The word read ahead takes a value the reader has passed, so the farther one is counted again.
         ("trusts 2 beside 3 5", "([[2 beside 3] trusts 5])"),
         ("twin 2 beside 3 5", "([[2 beside 3] twin 5])"),
+        ("vaults 1 2 reaches 3 4", "(4)"),
+        ("clears 1 2 reaches 3 4", "(4)"),
+        ("vaults 1 2 adds 3 4", "(4)"),
+        ("vaults 1 2 3 reaches 4", "(3)"),
+        ("vaults 1 early 2 early 3 4", "(3)"),
         ("roams 8 beside (4)", "([[8 beside (4)] roams [8 beside (4)]])"),
         ("1 + 2 erases 3", "([1 + 3])"),
+        // A word that ranks as high as `(` has its turn before the next is read, wherever another puts it.
+        ("1 hastens 2", "([1 soon 2])"),
+        ("1 hastens 2 soon 3", "([[1 soon 2] soon 3])"),
+        // A built word stands as it is, also where its first value is a word with a `parse` of its own.
+        ("pass by soon 3", "([by soon 3])"),
+        ("pass by then 3", "([by then 3])"),
+        ("pass by beside 3", "([by beside 3])"),
+        ("pass gone soon 3", "([gone soon 3])"),
+        ("by soon 3", "([by soon 3])"),
+        ("pass 1 soon 3", "([1 soon 3])"),
+        ("pass 3 soon by", "([3 soon by])"),
+        ("4 roams adds 9", "([9 roams 9])"),
+        ("1 2 plants soon 3", "([[1 soon plants] soon 3])"),
         ("1 lays shy", "(1)"),
         // A word that refuses to stand alone is asked once.
         ("neg 1", "([1 neg 1])"),
@@ -10050,6 +10068,8 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         ("1 +", RUST_SIDES, SIDES),
         ("+ 1", RUST_SIDES, SIDES),
         ("1 2 + 3", MORE, "error.unconstructed: expected one expression, found more"),
+        ("sends sends 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("1 yields twin 5 6", MORE, "error.unconstructed: expected one expression, found more"),
         ("1 + 2 3", MORE, "error.unconstructed: expected one expression, found more"),
         ("(1 + 2", OPEN, "error.not_closed: this bracket is never closed"),
         ("1 + (2, 3", OPEN, "error.not_closed: this bracket is never closed"),
@@ -10272,6 +10292,27 @@ fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
              a := try t.link(first, t.index_of(first, 2)), v := parse_tape_view (&t, a),\n\
              three_on := t.many(a, 3), same := v.many(3), i32 lossy (three_on.size * 10 + same.size)",
             Ok(22),
+        ),
+        // What a dyad leaves behind is a change at the one before it.
+        (
+            "second := t.index_of(first, 1), t.changed = second, try t.remove(second), t.changed - first",
+            Ok(0),
+        ),
+        // A type is a word with a `parse`, a name of one too, and a name of any other value has none.
+        (
+            "byte := mut u32 0, of_type := lex_next(text_number(«i32»), &byte, &void),\n\
+             byte = 0, of_value := lex_next(text_number(«true»), &byte, &void),\n\
+             a := parse_tape_view.has_parse(&parse_tape), b := parse_tape_view.has_parse(of_type),\n\
+             c := parse_tape_view.has_parse(of_value),\n\
+             if a and b and not c ( i32 1 ) else ( i32 0 )",
+            Ok(1),
+        ),
+        // Four steps on, both have ended.
+        (
+            "t.multiple_links = true,\n\
+             a := try t.link(first, t.index_of(first, 2)), v := parse_tape_view (&t, a),\n\
+             four_on := t.many(a, 4), same := v.many(4), i32 lossy (four_on.size * 10 + same.size)",
+            Ok(11),
         ),
         // The third word leaves the tape, though its next has a second prev.
         (

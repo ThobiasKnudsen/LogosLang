@@ -81,6 +81,130 @@ lays := type (
         try tape.tape@.remove(tape.origin)
     )
 ),
+# Hands its place on to `soon`, which has its turn at once.
+hastens := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = soon ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try tape.set_dyad(lexed(«soon»)) )
+),
+# The same, which a read ahead builds too. `soon` then waits for the driver.
+yields := type (
+    parse_rank := static pub f64 96,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = soon ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try tape.set_dyad(lexed(«soon»)) )
+),
+# Puts `soon`, which has its turn at once, in the place to its left, and stands as its own value.
+plants := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        tape[-1] = soon,
+        tape.is_constructed[-1] = false,
+        tape.is_constructed[0] = true
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        left := tape.index_of(-1),
+        try tape.tape@.set_dyad_at(left, lexed(«soon»)),
+        try tape.tape@.set_parsed_at(left, false),
+        try tape.tape@.set_parsed_at(tape.origin, true)
+    )
+),
+# Takes the value two to its left and itself off the tape, also where a read ahead lexes it.
+reaches := type (
+    parse_rank := static pub f64 96,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (tape[-2]:type) != void ( tape.remove(-2) ),
+        tape.remove(0)
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        far := tape.index_of(-2),
+        if far != parse_tape.VOID_INDEX ( try tape.tape@.remove(far) ),
+        try tape.tape@.remove(tape.origin)
+    )
+),
+# Puts the value two to its left in the place of the nearer one, and takes itself off the tape.
+adds := type (
+    lhs := pub mut dyad,
+    rhs := pub mut dyad,
+    parse_rank := static pub f64 90,
+    associativity := static pub left,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (try needs_sides((tape[-2]:type) != void, (tape[-1]:type) != void)) (
+            tape[-1] = tape[-2],
+            tape.remove(-2),
+            tape.remove(0)
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        near := tape.index_of(-1),
+        far := tape.index_of(-2),
+        if (try needs_sides(far != parse_tape.VOID_INDEX, near != parse_tape.VOID_INDEX)) (
+            try tape.tape@.set_dyad_at(near, tape.tape@.get(far, 0)),
+            try tape.tape@.remove(far),
+            try tape.tape@.remove(tape.origin)
+        )
+    )
+),
+# Puts the value to its right in its own place; with none there it stands as itself.
+lifts := type (
+    parse_rank := static pub f64 96,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (tape[1]:type) != void ( tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        right := tape.index_of(1),
+        if right != parse_tape.VOID_INDEX (
+            try tape.set_dyad(tape.tape@.get(right, 0)),
+            try tape.tape@.set_parsed_at(tape.origin, true),
+            try tape.tape@.remove(right)
+        )
+    )
+),
+# Hands its place on to `lifts`, which a read ahead would build too.
+sends := type (
+    parse_rank := static pub f64 96,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = lifts ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try tape.set_dyad(lexed(«lifts»)) )
+),
+# Puts what stands at `kept` in the place of the word at the center, and takes all to its right off the tape.
+keep_only := fn (tape := parse_tape_view, kept := i32) -> void! (
+    if kept != parse_tape.VOID_INDEX (
+        try tape.set_dyad(tape.tape@.get(kept, 0)),
+        try tape.tape@.set_parsed_at(tape.origin, true),
+        while (tape.index_of(1) != parse_tape.VOID_INDEX) ( try tape.tape@.remove(tape.index_of(1)) )
+    )
+),
+# Keeps the value three to its right, and nothing between or after.
+vaults := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (tape[3]:type) != void (
+            tape[0] = tape[3],
+            tape.is_constructed[0] = true,
+            while ((tape[1]:type) != void) ( tape.remove(1) )
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try keep_only(tape, tape.index_of(3)) )
+),
+# The same, found with `many`.
+clears := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (tape[3]:type) != void (
+            tape[0] = tape[3],
+            tape.is_constructed[0] = true,
+            while ((tape[1]:type) != void) ( tape.remove(1) )
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try keep_only(tape, (tape.many(3))[0]) )
+),
 # Hands its place on to `*`.
 by := type (
     parse_rank := static pub f64 72,
