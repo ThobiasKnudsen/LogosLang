@@ -1366,7 +1366,6 @@ pub fn run_message(e: &RunError) -> String {
         RunError::EmptyScope => "a scope with nothing in it has no value".into(),
         RunError::NotAScope(_) => "this node is not a scope".into(),
         RunError::OutOfMemory => "the allocator refused this alloc".into(),
-        RunError::NoDestructor(_) => "this place has no destructor to run".into(),
         RunError::NoWholeNumber => "a float that is not a number (NaN) or is infinite has no \
                                     whole number, so `lossy` cannot convert it into an integer \
                                     type"

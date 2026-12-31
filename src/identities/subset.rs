@@ -84,7 +84,8 @@ pub(crate) unsafe fn includes(types: &Core, a: DyadPtr, b: DyadPtr) -> Option<bo
     if !is_type(a) || !is_type(b) {
         return None;
     }
-    if a == b {
+    // A place of the type `own @dyad` takes and gives a `dyad`.
+    if a == b || a == super::pointer::placed_value(types, b) {
         return Some(true);
     }
     if is_pointer_type(a) && is_pointer_type(b) {

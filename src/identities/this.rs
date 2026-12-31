@@ -1005,24 +1005,6 @@ unsafe fn slot_in(rt: &Runtime, field: Field) -> Result<(*mut DyadPtr, usize), R
     }
 }
 
-/// Where a pointer field `read` reaches keeps its eight bytes: a plain record's own bytes, or
-/// the value of the node a slot holds; `None` while the slot is unwritten or the record is not
-/// there.
-///
-/// # Safety
-/// `read` must be a node `is_field_read` accepts, of a pointer field.
-pub(crate) unsafe fn pointer_bytes(
-    rt: &mut Runtime,
-    read: DyadPtr,
-) -> Result<Option<*mut u8>, RunError> {
-    let (owner, name) = (owner_of(rt.types(), read), field_binding_of(rt.types(), read));
-    Ok(match field_if_held(rt, dyad::value(read) as *const DyadPtr, owner, name)? {
-        None => None,
-        Some(Field::Bytes(bytes, ..)) => Some(bytes),
-        Some(Field::Slot(slot, _)) => (!(*slot).is_null()).then(|| dyad::value(*slot)),
-    })
-}
-
 /// Where the field `read` reaches lies: a node's slot, the node pointer it holds, or a plain
 /// record's bytes.
 ///
@@ -1036,7 +1018,9 @@ pub(crate) unsafe fn field_addr(rt: &mut Runtime, read: DyadPtr) -> Result<*mut 
     })
 }
 
-/// [`field_addr`], `None` where the record the field lies in is not there: its place holds none.
+/// Where the word an end takes out of the field `read` reaches lies: [`field_addr`], and for a
+/// pointer in a node's slot the bytes of the node that holds it. `None` where the record the field
+/// lies in is not there, its place holding none, or where such a slot is unwritten.
 ///
 /// # Safety
 /// As [`field_addr`].
@@ -1045,10 +1029,13 @@ pub(crate) unsafe fn held_field_addr(
     read: DyadPtr,
 ) -> Result<Option<*mut u8>, RunError> {
     let (owner, name) = (owner_of(rt.types(), read), field_binding_of(rt.types(), read));
-    Ok(field_if_held(rt, dyad::value(read) as *const DyadPtr, owner, name)?.map(|f| match f {
-        Field::Slot(slot, _) => slot as *mut u8,
-        Field::Bytes(bytes, ..) => bytes,
-    }))
+    let pointer = load_type(rt.types(), read).is_some_and(|t| super::numtype::is_pointer_type(t));
+    Ok(match field_if_held(rt, dyad::value(read) as *const DyadPtr, owner, name)? {
+        None => None,
+        Some(Field::Bytes(bytes, ..)) => Some(bytes),
+        Some(Field::Slot(slot, _)) if pointer => (!(*slot).is_null()).then(|| dyad::value(*slot)),
+        Some(Field::Slot(slot, _)) => Some(slot as *mut u8),
+    })
 }
 
 /// Placed, a field of the parse's own node that its `parse` filled is the node the field holds

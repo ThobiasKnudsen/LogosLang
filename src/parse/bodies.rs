@@ -204,6 +204,8 @@ enum Lines {
     List,
     /// A call's argument list, with its callee where the call knows it before it reads the list.
     Arguments(Option<DyadPtr>),
+    /// The element type of a list ([`Parser::is_element_type`]).
+    Element,
     /// A `{…}`'s lines, the scope itself the value: the record its names lay out, made by a line
     /// the parse keeps beside them (›`{ … }` outside text is a scope kept as a value, read with
     /// `.`‹ [[R374]]).
@@ -323,6 +325,8 @@ pub(super) struct OpenScope {
     tail: Option<(usize, Vec<DyadPtr>)>,
     /// A `( … )` a reader to its left may take as data, line by line, rather than as a scope.
     cell: bool,
+    /// Such a cell read as a list's element type ([`Parser::is_element_type`]).
+    pub(super) element: bool,
     /// In such a cell, the first line refused as a line of a scope, with where it starts: the
     /// refusal stands once the cell's line closes, unless a reader took the lines as data.
     held_back: Option<(usize, ParseError)>,
@@ -575,6 +579,12 @@ pub const EFFECT_UNSEEN: u64 = 2;
 /// The body makes a value whose end does what a caller sees, though it may hand that value on.
 pub const EFFECT_ENDS: u64 = 4;
 
+/// Whether `written`, the source of a type, has the word `own` in it, where one that names an
+/// owning `@T` by another name, as a list's `element_type` does, has not.
+pub(super) fn says_own(written: &str) -> bool {
+    written.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|word| word == "own")
+}
+
 /// Refuses a value a function hands on through a pointer result, `made` as `handed_ends` reads
 /// it, that the result does not say: a borrow under an owning `@T`, or, where the result is
 /// written (`written`, the source after `->`), a value made under a plain one. The result is read
@@ -592,9 +602,9 @@ unsafe fn check_handed(
     let Some(result) = PointerResult::of(types, output) else {
         return Ok(());
     };
-    let owns = !crate::identities::meta::destructor_of(result.pointer).is_null();
+    let owns = result.owns();
     match (made, written) {
-        (Some(false), Some(_)) if owns => Err(ParseError::OwnResultBorrows),
+        (Some(false), Some(text)) if owns && says_own(text) => Err(ParseError::OwnResultBorrows),
         (Some(false), None) if owns => Err(ParseError::RunReturnBorrows),
         (Some(true), Some(text)) if !owns => Err(match result.rewritten(types, text) {
             Some(owning) => ParseError::HandsOnMade(owning),
@@ -613,6 +623,12 @@ struct PointerResult {
 }
 
 impl PointerResult {
+    /// # Safety
+    /// `self` must be one [`PointerResult::of`] gave.
+    unsafe fn owns(&self) -> bool {
+        !crate::identities::meta::destructor_of(self.pointer).is_null()
+    }
+
     /// `output` read apart; `None` where it is no pointer and no `T!` of one.
     ///
     /// # Safety
@@ -1622,6 +1638,13 @@ impl<'a> Parser<'a> {
         };
         let source = self.cx.source;
         let result = source[result_at..self.cx.pos].trim_end();
+        // A result that gives a list's element of the type `own @dyad` gives a `dyad`.
+        let output = if says_own(result) {
+            output
+        } else {
+            // SAFETY: `output` is a type node from the store.
+            unsafe { crate::identities::pointer::placed_value(self.types, output) }
+        };
         let open = self.at_open();
         let end = self.cx.pos;
         Ok(FnHead {
@@ -1991,7 +2014,12 @@ impl<'a> Parser<'a> {
         };
 
         // SAFETY: `body`/`output` are valid dyads just built.
-        let body = unsafe { self.land_result(body, output)? };
+        let (body, into) = unsafe {
+            let copies = result.is_some_and(|t| !says_own(t))
+                && PointerResult::of(self.types, output).is_some_and(|r| r.owns());
+            let into = crate::identities::Lands { output, copies };
+            (self.land_result(body, into)?, into)
+        };
         // A type's `run` has no `->` to write `own` in, so over a pointer result its close writes
         // it: stand-in for P128.
         // SAFETY: `output` is the type the node was minted with, from the store.
@@ -2047,7 +2075,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `r.node` is a `return` node built in this body, not yet run; `ends` are
             // places the scopes it leaves hold.
             unsafe {
-                self.land_result(r.node, output)?;
+                self.land_result(r.node, into)?;
                 crate::identities::return_mod::set_ends(self.rt.store, self.types, r.node, &ends);
             }
         }
@@ -2087,7 +2115,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// `given`, a body or a `return`, its values landed in the result type `output`. The landing
+    /// `given`, a body or a `return`, its values landed `into` the result type. The landing
     /// refuses a plain address an owning result would take, and only a result has a way out to
     /// name: it can be written without `own`.
     ///
@@ -2096,9 +2124,9 @@ impl<'a> Parser<'a> {
     unsafe fn land_result(
         &mut self,
         given: DyadPtr,
-        output: DyadPtr,
+        into: crate::identities::Lands,
     ) -> Result<DyadPtr, ParseError> {
-        crate::identities::commit_fn_body(self.rt.store, self.types, given, output).map_err(|e| {
+        crate::identities::commit_fn_body(self.rt.store, self.types, given, into).map_err(|e| {
             match e {
                 ParseError::NonOwningIntoOwning => ParseError::OwnResultBorrows,
                 e => e,
@@ -3669,6 +3697,7 @@ impl<'a> Parser<'a> {
         let left = tape.at(-1).map(|c| c.start);
         let lines = match self.cx.open.last().and_then(|o| o.arguments_after) {
             Some((at, callee)) if left == Some(at) => Lines::Arguments(callee),
+            _ if self.is_element_type(tape) => Lines::Element,
             _ => Lines::Own,
         };
         self.cx.next_passes_out = self.starts_line(tape);
@@ -3740,6 +3769,7 @@ impl<'a> Parser<'a> {
             passes_out,
             lines_at: (passes_out && cell).then_some(self.cx.pos),
             cell,
+            element: lines == Lines::Element,
             kept,
             ..OpenScope::default()
         };

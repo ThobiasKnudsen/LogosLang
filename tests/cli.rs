@@ -16547,6 +16547,141 @@ const LISTS: &str =
                      bag := type ( n := pub mut i32, \
                      free := static pub fn () -> void ( print «freed {n}» ) )";
 
+/// `vec` and `array` take `own @T` as the element type: each element ends as a name of that type
+/// does, when it is written over and when the list ends, wherever the list is (›A `dyad` is typed
+/// like everything else, and `@T` needs only an address‹ [[R414]]).
+#[test]
+fn a_list_ends_what_its_elements_own_once() {
+    let defs = format!(
+        "{LISTS}, mk := fn (n := i32) -> own @i32 ( (alloc 1 of i32 n).value ), \
+         two := fn (n := i32) -> (vec (own @i32)) ( b := mut vec (own @i32) [mk(n)], \
+         b.append(mk(n + 1)), b )"
+    );
+    let rows = [
+        ("b := vec (own @i32) [mk(5), mk(6)], print «{b[0]@} {b[1]@}»", "5 6"),
+        ("b := mut vec (mut own @i32) [mk(5)], b[0] = mk(6), print «{b[0]@}»", "6"),
+        ("b := mut array (mut own @i32) [mk(5)], b[0] = mk(6), print «{b[0]@}»", "6"),
+        ("a := mk(5), b := mut vec (mut own @i32) [mk(1)], b[0] = a, print «{b[0]@} {a@}»", "5 5"),
+        ("a := mk(5), b := mut vec (mut own @i32) [mk(1)], b[0] = move a, print «{b[0]@}»", "5"),
+        ("b := mut vec (mut own @i32) [mk(5), mk(6)], b[0] = b[1], print «{b[0]@} {b[1]@}»", "6 6"),
+        ("b := vec (own @i32) [mk(5)], c := b, print «{b[0]@} {c[0]@}»", "5 5"),
+        ("b := vec (own @i32) [mk(5)], c := move b, print «{c[0]@}»", "5"),
+        ("b := two(5), print «{b[0]@} {b[1]@}»", "5 6"),
+        ("b := mut two(5), b = two(7), print «{b[0]@} {b[1]@}»", "7 8"),
+        (
+            "b := mut vec (own @i32) [], i := mut i32 0, \
+             while i < 20 ( b.append(mk(i)), i = i + 1 ), print «{b[0]@} {b[19]@} {b.size}»",
+            "0 19 20",
+        ),
+        ("b := vec (vec (own @i32)) [two(5)], c := b, print «{b[0][1]@} {c[0][0]@}»", "6 5"),
+        ("d := mut dyad ?, d = two(5), d = two(7), print «{d[0]@}»", "7"),
+        ("b := vec (own @mut i32) [(alloc 1 of mut i32 5).value], b[0]@ = 9, print «{b[0]@}»", "9"),
+        ("b := vec (own @i32) [mk(5)], x := b[0], print «{x@} {b[0]@}»", "5 5"),
+    ];
+    let cases = rows.map(|(body, want)| (format!("{defs}, {body}"), printed(want)));
+    let mut all = Vec::new();
+    for ((src, want), (body, _)) in cases.iter().zip(rows) {
+        all.push((src.clone(), want.as_str()));
+        all.push((format!("{defs}, f := fn () -> void ( {body} ), f()"), want.as_str()));
+    }
+    assert_runs_on_any_heap(&all);
+}
+
+/// A function over a list of owners gives the same compiled as interpreted.
+#[test]
+fn a_compiled_function_ends_the_owners_of_its_list_once() {
+    let defs = format!(
+        "{LISTS}, mk := fn (n := i32) -> own @i32 ( (alloc 1 of i32 n).value ), \
+         b := vec (own @i32) [mk(6)]"
+    );
+    let rows = [
+        ("f := fn (b := vec (own @i32)) -> i32 ( b[0]@ ), COMPILE print «{f(b)}»", "6"),
+        (
+            "f := fn (b := vec (own @i32)) -> i32 ( c := mut b, c.append(b[0]), c.append(c[0]), \
+             c.append(b[0]), c.append(b[0]), c.append(b[0]), c[4]@ ), COMPILE print «{f(b)}»",
+            "6",
+        ),
+    ];
+    assert_runs_compiled_or_not(&defs, &rows);
+}
+
+/// A result `@T` hands on the address a name or a field owns, never a copy (›A last value moves
+/// out‹ [[R66]]).
+#[test]
+fn a_plain_pointer_result_lends_what_its_owner_holds() {
+    let rows = [
+        ("f := fn () -> @i32 ( a ), COMPILE print «{f() == a}»", "true"),
+        ("f := fn () -> (@i32)! ( a ), COMPILE p := f() catch ( a ), print «{p == a}»", "true"),
+        (
+            "o := r (a), f := fn (o := r) -> @i32 ( return o.p ), COMPILE print «{f(o) == o.p}»",
+            "true",
+        ),
+    ];
+    let defs = "a := (alloc 1 of i32 5).value, r := type ( p := pub own @i32 ?, \
+                free := static pub fn () -> void ( p.free() ) )";
+    assert_runs_compiled_or_not(defs, &rows);
+}
+
+/// An `own @bag` ends its block and never runs `bag`'s `free`, as a name and as an element, and a
+/// `vec bag` runs it (›`free` is that slot's definition, not a rule of `alloc`‹ [[R56]]).
+#[test]
+fn an_owner_of_a_bag_ends_alike_as_a_name_and_as_an_element() {
+    let rows = [
+        ("a := (alloc 1 of bag (1)).value, print «end»", "end"),
+        ("b := vec (own @bag) [(alloc 1 of bag (1)).value], print «end»", "end"),
+        ("b := vec bag [bag (1)], print «end»", "end|freed 1"),
+    ];
+    let cases = rows.map(|(body, want)| (format!("{LISTS}, {body}"), printed(want)));
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+}
+
+/// A `vec (own @dyad)` ends each value its elements hold, as a `vec dyad` does (›A `dyad` is typed
+/// like everything else, and `@T` needs only an address‹ [[R414]]).
+#[test]
+fn a_list_of_owned_dyads_ends_what_they_hold() {
+    let rows = [
+        (
+            "b := mut vec (ELEM) [dyad (bag (1))], b.append(bag (2)), b.append(i32 4), \
+             print «{b.size} end»",
+            "freed 2|3 end|freed 1|freed 2",
+        ),
+        ("b := vec (ELEM) [dyad (i32 5)], print «{b[0]} {b[0]:type}»", "5 i32"),
+    ];
+    let mut cases = Vec::new();
+    for (body, want) in rows {
+        for elem in ["dyad", "own @dyad"] {
+            cases.push((format!("{LISTS}, {}", body.replace("ELEM", elem)), want));
+        }
+    }
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), printed(want))).collect();
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+}
+
+/// An element that owns takes only what owns, whatever the address is read out of (›Three
+/// fail-closed ownership rules, and `-> own @T`‹ [[R62]]); a map's value and a type's name do not
+/// say `own` yet.
+#[test]
+fn an_owning_element_refuses_a_plain_address() {
+    let owns = "this place owns what it holds, so what is assigned must own too";
+    let place = "`own` marks a hole";
+    let defs = format!("{LISTS}, n := i32 5, p := &n, d := dyad (&n)");
+    let mut cases = Vec::new();
+    for plain in ["&n", "p", "d"] {
+        for list in ["vec", "array"] {
+            cases.push((format!("{defs}, b := {list} (own @i32) [{plain}]"), owns));
+        }
+        let some = "[(alloc 1 of i32 1).value]";
+        cases.push((format!("{defs}, b := mut vec (own @i32) {some}, b.append({plain})"), owns));
+        cases.push((format!("{defs}, b := mut vec (mut own @i32) {some}, b[0] = {plain}"), owns));
+    }
+    cases.push((format!("{defs}, m := mut hashmap i32 -> (own @i32)"), place));
+    cases.push((format!("{defs}, t := type own @i32"), place));
+    let cases: Vec<_> = cases.iter().map(|(src, says)| (src.as_str(), *says)).collect();
+    assert_refused(&cases);
+}
+
 /// A `dyad` place ends the list it takes, or the value of a type with its own `parse`, when a write
 /// replaces it and when its life ends, as a name of that type does (›A `dyad ?` place is
 /// transparent: a placeholder for a new node of any type‹ [[R293]], ›A value owns what its elements

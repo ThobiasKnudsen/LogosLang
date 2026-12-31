@@ -1197,6 +1197,28 @@ impl<'a> Parser<'a> {
                 })
     }
 
+    /// Whether what stands at `tape`'s center is read as an element type: right of a type whose
+    /// `parse` is written in Logos and reads nothing to its left, as `vec` and `array` are, with
+    /// nothing but gate words and brackets between (›`move` is the act, `own` the gate word,
+    /// `free` the end‹ [[R58]]).
+    pub(crate) fn is_element_type(&self, tape: &ParsingTape) -> bool {
+        let mut left = (1..).map_while(|k| tape.at(-k));
+        let word = left.find(|c| c.constructed || !self.is_gate_word(self.cell_identity(c)));
+        let Some(word) = word else {
+            return std::ptr::eq(tape, self.cx.line_tape)
+                && self.cx.open.last().is_some_and(|o| o.element);
+        };
+        let id = self.cell_identity(word);
+        // SAFETY: a cell on the tape holds a dyad from the store.
+        let written = unsafe {
+            self.identity_head(id).is_some_and(|t| {
+                crate::identities::meta::is_record_type(t)
+                    && !crate::identities::meta::written_parse_of(t).is_null()
+            })
+        };
+        !word.constructed && written && !self.reads_left(id)
+    }
+
     /// [`Self::parse_next`] as the cell, its facts with it.
     pub(super) fn next_cell(&mut self) -> Option<Result<Cell, ParseError>> {
         loop {

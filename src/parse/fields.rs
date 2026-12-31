@@ -2347,6 +2347,12 @@ impl<'a> Parser<'a> {
             return Err(ParseError::UnsupportedOperands);
         }
         let types = self.types;
+        // The block an element owns is read where the element lies, not in a copy handed back.
+        let lhs = if crate::identities::drop_model::is_owning_place(types, lhs) {
+            crate::identities::read::on_path(self.rt.store, types, lhs).map_err(ParseError::Run)?
+        } else {
+            lhs
+        };
         if pointee == types.dyad_ {
             return Ok(crate::identities::dyad_place::build_pointed(self.rt.store, types, lhs));
         }

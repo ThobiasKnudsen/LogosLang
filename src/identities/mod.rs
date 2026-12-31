@@ -527,7 +527,6 @@ impl Core {
         op_leaves.free_ = dm.free_leaf;
         op_leaves.held_free_ = dm.held_free_leaf;
         op_leaves.instance_free_ = dm.instance_free_leaf;
-        op_leaves.field_free_ = dm.field_free_leaf;
         op_leaves.value_release_ = dm.value_release_leaf;
         op_leaves.teardown_ = dm.teardown_leaf;
         op_leaves.defer_ = dm.defer_leaf;
@@ -1385,8 +1384,7 @@ unsafe fn land_leaf(
             let lands = subset::includes(types, from, ty) == Some(true);
             // Landed, the value is known by the place's type, so only this sees that its own type
             // owns no block an owner could copy or free.
-            let owns = |t| drop_model::teardown_of_type(types, t) != drop_model::Teardown::Nothing;
-            if lands && owns(ty) && !owns(from) {
+            if lands && drop_model::owns_too_little(types, from, ty) {
                 return Err(ParseError::NonOwningIntoOwning);
             }
             lands
@@ -1830,6 +1828,15 @@ pub(crate) unsafe fn land_given(
     copy::taken(store, types, landed).map_err(ParseError::Run)
 }
 
+/// Where a body's value lands: the declared output type, and whether an owning `@T` the body only
+/// borrows is handed back as its copy, as where the result owns by a list's element type and not by
+/// a written `own`.
+#[derive(Clone, Copy)]
+pub(crate) struct Lands {
+    pub(crate) output: DyadPtr,
+    pub(crate) copies: bool,
+}
+
 /// Land every value a body gives, each of its lines' that give one, or a `return`'s, in the
 /// declared output type; a body that can end without one is refused (›A scope's value is what
 /// it evaluates to, and `return` is an optional early exit from the enclosing function‹
@@ -1841,7 +1848,7 @@ pub(crate) unsafe fn commit_fn_body(
     store: &mut Store,
     types: &Core,
     body: DyadPtr,
-    output: DyadPtr,
+    Lands { output, copies }: Lands,
 ) -> Result<DyadPtr, ParseError> {
     if read::place_layout(types, output).is_none() {
         return Ok(body);
@@ -1865,7 +1872,7 @@ pub(crate) unsafe fn commit_fn_body(
             return Ok(leaf);
         }
         let from = read::output_type(types, leaf);
-        let leaf = if numtype::is_pointer_type(from) {
+        let leaf = if numtype::is_pointer_type(from) && !copies {
             leaf
         } else {
             copy::taken(store, types, leaf).map_err(ParseError::Run)?

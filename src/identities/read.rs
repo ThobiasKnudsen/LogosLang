@@ -1813,6 +1813,19 @@ unsafe fn goes_on_in(types: &Core, at: DyadPtr) -> Option<DyadPtr> {
         .or_else(|| super::dyad_place::reaches_into(types, at))
 }
 
+/// Whether `place` is one a call finds, as `b[0]` is, which the value the call reads from still
+/// counts among its own.
+///
+/// # Safety
+/// `place` must be a reduced dyad from the store.
+pub(crate) unsafe fn found_by_call(types: &Core, place: DyadPtr) -> bool {
+    dyad::ty(place) == types.deref_
+        && matches!(
+            goes_on(types, types.through(super::pointer::deref_parts(place).0)),
+            Goes::Finds(_)
+        )
+}
+
 /// The node every word meets a place as: `node` itself, or for a call that ends in a
 /// dereference, that dereference, or for a field read through a `read` that gives `void!`, the
 /// field it reads, which runs no slot. `None` when `node` is no place.

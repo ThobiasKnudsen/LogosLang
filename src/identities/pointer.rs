@@ -225,6 +225,19 @@ pub(crate) unsafe fn is_dyad_place_type(types: &Core, t: DyadPtr) -> bool {
     super::drop_model::owning_pointee(t) == Some(types.dyad_)
 }
 
+/// What a place of type `t` gives when it is read, [`place_type`] read back: a `dyad` for the
+/// `own @dyad` a `dyad`'s place is of, `t` itself for any other.
+///
+/// # Safety
+/// `t` must be null or a type node from the store.
+pub(crate) unsafe fn placed_value(types: &Core, t: DyadPtr) -> DyadPtr {
+    if is_dyad_place_type(types, t) {
+        types.dyad_
+    } else {
+        t
+    }
+}
+
 /// What a pointer to a value of type `t` points at: `t` without its `offset N`, which says where
 /// the value lies in its holder, so `@ offset 32 i32` is `@ i32` and `&` of a field at any byte
 /// gives one type (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and
@@ -460,7 +473,7 @@ pub(crate) unsafe fn build_field_deref(
 ) -> DyadPtr {
     let off_node =
         store.alloc_blob(types.numtypes[NumType::U64 as usize], &(offset as u64).to_ne_bytes());
-    let gives = if is_dyad_place_type(types, pointee) { types.dyad_ } else { pointee };
+    let gives = placed_value(types, pointee);
     let words = [ptr_expr, pointee, off_node, field, types.ops.deref_, gives];
     store.alloc_words(types.deref_, &words)
 }

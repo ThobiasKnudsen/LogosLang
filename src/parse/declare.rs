@@ -2150,6 +2150,14 @@ impl<'a> Parser<'a> {
             {
                 return Ok((crate::identities::this::empty_node(self.rt.store, under), gates));
             }
+            // A place of a list's element type `own @dyad` is a `dyad`'s.
+            let placed = crate::identities::pointer::placed_value(types, under);
+            let t = if placed == under {
+                t
+            } else {
+                gate::gated(self.rt.store, types, gates, placed).map_err(ParseError::Run)?
+            };
+            let under = placed;
             // The valueless marker `[T][null]`: the name `:=` gives it is laid out at the type's
             // width by the reading rule, so allocation and read cannot disagree.
             let placeless =
