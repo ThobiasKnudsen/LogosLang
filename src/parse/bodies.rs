@@ -1991,8 +1991,7 @@ impl<'a> Parser<'a> {
         };
 
         // SAFETY: `body`/`output` are valid dyads just built.
-        let body =
-            unsafe { crate::identities::commit_fn_body(self.rt.store, self.types, body, output)? };
+        let body = unsafe { self.land_result(body, output)? };
         // A type's `run` has no `->` to write `own` in, so over a pointer result its close writes
         // it: stand-in for P128.
         // SAFETY: `output` is the type the node was minted with, from the store.
@@ -2048,7 +2047,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `r.node` is a `return` node built in this body, not yet run; `ends` are
             // places the scopes it leaves hold.
             unsafe {
-                crate::identities::commit_fn_body(self.rt.store, self.types, r.node, output)?;
+                self.land_result(r.node, output)?;
                 crate::identities::return_mod::set_ends(self.rt.store, self.types, r.node, &ends);
             }
         }
@@ -2086,6 +2085,25 @@ impl<'a> Parser<'a> {
                 .map_err(ParseError::Run)?;
         dyad::set_ty(node, signature);
         Ok(())
+    }
+
+    /// `given`, a body or a `return`, its values landed in the result type `output`. The landing
+    /// refuses a plain address an owning result would take, and only a result has a way out to
+    /// name: it can be written without `own`.
+    ///
+    /// # Safety
+    /// As [`crate::identities::commit_fn_body`].
+    unsafe fn land_result(
+        &mut self,
+        given: DyadPtr,
+        output: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        crate::identities::commit_fn_body(self.rt.store, self.types, given, output).map_err(|e| {
+            match e {
+                ParseError::NonOwningIntoOwning => ParseError::OwnResultBorrows,
+                e => e,
+            }
+        })
     }
 
     /// A `return` just built, its word at `at`, written only inside a function: it leaves
@@ -2596,8 +2614,8 @@ impl<'a> Parser<'a> {
 
     /// `arm`, read at `at`, each node that gives its value landed in `ty`, as a function's result
     /// lands in its `->` type; every path through it gives one or leaves. A line held for the run
-    /// and a `dyad` the arm only borrows land in a pointer that only lends, whether `ty` owns or
-    /// not: no copy stands in for a pointer the line borrows, so who owns it would show only when it
+    /// and a value the arm only borrows land in a pointer that only lends, whether `ty` owns or
+    /// not: no copy stands in for a pointer the arm borrows, so who owns it would show only when it
     /// runs.
     fn land_arm(&mut self, arm: DyadPtr, ty: DyadPtr, at: usize) -> Result<DyadPtr, ParseError> {
         use crate::identities::{drop_model, numtype, pointer, waiting};
@@ -2617,8 +2635,7 @@ impl<'a> Parser<'a> {
                 if dyad::ty(leaf) == types.waiting.line {
                     return Ok(leaf);
                 }
-                let borrows = crate::identities::read::output_type(types, leaf) == types.dyad_
-                    && drop_model::teardown_of(types, leaf) == drop_model::Teardown::Nothing;
+                let borrows = drop_model::teardown_of(types, leaf) == drop_model::Teardown::Nothing;
                 let into = if borrows { held_into } else { ty };
                 crate::identities::land(store, types, leaf, into)
             })
