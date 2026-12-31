@@ -1913,14 +1913,14 @@ unsafe fn makes_past(
         past.more |= super::dyad_place::read_at_run(types, read);
         past.more |= dyad::ty(read) == types.waiting.line;
         let handed = moved_out_via(types, at, Reach::Once(&known), &mut |_, _| {});
-        if let (Handed::Moved(_), Fate::Not | Fate::Moved) = (handed, ran.taken) {
-            if teardown_of_type(types, held_type(types, at)) != Teardown::Nothing {
-                let maker = crate::binding::maker(types, at);
-                if ran.taken == Fate::Not {
-                    made.push(maker);
-                } else {
-                    moved.insert(maker);
-                }
+        if let Handed::Moved(_) = handed {
+            let maker = crate::binding::maker(types, at);
+            if ran.taken == Fate::Moved {
+                moved.insert(maker);
+            } else if ran.taken == Fate::Not
+                && teardown_of_type(types, held_type(types, at)) != Teardown::Nothing
+            {
+                made.push(maker);
             }
         }
         let moves = matches!(handed, Handed::Moved(_));
@@ -2132,6 +2132,9 @@ thread_local! {
         const { std::cell::Cell::new(0) };
     /// How many nodes [`makes`] read on this thread.
     pub(crate) static MAKES_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread asked what ends a value of a type ([`teardown_of_type`]).
+    pub(crate) static TEARDOWNS_ASKED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// What `node` hands on when it runs, `visit` given each node it reads on the way, as far as
@@ -2320,20 +2323,24 @@ pub(crate) unsafe fn kept_parts(
     t: DyadPtr,
     at: Option<*const u8>,
 ) -> Option<Vec<(DyadPtr, DyadPtr)>> {
-    let every = || super::copy::fields(t).collect::<Vec<_>>();
-    if super::instance::keeps_scope(types, t) {
-        return Some(every());
-    }
-    if !super::union::is_union(types, t) {
+    if !keeps_parts(types, t) {
         return None;
     }
-    let parts = every();
+    let parts: Vec<_> = super::copy::fields(t).collect();
     Some(match at {
-        None => parts,
-        Some(at) => {
+        Some(at) if super::union::is_union(types, t) => {
             super::union::held(at).and_then(|k| parts.get(k).copied()).into_iter().collect()
         }
+        _ => parts,
     })
+}
+
+/// Whether a value of `t` ends itself what the parts [`kept_parts`] gives own.
+///
+/// # Safety
+/// `t` must be null or a type node from the store.
+pub(crate) unsafe fn keeps_parts(types: &Core, t: DyadPtr) -> bool {
+    super::instance::keeps_scope(types, t) || super::union::is_union(types, t)
 }
 
 /// # Safety
@@ -2383,6 +2390,8 @@ unsafe fn made_end_via(types: &Core, value: DyadPtr, reach: Reach<'_>) -> Teardo
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
+    #[cfg(test)]
+    TEARDOWNS_ASKED.with(|n| n.set(n.get() + 1));
     if t.is_null() {
         return Teardown::Nothing;
     }
@@ -2393,8 +2402,9 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
     if let Some(pointee) = owning_pointee(t) {
         return Teardown::Block(pointee);
     }
-    let parts = kept_parts(types, t, None).unwrap_or_default();
-    if parts.iter().any(|&(_, part)| teardown_of_type(types, part) != Teardown::Nothing) {
+    // SAFETY: a part's type is a type node from the store.
+    let ends = |(_, part)| unsafe { teardown_of_type(types, part) } != Teardown::Nothing;
+    if keeps_parts(types, t) && super::copy::fields(t).any(ends) {
         return Teardown::Parts(t);
     }
     // A record whose node runs is a call, which leaves no value of its own to end.

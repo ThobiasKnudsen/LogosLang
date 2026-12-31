@@ -94,28 +94,26 @@ pub(crate) unsafe fn needs_owner(types: &Core, ty: DyadPtr) -> bool {
 /// # Safety
 /// `ty` must be null or a type node from the store.
 unsafe fn owned(types: &Core, ty: DyadPtr) -> Option<Owned> {
-    if super::hashmap::is_hashmap(types, ty) {
-        return Some(Owned::Map(ty));
-    }
-    match teardown_of_type(types, ty) {
-        Teardown::Block(pointee) => Some(Owned::Block(pointee)),
-        Teardown::Node(_) => Some(Owned::Node(ty)),
-        Teardown::Behind(t) => Some(Owned::Behind(t)),
-        Teardown::Parts(t) => Some(Owned::Record(t)),
-        // A `dyad ?` place copies the node it holds itself.
-        Teardown::Dyad | Teardown::Nothing => None,
-    }
+    // A `dyad ?` place copies the node it holds itself.
+    cell_owned(types, ty).filter(|owned| !matches!(owned, Owned::Dyad))
 }
 
 /// What a cell a pointer to `pointee` points at owns: what a value of `pointee` does, and a
 /// `dyad` the node it holds.
 ///
 /// # Safety
-/// `pointee` must be a type node from the store.
+/// `pointee` must be null or a type node from the store.
 unsafe fn cell_owned(types: &Core, pointee: DyadPtr) -> Option<Owned> {
+    if super::hashmap::is_hashmap(types, pointee) {
+        return Some(Owned::Map(pointee));
+    }
     match teardown_of_type(types, pointee) {
+        Teardown::Block(pointee) => Some(Owned::Block(pointee)),
+        Teardown::Node(_) => Some(Owned::Node(pointee)),
+        Teardown::Behind(t) => Some(Owned::Behind(t)),
+        Teardown::Parts(t) => Some(Owned::Record(t)),
         Teardown::Dyad => Some(Owned::Dyad),
-        _ => owned(types, pointee),
+        Teardown::Nothing => None,
     }
 }
 
@@ -139,12 +137,10 @@ pub(crate) unsafe fn cell_owns(types: &Core, pointee: DyadPtr) -> bool {
 /// type, from the store.
 unsafe fn field_owned(types: &Core, binding: DyadPtr, ty: DyadPtr) -> Option<Owned> {
     let owner = Binding::read(binding).frame;
-    if let Teardown::Parts(_) = teardown_of_type(types, owner) {
-        if let Teardown::Dyad = teardown_of_type(types, ty) {
-            return Some(Owned::Dyad);
-        }
+    match cell_owned(types, ty) {
+        Some(Owned::Dyad) if !super::drop_model::keeps_parts(types, owner) => None,
+        owned => owned,
     }
-    owned(types, ty)
 }
 
 /// Whether field `binding` holds a value its holder must free, as [`needs_owner`] says of a value.

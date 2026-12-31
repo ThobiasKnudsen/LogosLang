@@ -69,7 +69,10 @@ impl Outside {
         types: &Core,
         mut parts: Vec<Rc<Outside>>,
     ) -> Rc<Outside> {
-        parts.retain(|part| !part.uses.is_empty());
+        // Fields of one type share one answer (›Reading a program takes time in step with its size;
+        // no walk runs once per path‹ [[R170]]).
+        let mut asked = HashSet::new();
+        parts.retain(|part| !part.uses.is_empty() && asked.insert(Rc::as_ptr(part)));
         if parts.len() == 1 {
             return parts.remove(0);
         }

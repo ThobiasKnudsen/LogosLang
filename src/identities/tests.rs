@@ -9229,6 +9229,79 @@ fn what_a_chain_of_else_if_does_is_asked_of_each_arm_once() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// each arm of an `else if` chain gives is asked a bounded number of times where the arms make
+/// values that own something, whoever takes the chain's value and whether an arm waits. Each run
+/// on a thread of its own.
+#[test]
+fn what_a_chain_of_else_if_makes_is_asked_of_each_arm_once() {
+    let start = "t := mut type i32, k := mut i32 1, \
+                 bag := type ( n := pub mut i32, free := static pub fn () -> void ( n = 9 ) )";
+    let given = "h := fn () -> bag ( {} ), z := h(), z.n";
+    let default = "u := type ( z := pub {}, free := static pub fn () -> void ( z.free() ) ), \
+                   v := u, v.z.n";
+    let programs = [
+        (given, "bag(i32 1)"),
+        (given, "bag(t 1)"),
+        ("z := mut {}, z.n", "bag(i32 1)"),
+        (default, "bag(i32 1)"),
+    ];
+    for (place, arm) in programs {
+        let [few, many] = [50, 400].map(|arms| {
+            let chain =
+                format!("{}( bag(i32 1) )", format!("if k == 0 ( {arm} ) else ").repeat(arms));
+            let src = format!("{start}, {}", place.replace("{}", &chain));
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                super::drop_model::TEARDOWNS_ASKED.with(|n| n.get())
+            })
+        });
+        let shown = format!("{place}, {arm}: {few} asked at 50 arms, {many} at 400");
+        assert!(few > 0 && many - few <= 128 * (400 - 50), "{shown}");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a type's defaults do is noted once for all the fields of that type. Each run on a thread of its
+/// own.
+#[test]
+fn what_a_types_defaults_do_is_noted_once_for_its_fields() {
+    let [few, many] = [10, 50].map(|fields| {
+        let names: String = (0..50).map(|i| format!("k{i} := mut i32 1, ")).collect();
+        let defaults: String = (0..50).map(|i| format!("a{i} := pub i32 k{i}, ")).collect();
+        let fields: String = (0..fields).map(|i| format!("f{i} := pub t, ")).collect();
+        let src = format!("{names}t := type ( {defaults}), u := type ( {fields}), v := u, v.f0.a0");
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 1, "{src}");
+            super::default::DEFAULT_STEPS.with(|n| n.get())
+        })
+    });
+    assert!(few > 0 && many - few <= 8 * (50 - 10), "{few} noted at 10 fields, {many} at 50");
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a field owns is asked without going over the other fields of its record, where a value of it is
+/// made. Each run on a thread of its own.
+#[test]
+fn what_a_field_owns_is_asked_of_that_field_alone() {
+    let bag = "bag := type ( x := pub i32, free := static pub fn () -> void ( ) )";
+    for last in ["i32 1", "bag (1)", "mut dyad i32 1"] {
+        let [few, many] = [50, 400].map(|names| {
+            let each = |value: &str, name: &str| -> String {
+                (0..names).map(|i| format!("{name}{i} := pub {value}, ")).collect()
+            };
+            let (plain, last) = (each("i32 1", "a"), each(last, "b"));
+            let src = format!("{bag}, w := {{ {plain}{last}c := pub i32 1 }}, w.c");
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                super::drop_model::TEARDOWNS_ASKED.with(|n| n.get())
+            })
+        });
+        let shown = format!("{last}: {few} asked at 50 names, {many} at 400");
+        assert!(few > 0 && many - few <= 128 * (400 - 50), "{shown}");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
 /// a type starts with is kept, so a chain of types that each hold two of the one before goes over
 /// each type's fields once, whatever number of paths lead to it, and a pass of a loop over none.
 /// Each run on a thread of its own.

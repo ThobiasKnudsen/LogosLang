@@ -102,6 +102,8 @@ pub(crate) enum First {
         behind: bool,
         parts: Vec<Part>,
         outside: Rc<Outside>,
+        /// Whether a default gives one of its fields a value that owns something.
+        owns: bool,
     },
 }
 
@@ -373,7 +375,8 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
         // SAFETY: each part is an answer of this read.
         let each = parts.iter().map(|p| unsafe { p.start.outside(starts, types) });
         let outside = Outside::of_all(starts, types, each.collect());
-        First::Record { t, behind, parts, outside }
+        let owns = parts.iter().any(|p| p.owns);
+        First::Record { t, behind, parts, outside, owns }
     };
     Start { unused, first }
 }
@@ -392,7 +395,7 @@ unsafe fn parts_of(starts: &Starts, types: &Core, t: DyadPtr) -> Vec<Part> {
             First::Default(_) => true,
             // No default of a node owns anything ([`owned_by_a_node`]).
             First::Node(_) => false,
-            First::Record { parts, .. } => parts.iter().any(|p| p.owns),
+            First::Record { owns, .. } => *owns,
         };
         let needs = copy::field_needs_owner(types, binding);
         Part {
