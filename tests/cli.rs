@@ -43380,11 +43380,16 @@ fn a_part_known_only_at_run_that_owns_memory_is_freed_once() {
         ),
         ("( for k in 0..n ( bag(3) ), a )", "1|free 1|free 1|3|free 3|free 1"),
     ] {
-        let src = format!(
-            "{bag}, f := fn (a := dyad, n := i32) -> void ( x := {parts}, print «{{x.n}}» ), \
-             f(bag(1), 0), f(bag(1), 1)"
-        );
-        cases.push((src, printed(want)));
+        for body in [
+            format!("x := {parts}, print «{{x.n}}»"),
+            format!("x := dyad ({parts}), print «{{x.n}}»"),
+        ] {
+            let src = format!(
+                "{bag}, f := fn (a := dyad, n := i32) -> void ( {body} ), \
+                 f(bag(1), 0), f(bag(1), 1)"
+            );
+            cases.push((src, printed(want)));
+        }
     }
     for result in ["bag", "dyad"] {
         for body in ["if n == 0 ( a ) else ( bag(3) )", "return if n == 0 ( a ) else ( bag(3) )"] {
@@ -43415,6 +43420,35 @@ fn a_part_known_only_at_run_that_owns_memory_is_freed_once() {
          f(false), f(true)"
     ));
     assert_eq!((code, stdout), (Some(1), printed("3|free 3|free bog 2")), "{stderr}");
+}
+
+/// `dyad (v)` takes either arm of an `if`, a new node of the type of the arm that runs (›`if`
+/// reads its own right side‹ [[R264]]).
+#[test]
+fn dyad_over_an_if_of_two_types_takes_either_arm() {
+    let defs = "c := true, e := false";
+    let mut cases = Vec::new();
+    for (flag, want) in [("c", "i32 1\n"), ("e", "i64 2\n")] {
+        for d in ["dyad (if FLAG (i32 1) else (i64 2))", "dyad if FLAG (i32 1) else (i64 2)"] {
+            let d = d.replace("FLAG", flag);
+            cases.push((format!("{defs}, d := {d}, print «{{d:type}} {{d}}»"), want));
+        }
+    }
+    let f = "f := fn (n := i32) -> dyad ( dyad (if n > 0 ( i32 1 ) else ( i64 2 )) )";
+    for compiled in ["", "f.compile(), "] {
+        cases.push((format!("{f}, {compiled}print «{{f(1)}} {{f(0)}}»"), "1 2\n"));
+    }
+    for (arm, want) in [("a", "1 true\n2 false\n"), ("a + 1", "2 true\n2 false\n")] {
+        cases.push((
+            format!(
+                "f := fn (a := dyad, n := i32) -> void ( \
+                 x := dyad (if n > 0 ( {arm} ) else ( i64 2 )), \
+                 print «{{x}} {{x:type == i32}}» ), f(i32 1, 1), f(i32 1, 0)"
+            ),
+            want,
+        ));
+    }
+    assert_runs(&cases);
 }
 
 /// `dyad` over a binding a path reached holds a copy of the binding, whatever the name declares,
@@ -43476,15 +43510,6 @@ fn dyad_over_a_binding_or_an_if_of_nodes_holds_the_node() {
         ),
     ]);
     assert_runs(&cases);
-    let later = "which type this is is known only when the program runs, and this needs it now";
-    assert_refused(&[
-        ("c := true, d := dyad if c (i32 1) else (i64 2), d", later),
-        (
-            "f := fn (c := bool) -> void ( d := dyad if c (i32 1) else (i64 2), print «{d}» ), \
-             f(true)",
-            later,
-        ),
-    ]);
 }
 
 /// `.` and `.:dyad` read a node a path reached, and a name or a `dyad ?` place bound to one, with
