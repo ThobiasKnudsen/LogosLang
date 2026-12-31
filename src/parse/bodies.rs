@@ -1990,9 +1990,6 @@ impl<'a> Parser<'a> {
             None => body,
         };
 
-        // SAFETY: `body`/`output` are valid dyads just built.
-        let body =
-            unsafe { crate::identities::commit_fn_body(self.rt.store, self.types, body, output)? };
         // A type's `run` has no `->` to write `own` in, so over a pointer result its close writes
         // it: stand-in for P128.
         // SAFETY: `output` is the type the node was minted with, from the store.
@@ -2024,6 +2021,9 @@ impl<'a> Parser<'a> {
             unsafe { check_handed(self.types, result_type, result, r.made) }
                 .map_err(|e| self.fail_at(r.at, e))?;
         }
+        // SAFETY: `body`/`output` are valid dyads just built.
+        let body =
+            unsafe { crate::identities::commit_fn_body(self.rt.store, self.types, body, output)? };
         {
             use crate::identities::drop_model::hands_on_received;
             let places = &self.places;
@@ -2596,8 +2596,8 @@ impl<'a> Parser<'a> {
 
     /// `arm`, read at `at`, each node that gives its value landed in `ty`, as a function's result
     /// lands in its `->` type; every path through it gives one or leaves. A line held for the run
-    /// and a `dyad` the arm only borrows land in a pointer that only lends, whether `ty` owns or
-    /// not: no copy stands in for a pointer the line borrows, so who owns it would show only when it
+    /// and a value the arm only borrows land in a pointer that only lends, whether `ty` owns or
+    /// not: no copy stands in for a pointer the arm borrows, so who owns it would show only when it
     /// runs.
     fn land_arm(&mut self, arm: DyadPtr, ty: DyadPtr, at: usize) -> Result<DyadPtr, ParseError> {
         use crate::identities::{drop_model, numtype, pointer, waiting};
@@ -2617,8 +2617,7 @@ impl<'a> Parser<'a> {
                 if dyad::ty(leaf) == types.waiting.line {
                     return Ok(leaf);
                 }
-                let borrows = crate::identities::read::output_type(types, leaf) == types.dyad_
-                    && drop_model::teardown_of(types, leaf) == drop_model::Teardown::Nothing;
+                let borrows = drop_model::teardown_of(types, leaf) == drop_model::Teardown::Nothing;
                 let into = if borrows { held_into } else { ty };
                 crate::identities::land(store, types, leaf, into)
             })
