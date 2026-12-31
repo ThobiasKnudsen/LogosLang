@@ -16729,6 +16729,23 @@ fn an_owning_element_refuses_a_plain_address() {
     assert_refused(&cases);
 }
 
+/// `move` takes nothing out of a list: an owner's element is refused as a `bag`'s is.
+#[test]
+fn an_owned_element_is_not_moved_out_of_its_list() {
+    let refused = "moving out of a field or cell that owns nothing is not in the seed yet";
+    let mk = "mk := fn (n := i32) -> own @i32 ( (alloc 1 of i32 n).value )";
+    let mut cases = Vec::new();
+    for list in ["vec", "array"] {
+        for (elem, values) in [("own @i32", "mk(1), mk(2)"), ("bag", "bag (1), bag (2)")] {
+            cases.push(format!(
+                "{LISTS}, {mk}, b := mut {list} (mut {elem}) [{values}], x := move b[0]"
+            ));
+        }
+    }
+    let cases: Vec<_> = cases.iter().map(|src| (src.as_str(), refused)).collect();
+    assert_refused(&cases);
+}
+
 /// A `dyad` place ends the list it takes, or the value of a type with its own `parse`, when a write
 /// replaces it and when its life ends, as a name of that type does (›A `dyad ?` place is
 /// transparent: a placeholder for a new node of any type‹ [[R293]], ›A value owns what its elements
