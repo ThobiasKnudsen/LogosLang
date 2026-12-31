@@ -42141,6 +42141,34 @@ fn a_field_of_a_type_with_a_parse_is_written_as_a_plain_record_s_is() {
     assert_runs_on_any_heap(&[(program(""), &want), (program(parse), &want)]);
 }
 
+/// A list written into a field out of a `dyad` is the field's own: the end of the place that held
+/// it ends the place's list alone (›A field whose type fills `free` owns what it holds; one that
+/// only borrows is written `@t ?`‹ [[R68]]).
+#[test]
+fn a_field_of_a_type_with_a_parse_takes_its_own_list_out_of_a_dyad() {
+    let program = |parse: &str, in_fn: bool| {
+        let body = "d := mut dyad ?, d = vec bag [bag (7)], v := mut tn, v.p = d, \
+                    print «written», d = i32 3, print «{v.p[0].n}»";
+        let body = match in_fn {
+            true => format!("f := fn () -> void ( {body} ), f()"),
+            false => body.to_string(),
+        };
+        format!(
+            "{PRINTING_BAG}, tn := type ( p := pub mut vec bag, \
+             free := static pub fn () -> void ( p.free() ){parse} ), {body}"
+        )
+    };
+    let parse = ", parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape.is_constructed[0] = true )";
+    let want = "written\nfreed 7\n7\nfreed 7\n";
+    assert_runs_on_any_heap(&[
+        (program("", false), want),
+        (program("", true), want),
+        (program(parse, false), want),
+        (program(parse, true), want),
+    ]);
+}
+
 /// A field no line has written starts with what its type starts with, on both tiers: a record's
 /// defaults and the empty map, written part by part as a plain record's are, each value its own
 /// (›A value of several fields is filled one field at a time‹ [[R105]]).
