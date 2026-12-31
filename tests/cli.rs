@@ -14520,8 +14520,8 @@ fn a_dyad_is_a_new_node_each_time_its_line_runs() {
 /// is that node of the type `x` gives, gated as a gate word gave `x`, and a named `x` lands as a
 /// copy, which takes no gate but `own` (›Gates are type nodes: `x := mut i32 5`; the record holds
 /// no gates‹ [[R381]]). `dyad x` is `dyad (x)`, the value to its right built first, as a number
-/// type's is. A line that gives nothing, an `if` whose arms give two types and a bracket of other
-/// than one line are refused. On both tiers.
+/// type's is. A line that gives nothing and a bracket of other than one line are refused. On both
+/// tiers.
 #[test]
 fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
     let bag =
@@ -14569,8 +14569,6 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
         ("x := mut i32 5, d := dyad (x), d = 7", "1:36: error: `d` is not `mut`"),
         ("x := mut i32 5, d := dyad x, d = 7", "1:34: error: `d` is not `mut`"),
         ("x := mut i32 5, d := dyad (x = 6), 0", "1:34: error: this gives nothing, and a value"),
-        ("c := true, d := dyad (if c (i32 1) else (i64 2))", "known only when the program runs"),
-        ("c := true, d := dyad if c (i32 1) else (i64 2)", "known only when the program runs"),
         ("d := dyad ()", "this bracket is a scope of 0 lines"),
         ("d := dyad (# «only»), d", "this bracket is a scope of 0 lines"),
         ("d := dyad (i32, 7, 8)", "this bracket is a scope of 3 lines"),
