@@ -111,6 +111,24 @@ plants := type (
         try tape.tape@.set_parsed_at(tape.origin, true)
     )
 ),
+# The same, and then looks at what stands to its right.
+sows := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        tape[-1] = soon,
+        tape.is_constructed[-1] = false,
+        tape.is_constructed[0] = true,
+        seen := (tape[1]:type) == void
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        left := tape.index_of(-1),
+        try tape.tape@.set_dyad_at(left, lexed(«soon»)),
+        try tape.tape@.set_parsed_at(left, false),
+        try tape.tape@.set_parsed_at(tape.origin, true),
+        seen := tape.index_of(1)
+    )
+),
 # Takes the value two to its left and itself off the tape, also where a read ahead lexes it.
 reaches := type (
     parse_rank := static pub f64 96,

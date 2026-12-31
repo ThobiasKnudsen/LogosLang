@@ -203,29 +203,11 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
         lazy: bool,
     ) -> Result<Option<Boundary>, ParseError> {
-        let Some((mut cell, start)) = self.lex_cell(tape)? else {
+        let Some((cell, start)) = self.lex_cell(tape)? else {
             return Ok(Some(Boundary::Eof));
         };
-        if !cell.constructed && !self.after_tight_read(tape) {
-            if self.reads_result_place(&cell) {
-                cell.set_node(self.result_place(start)?);
-            } else {
-                let next = self.peek_token().map(|(id, _)| id);
-                let field = self.own_field(&cell, next);
-                if field.is_err() {
-                    self.cx.pos = start;
-                }
-                if field? {
-                    // Left unbuilt, as a name is, so a value whose type has a parse wakes it:
-                    // `items[1]`.
-                    let name = cell.spelling().trim_start_matches('.');
-                    cell.set_node(self.this_field(name, start)?);
-                }
-            }
-        }
         let id = self.cell_identity(&cell);
         if !cell.constructed {
-            self.check_unwritten(&cell)?;
             if let Some(boundary) = self.boundary_of(id) {
                 self.cx.pos = start;
                 return Ok(Some(boundary));
@@ -248,9 +230,6 @@ impl<'a> Parser<'a> {
         }
         tape.push(cell);
         tape.segment.last_lexed = Some(cell.start);
-        if !cell.constructed && id == self.types.try_.try_ {
-            self.open_try(cell.start);
-        }
         if !cell.constructed {
             if let Some(construct) = self.ctor_of(id) {
                 let prec = self.precedence_of_cell(id);
@@ -2065,9 +2044,16 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// As `mint_host`; `cell` lexed from a text that outlives this call.
-    unsafe fn word_host(parser: *mut (), cell: Cell) -> Result<DyadPtr, crate::run::RunError> {
+    unsafe fn word_host(
+        parser: *mut (),
+        number: u32,
+        cell: Cell,
+    ) -> Result<Option<DyadPtr>, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.word_node(cell).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+        let node = p.word_node(cell).map_err(|e| crate::run::RunError::Parse(Box::new(e)))?;
+        // SAFETY: `node` is the dyad just lexed.
+        let comment = unsafe { crate::identities::numtype::is_comment_type(dyad::ty(node)) };
+        Ok((!comment || !p.comment_in_logos(number, node)).then_some(node))
     }
 
     /// The runtime's way back into the parser running it:

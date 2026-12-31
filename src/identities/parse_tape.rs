@@ -5,13 +5,14 @@
 //! identities/scope.logos reads, and the one `parse` every word built in Rust shares there.
 
 use crate::dyad::DyadPtr;
-use crate::parse::{Beside, LogosStep};
+use crate::parse::{Beside, LogosStep, Stands};
 use crate::run::{RunError, Runtime};
 
-/// Finds in `section`, identities/parse_tape.logos's, the `parse` every word built in Rust shares.
+/// Finds in `section`, identities/parse_tape.logos's, the `parse` every word built in Rust shares,
+/// and what gives Rust the word before a place.
 ///
 /// # Errors
-/// Where the file declares no such function, what it lacks.
+/// Where the file declares no such functions, what it lacks.
 #[cfg(test)]
 pub(super) fn read(
     _: &mut crate::store::Store,
@@ -20,6 +21,7 @@ pub(super) fn read(
     section: DyadPtr,
 ) -> Result<(), String> {
     core.parse_in_rust.set(super::carried::function_in(trie, section, "parse_in_rust")?);
+    core.word_before.set(super::carried::function_in(trie, section, "_word_before")?);
     Ok(())
 }
 
@@ -81,6 +83,21 @@ pub(super) unsafe fn parse_word(rt: &mut Runtime, args: &[i64]) -> Result<i64, R
     }
     // SAFETY: the caller's contract.
     unsafe { rt.logos_step(LogosStep::Word { word: word as DyadPtr, beside }) }
+}
+
+/// `(stands := @mut _stands) -> void`: the next word of the line that the last `parse` left standing
+/// for something else, written into `stands`.
+///
+/// # Safety
+/// `stands` must be null or the address of a live `_stands`.
+pub(super) unsafe fn stands(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., stands] = args else { panic!("one word, got {}", args.len()) };
+    let stands = stands as *mut Stands;
+    if stands.is_null() {
+        return Err(RunError::NullPointer);
+    }
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(LogosStep::Stands(stands)) }
 }
 
 /// `(d := @dyad) -> bool`: whether `d` is no place of type `type` or `dyad` that holds nothing yet,

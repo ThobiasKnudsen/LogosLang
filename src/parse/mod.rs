@@ -54,7 +54,7 @@ pub(crate) use operands::TapeRead;
 #[cfg(test)]
 pub(crate) use operands::GROUP_WALKS;
 pub use quotes::*;
-pub(crate) use read_in_logos::{Beside, LogosStep};
+pub(crate) use read_in_logos::{Beside, LogosStep, Stands};
 #[cfg(test)]
 pub(crate) use read_in_logos::{LAST_READ, READ_BY};
 pub use scopes::*;
@@ -298,6 +298,8 @@ struct Context<'a> {
     /// The tape the innermost scope's line being read is built on, compared by address only: a
     /// reader's right side is built on a tape of its own.
     line_tape: *const tape::ParsingTape,
+    /// What `line_tape` holds of a line identities/scope.logos reads; `None` for any other.
+    in_logos: Option<Box<read_in_logos::WordOnLine>>,
     /// The line that gave the program its value, with the value.
     program_value: Option<(DyadPtr, i64)>,
     /// Each `( … )` cell closed with a line refused as a line of a scope, where that line starts
@@ -378,6 +380,7 @@ impl<'a> Context<'a> {
             next_fenced: false,
             next_passes_out: false,
             line_tape: std::ptr::null(),
+            in_logos: None,
             program_value: None,
             held_back: Vec::new(),
             held_unknown: Vec::new(),

@@ -887,6 +887,21 @@ impl ParsingTape {
         self.center = Some(n);
     }
 
+    /// `cell` stands first from now on, for a line some of whose words the tape was given: no edit
+    /// of a constructor's. Gives its handle.
+    pub(super) fn push_first(&mut self, cell: Cell) -> usize {
+        let edits = self.edits;
+        let n = self.alloc(cell);
+        self.link_before(self.head, n);
+        self.edits = edits;
+        n
+    }
+
+    /// Whether the cell `handle` names stands on the tape.
+    pub(super) fn holds(&self, handle: usize) -> bool {
+        self.nodes[handle].linked
+    }
+
     /// The center cell's text while unconstructed: how an atom constructor
     /// reaches its matched text.
     pub fn own_text(&self) -> Option<&str> {

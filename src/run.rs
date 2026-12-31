@@ -715,8 +715,9 @@ pub(crate) struct Host {
     /// The node a Logos parse's stamp `tape[k].type = type` makes for the line in a tape's cell
     /// before the body right of it is read, where a name holds that line; null where none does.
     pub(crate) own_type: unsafe fn(*mut (), crate::parse::Cell) -> DyadPtr,
-    /// The node of a word lexed on its own.
-    pub(crate) word: unsafe fn(*mut (), crate::parse::Cell) -> Result<DyadPtr, RunError>,
+    /// The node of a word lexed on its own in a listed text, `None` for a comment its scope takes.
+    pub(crate) word:
+        unsafe fn(*mut (), u32, crate::parse::Cell) -> Result<Option<DyadPtr>, RunError>,
     /// [`crate::identities::type_mint::NAMED`]; stand-in for #902.
     pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
     /// Does what `fn`'s own parse leaves to the parser.
@@ -1379,7 +1380,8 @@ impl<'a> Runtime<'a> {
     }
 
     /// The node of the next word at or after `byte` of the listed text `number`, lexed against
-    /// the attached scopes and index ([`crate::parse::lex_next`]), and the byte after the word;
+    /// the attached scopes and index ([`crate::parse::lex_next`]), and the byte after the word,
+    /// past any comment that the scope open in that text takes;
     /// `None` at the end of the text. For a word that cannot be read it is the dyad that holds the
     /// error ([`crate::parse::unread_word`]).
     pub(crate) fn lex_next(
@@ -1403,8 +1405,9 @@ impl<'a> Runtime<'a> {
             Some(unread) => unread,
             // SAFETY: the host is the parser that owns this runtime and is running it, set by
             // `hosting` for exactly this call.
-            None => match unsafe { (host.word)(host.parser, cell) } {
-                Ok(node) => {
+            None => match unsafe { (host.word)(host.parser, number, cell) } {
+                Ok(None) => return self.lex_next(number, after),
+                Ok(Some(node)) => {
                     self.store.listed[number as usize].note_read(cell.standing_as(node));
                     return Ok(Some((node, after)));
                 }

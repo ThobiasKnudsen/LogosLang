@@ -17,7 +17,7 @@ error.unfinished_word := «When a `parse` changed the tape and neither finished 
 _void_row := pub type ( kind := pub @dyad ),
 _void_address := pub type ( row := offset 0 pub mut @_void_row, as_dyad := offset 0 pub mut @dyad ),
 
-# The dyads of `,`, `)` and `(`: each is `&lex «,»[0]` and its like, stand-in for #975.
+# The dyads of `,`, `)`, `(` and `&`: each is `&lex «,»[0]` and its like, stand-in for #975.
 _text_number := extern «logos_text_number» fn (text := string) -> u32,
 _first_word := extern «logos_lex_next» fn (text := u32, byte := @mut u32, end := @dyad) -> @dyad,
 _word := fn (text := string) -> @dyad (
@@ -27,6 +27,7 @@ _word := fn (text := string) -> @dyad (
 COMMA := pub (_word(«,»)),
 CLOSER := pub (_word(«)»)),
 OPENER := pub (_word(«(»)),
+ADDRESS := pub (_word(«&»)),
 
 # The scope Rust keeps beside each one identities/scope.logos reads, whose lines it runs before a word needs what they
 # give: that scope opens, has finished a line, `&void` where nothing is left of it, has read its last one, and is left,
@@ -62,6 +63,8 @@ parse_tape := pub type (
     edits := pub mut u64 0,
     # The first place on the line that was written since the driver put its own here: a word there may have its turn.
     changed := pub mut i32 0,
+    # What stands on the line before this place has run where a word needed what it gives, until a word there is written.
+    ran := pub mut i32 0,
     # What a view read ahead and could not build: its reads give no `!`, so the driver raises it after the `parse`.
     failed := pub mut void!,
 
@@ -69,7 +72,7 @@ parse_tape := pub type (
     empty := static pub fn () -> parse_tape (
         nodes := mut vec mut node [],
         nothing := _nothing(),
-        return parse_tape (nodes, 0, false, 0, 0, nothing)
+        return parse_tape (nodes, 0, false, 0, 0, 0, nothing)
     ),
     _nothing := static fn () -> void! ( ),
     has_failed := static pub fn () -> bool ( failed catch ( return true ), return false ),
@@ -117,7 +120,8 @@ parse_tape := pub type (
     ),
     _edited := static fn (idx := i32) -> void (
         edits = edits + 1,
-        if idx < changed ( changed = idx )
+        if idx < changed ( changed = idx ),
+        if idx < ran ( ran = idx )
     ),
 
     # How many holes right after, or right before, `idx` hold a link of it. With none, its neighbour is its only link.
@@ -562,7 +566,6 @@ parse_tape_view := pub type (
         return f64 (d@.parse_rank)
     ),
     is_right := static pub fn (d := @dyad) -> bool (
-        if _wakes(d) ( return d@:type.associativity == right ),
         return d@.associativity == right
     ),
     # Whether building `d` is lexing it: a bracket, or a word that takes raw text.
@@ -618,15 +621,14 @@ parse_tape_view := pub type (
         built := mut false,
         next := mut (_lex_unread(idx, k)),
         while next != parse_tape.VOID_INDEX (
-            # Only where every dyad has one link does a later place on the tape stand later in the line.
-            anywhere := tape@.multiple_links and _built_as_lexed(tape@.get(next, 0)),
             read := parse_tape_view (tape, next),
             # What is built as it is read was read, not edited: the `parse` that looked has changed nothing.
             edits := tape@.edits,
             changed := tape@.changed,
+            # Only a change before that word has the steps counted anew, since each word would cost the whole way otherwise.
             tape@.changed = next,
             outcome := read._build_ahead(),
-            if anywhere or (tape@.changed <= idx) ( built = true ),
+            if tape@.changed <= idx ( built = true ),
             if changed < tape@.changed ( tape@.changed = changed ),
             tape@.edits = edits,
             tape@.failed = outcome,
@@ -740,7 +742,28 @@ _beside := type (
     parsed := pub mut u64,
     # How many words it took on each side.
     took_left := pub mut u64,
-    took_right := pub mut u64
+    took_right := pub mut u64,
+    # The tape, and the places on it of the word and of those right of it. Before the place `ran` all has run.
+    lines := pub @mut parse_tape,
+    place := pub i32,
+    right_place := pub i32,
+    right_far_place := pub i32,
+    ran := pub mut i32,
+    # How many other words stand for something else now, since what stands before a word that needs a value runs first.
+    others := pub mut u64
+),
+# What the word at `place` stands for now, and whether it is parsed.
+_stands := type (
+    node := pub mut @dyad,
+    place := pub mut i32,
+    parsed := pub mut u32
+),
+_next_stands := extern «logos_stands» fn (stands := @mut _stands) -> void,
+# The word before `place`, which goes there, for Rust, which asks only where the words on the left run first. Past the
+# first one it gives a dyad of type `void`.
+_word_before := fn (lines := @mut parse_tape, place := @mut i32) -> @dyad (
+    place@ = lines@.index_of(place@, -1),
+    return lines@.get(place@, 0)
 ),
 _parse_word := extern «logos_parse_word» fn (word := @dyad, beside := @mut _beside) -> void,
 # The word after `idx` that is read already. `VOID_INDEX` where the text still holds it, or the line ends.
@@ -757,12 +780,13 @@ parse_in_rust := fn (tape := parse_tape_view) -> void! (
     word := lines@.get(tape.origin, 0),
     near := _read_after(lines, tape.origin),
     far := _read_after(lines, near),
-    last := if far != parse_tape.VOID_INDEX ( far ) else if near != parse_tape.VOID_INDEX ( near ) else ( tape.origin ),
+    last := if near != parse_tape.VOID_INDEX ( near ) else ( tape.origin ),
     reads_on := lines@.is_unread(last, 0),
     text := mut u32 0,
     beside := mut _beside (
         lines@.get(tape.origin, -1), lines@.get(tape.origin, -2), lines@.get(near, 0), lines@.get(far, 0),
-        i64 -1, word, u64 0, u64 0, u64 0, u64 0
+        i64 -1, word, u64 0, u64 0, u64 0, u64 0,
+        lines, tape.origin, near, far, lines@.ran, u64 0
     ),
     if reads_on (
         here := try lines@.position_after(last),
@@ -770,14 +794,22 @@ parse_in_rust := fn (tape := parse_tape_view) -> void! (
         beside.byte = i64 (here.byte())
     ),
     _parse_word(word, &beside),
+    if beside.others > 0 (
+        stands := mut _stands (word, 0, 0),
+        for i in 0..beside.others (
+            _next_stands(&stands),
+            try lines@.set_dyad_at(stands.place, stands.node),
+            try lines@.set_parsed_at(stands.place, stands.parsed == 1)
+        )
+    ),
+    # Kept, so no later word asks the line again for what has run.
+    lines@.ran = beside.ran,
     for i in 0..beside.took_right ( try lines@.remove(lines@.index_of(tape.origin, 1)) ),
     for i in 0..beside.took_left ( try lines@.remove(lines@.index_of(tape.origin, -1)) ),
     if reads_on (
-        ends := mut tape.origin,
-        while not (lines@.is_unread(ends, 0)) ( ends = lines@.index_of(ends, 1) ),
         there := mut node,
         try there.set_position(text, u32 lossy (beside.byte)),
-        try lines@.read_on(ends, there)
+        try lines@.read_on(tape.origin, there)
     ),
     if beside.stands == 0 (
         try lines@.remove(tape.origin)

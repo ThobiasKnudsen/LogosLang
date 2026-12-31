@@ -2,7 +2,6 @@ import file «parse_tape.logos»,
 
 error.unconstructed := «When a line has a word that nothing took»,
 error.not_closed := «When the text ends inside a scope»,
-error.unknown_name := «When a line has a name that nothing declares»,
 
 text_view := pub type (
     # which text, its number in the list of all texts
@@ -64,25 +63,18 @@ scope := pub type (
                 finished := lines@.size,
                 open = lines@.get(i, 0) != CLOSER,
                 try lines@.end_line(i),
+                if lines@.size == finished ( scope_line(&void) ),
+                # A name that cannot be read is the error, before what stands beside it.
+                for k in finished..lines@.size ( scope_line(try lines@.at(k)) ),
                 if lines@.size > finished + 1
                     error.unconstructed «expected one expression, found more»,
-                if lines@.size > finished (
-                    # Its row, since `:type` of a built word would run the word's `parse`.
-                    built := mut _address,
-                    built.as_dyad = try lines@.at(finished),
-                    if built.as_row@.kind == &unknown_name (
-                        error.unknown_name «unknown name»
-                    ),
-                    scope_line(built.as_dyad)
-                ) else (
-                    scope_line(&void)
-                ),
                 if open ( i = lines@.first() )
             ) else if _has_turn(lines, i) (
                 word := parse_tape_view (lines, i),
                 lines@.changed = i,
                 try word.parse_word(),
-                # Another word may have its turn now wherever the `parse` wrote, its own place included.
+                # Another word may have its turn now wherever the `parse` wrote, its own place included. The search
+                # starts there, since from the line's start each word would cost the whole line.
                 i = if (lines@.is_dyad_at(lines@.changed)) ( lines@.changed ) else ( lines@.first() )
             ) else (
                 word := parse_tape_view (lines, i),
@@ -96,11 +88,11 @@ scope := pub type (
     ),
 
     # A word that ranks as high as `(` is built as soon as the driver meets it, and every other one waits for the
-    # line's end.
+    # line's end, `&` too, which takes the node on its right once the reads after that, as in `&p.x`, are built.
     _has_turn := static fn (lines := @mut parse_tape, i := i32) -> bool (
         if (lines@.is_parsed_at(i)) ( return false ),
         d := lines@.get(i, 0),
-        if not (parse_tape_view.has_parse(d)) ( return false ),
+        if d == ADDRESS or not (parse_tape_view.has_parse(d)) ( return false ),
         return parse_tape_view.rank(d) >= parse_tape_view.rank(OPENER)
     ),
     # The word from `start` up to `end` whose turn it is: the highest `parse_rank`, and of several with that rank the
@@ -140,7 +132,6 @@ scope := pub type (
             value := if next == end ( &void ) else ( bracket_wakes(tape@.get(k, 0)) ),
             if value != &void (
                 try tape@.set_dyad_at(k, value),
-                try tape@.set_parsed_at(k, false),
                 return k
             ),
             k = next

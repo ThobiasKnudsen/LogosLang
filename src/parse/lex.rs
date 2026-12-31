@@ -479,21 +479,14 @@ impl ListedText {
         read.filter(move |cell| cell.start >= from)
     }
 
-    /// The path of the word `own`, which has had its turn, goes on at the byte `after`, where
-    /// `stood` stands left: what `own` left there as it was read holds no longer.
-    pub(super) fn goes_on(&mut self, types: &Core, own: &Cell, stood: Option<&Cell>, after: usize) {
+    /// The path of a word that has had its turn goes on at the byte `after`, where `stood` stands
+    /// left.
+    pub(super) fn goes_on(&mut self, types: &Core, stood: Option<&Cell>, after: usize) {
         let text = self.text();
         let Some(next) = word_start(text, after) else { return };
-        let ended = |cell: Option<&Cell>, value| Ended {
-            left: left_of(types, text, next, cell, value),
-            value: value_ends(types, cell, value),
-        };
-        let was = [false, true].map(|value| ended(Some(own), value));
-        let now = ended(stood, false);
+        let left = left_of(types, text, next, stood, false);
+        let now = Ended { left, value: value_ends(types, stood, false) };
         let answers = self.ended.entry(after).or_default();
-        if own.end() == after {
-            answers.retain(|answer| !was.contains(answer));
-        }
         if !answers.contains(&now) {
             answers.push(now);
         }
@@ -734,9 +727,7 @@ impl<'a> Parser<'a> {
         };
         let types = self.types;
         let before = tape.iter_back().next().copied();
-        let member = before.is_some_and(|c| c.reads_member(types));
-        let prev = before.map(|c| self.cell_identity(&c));
-        let mut cell = if self.cx.feed.is_some() {
+        let cell = if self.cx.feed.is_some() {
             let Some(cell) = self.feed_take() else { return Ok(None) };
             cell
         } else {
@@ -761,7 +752,8 @@ impl<'a> Parser<'a> {
             // A name still building its value is read nowhere in its declaration, though a scope
             // inside may declare its spelling again (›Every name of a scope is seen from anywhere
             // in it; written order counts in four cases only‹ [[R372]]).
-            if !member && cell.is_fresh(types) {
+            if cell.is_fresh(types) && !before.is_some_and(|c| c.reads_member(types)) {
+                let prev = before.map(|c| self.cell_identity(&c));
                 let named = self.cx.scopes.resolve_written(self.trie, cell.spelling());
                 if let Err(e @ ResolveError::Unbuilt(_)) = named {
                     if !self.declares_next(prev) {
@@ -772,15 +764,59 @@ impl<'a> Parser<'a> {
             }
             cell
         };
+        let start = cell.start;
+        let cell = self.word_lexed(cell, before, in_run_order.then_some(tape))?;
+        Ok(Some((cell, start)))
+    }
+
+    /// `cell`, just lexed after `before` by either parser, the cursor behind it, as it stands
+    /// there: its name is noted as read, and refused where it holds nothing yet, and a `try` covers
+    /// what is lexed after it. Where parse order is run order, `tape` is the one it goes onto; a
+    /// word that identities/scope.logos lexed runs what it needs at its turn.
+    pub(super) fn word_lexed(
+        &mut self,
+        mut cell: Cell,
+        before: Option<Cell>,
+        tape: Option<&mut ParsingTape>,
+    ) -> Result<Cell, ParseError> {
+        let types = self.types;
+        let prev = before.map(|c| self.cell_identity(&c));
         // A member's spelling, right of `.` or `:`, reads no declaration of the open scopes.
-        if !member {
+        if !before.is_some_and(|c| c.reads_member(types)) {
             self.note_read(&cell, prev);
             self.build_named(cell.identity(types))?;
         }
-        if in_run_order {
+        if let Some(tape) = tape {
             self.read_where_lexed(tape, &mut cell)?;
         }
-        Ok(Some((cell, cell.start)))
+        if cell.constructed {
+            return Ok(cell);
+        }
+        let start = cell.start;
+        if !before.is_some_and(|c| self.is_unbuilt_tight_read(&c)) {
+            if self.reads_result_place(&cell) {
+                cell.set_node(self.result_place(start)?);
+            } else {
+                let next = self.peek_token().map(|(id, _)| id);
+                let field = self.own_field(&cell, next);
+                if field.is_err() {
+                    self.cx.pos = start;
+                }
+                if field? {
+                    // Left unbuilt, as a name is, so a value whose type has a parse wakes it:
+                    // `items[1]`.
+                    let name = cell.spelling().trim_start_matches('.');
+                    cell.set_node(self.this_field(name, start)?);
+                }
+            }
+        }
+        if !self.declares_next(prev) {
+            self.check_unwritten(&cell)?;
+        }
+        if self.cell_identity(&cell) == types.try_.try_ {
+            self.open_try(start);
+        }
+        Ok(cell)
     }
 
     /// `cell`, lexed where parse order is run order, read as the pass reads it there. A place
