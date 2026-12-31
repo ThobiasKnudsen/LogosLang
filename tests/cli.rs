@@ -42394,6 +42394,91 @@ fn a_write_of_a_field_of_a_type_with_a_parse_goes_in_place() {
     assert_runs_on_any_heap(&cases);
 }
 
+/// Two places may hold one node: an operand a `parse` puts in two fields, or in a value it handed
+/// on before, and what a value was copied with. A write of one leaves the others as they were
+/// (›`:=` decides nothing about copy or reference; the type's reading rule does‹ [[R107]]).
+#[test]
+fn a_write_of_a_field_leaves_every_other_holder_of_its_node_as_it_was() {
+    let done = "tape.is_constructed[0] = true";
+    let keeper = format!("parse := static pub fn (tape := parsing_tape) -> void! ( {done} )");
+    let over = |lines: &str| {
+        format!(
+            "k := mut rational_number 1/2, \
+             t2 := type ( a := pub mut rational_number, b := pub mut rational_number, {keeper} ), \
+             w := fn (v := mut dyad) -> void ( v.b = 3/2 ), \
+             q := type ( associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = t2, \
+             tape[0].b = tape[1], {lines}, {done}, tape.remove(1) ) ), \
+             x := mut q k, x.a = 9/2, print «{{x.a}} {{x.b}} {{k}}»"
+        )
+    };
+    assert_runs_on_any_heap(&[
+        (over("tape[0].a = tape[1]"), "9/2 1/2 1/2\n"),
+        (over("w(tape[0]), tape[0].a = tape[1]"), "9/2 3/2 1/2\n"),
+        (
+            format!(
+                "import file «./identities/vec.logos», {PRINTING_BAG}, \
+                 tl := type ( l := pub mut vec bag, r := pub mut rational_number, \
+                 free := static pub fn () -> void ( l.free() ), {keeper} ), \
+                 x := mut tl, x.r = 1/2, x.l = vec bag [bag (1)], y := mut x, \
+                 y.l = vec bag [bag (2), bag (3)], y.r = 9/2, \
+                 print «{{x.l[0].n}} {{x.r}} {{y.l[1].n}} {{y.r}}»"
+            ),
+            "freed 1\n1 1/2 3 9/2\nfreed 2\nfreed 3\nfreed 1\n",
+        ),
+    ]);
+}
+
+/// A `static` function a `run` calls bare works on a value whose fields hold nodes, as every other
+/// value's do (›A bare call of a `static` function works on the value the calling body is about‹
+/// [[R238]]), on both tiers.
+#[test]
+fn a_static_function_of_a_run_reads_and_writes_a_rational_field() {
+    let program = |own: &str, fields: &str, out: &str, set: &str, operand: &str| {
+        let defs = format!(
+            "m := type ( a := pub mut rational_number, {own}output_type := static pub type {out}, \
+             set := static pub fn () -> {out} ( {set} ), go := static pub fn () -> {out} ( set() ), \
+             run := static pub fn () -> output_type ( go() ) ), \
+             q := type ( associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = m, \
+             tape[0].a = tape[1], {fields}tape.is_constructed[0] = true, tape.remove(1) ) )"
+        );
+        let body = format!("x := mut rational_number 1/2, print «{{q {operand}}} {{x}}»");
+        [
+            format!("{defs}, {body}"),
+            format!("{defs}, f := fn () -> void ( {body} ), f()"),
+            format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()"),
+        ]
+    };
+    let number = ("n := pub mut i32, ", "tape[0].n = i32 1, ");
+    let cases = [
+        (program("", "", "i32", "a = 9/2, 3", "x"), "3 1/2\n"),
+        (program("", "", "i32", "a = 9/2, print «{a}», 3", "x"), "9/2\n3 1/2\n"),
+        (program("", "", "i32", "a = 9/2, print «{a}», 3", "(1/2)"), "9/2\n3 1/2\n"),
+        (program("", "", "i32", "a = a + 1/2, print «{a}», 3", "x"), "1\n3 1/2\n"),
+        (program("", "", "rational_number", "a", "x"), "1/2 1/2\n"),
+        (
+            program(number.0, number.1, "i32", "n = 4, a = 9/2, n = 5, print «{a} {n}», 3", "x"),
+            "9/2 5\n3 1/2\n",
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(sources, want)| sources.map(|src| (src, want)))
+    .collect::<Vec<_>>();
+    assert_runs_on_any_heap(&cases);
+    // A record that fills `free` is handed over by its bytes too.
+    let defs = format!(
+        "{PRINTING_BAG}, m := type ( a := pub mut bag, output_type := static pub type i32, \
+         get := static pub fn () -> i32 ( a.n ), run := static pub fn () -> output_type ( get() ), \
+         free := static pub fn () -> void ( a.free() ) ), \
+         q := type ( associativity := static pub right, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = m, \
+         tape[0].a = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )"
+    );
+    let body = "x := mut bag (4), print «{q x}»";
+    assert_bodies_run_on_any_heap(&defs, &[(true, body, "4\nfreed 4\n")]);
+}
+
 /// A field that holds a record, a union, a rational or a value with an end is written any number of
 /// times in the nodes its value began with.
 #[test]
@@ -42419,6 +42504,17 @@ fn a_write_of_a_field_of_a_type_with_a_parse_leaves_no_node() {
         };
         assert_eq!(written(10), written(300), "{field}");
     }
+    // A value that starts with a node of its own is written in that one: itself and the node.
+    let made = |n: usize| {
+        store_nodes(&format!(
+            "pd := type ( n := pub mut i32 7, k := pub mut i32 1 ), \
+             tn := type ( p := pub mut pd, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             tape.is_constructed[0] = true ) ), \
+             f := fn () -> void ( v := mut tn, v.p = pd (1, 2) ), for i in 0..{n} ( f() )"
+        ))
+    };
+    assert_eq!(made(300) - made(10), 290 * 2);
 }
 
 /// A field no line has written starts with what its type starts with, on both tiers: a record's
