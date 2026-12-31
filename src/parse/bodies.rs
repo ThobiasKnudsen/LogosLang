@@ -1990,6 +1990,8 @@ impl<'a> Parser<'a> {
             None => body,
         };
 
+        // SAFETY: `body`/`output` are valid dyads just built.
+        let body = unsafe { self.land_result(body, output)? };
         // A type's `run` has no `->` to write `own` in, so over a pointer result its close writes
         // it: stand-in for P128.
         // SAFETY: `output` is the type the node was minted with, from the store.
@@ -2021,9 +2023,6 @@ impl<'a> Parser<'a> {
             unsafe { check_handed(self.types, result_type, result, r.made) }
                 .map_err(|e| self.fail_at(r.at, e))?;
         }
-        // SAFETY: `body`/`output` are valid dyads just built.
-        let body =
-            unsafe { crate::identities::commit_fn_body(self.rt.store, self.types, body, output)? };
         {
             use crate::identities::drop_model::hands_on_received;
             let places = &self.places;
@@ -2048,7 +2047,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `r.node` is a `return` node built in this body, not yet run; `ends` are
             // places the scopes it leaves hold.
             unsafe {
-                crate::identities::commit_fn_body(self.rt.store, self.types, r.node, output)?;
+                self.land_result(r.node, output)?;
                 crate::identities::return_mod::set_ends(self.rt.store, self.types, r.node, &ends);
             }
         }
@@ -2086,6 +2085,25 @@ impl<'a> Parser<'a> {
                 .map_err(ParseError::Run)?;
         dyad::set_ty(node, signature);
         Ok(())
+    }
+
+    /// `given`, a body or a `return`, its values landed in the result type `output`. The landing
+    /// refuses a plain address an owning result would take, and only a result has a way out to
+    /// name: it can be written without `own`.
+    ///
+    /// # Safety
+    /// As [`crate::identities::commit_fn_body`].
+    unsafe fn land_result(
+        &mut self,
+        given: DyadPtr,
+        output: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        crate::identities::commit_fn_body(self.rt.store, self.types, given, output).map_err(|e| {
+            match e {
+                ParseError::NonOwningIntoOwning => ParseError::OwnResultBorrows,
+                e => e,
+            }
+        })
     }
 
     /// A `return` just built, its word at `at`, written only inside a function: it leaves

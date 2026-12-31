@@ -16903,6 +16903,7 @@ fn an_owning_place_refuses_a_plain_address_a_dyad_gives() {
 fn an_owning_place_refuses_a_plain_address_however_it_comes() {
     let place = "this place owns what it holds";
     let result = "this function hands on a borrow";
+    let differ = "these types do not match";
     let record =
         "r := type ( p := pub mut own @i64 ?, free := static pub fn () -> void ( p.free() ) )";
     let defs =
@@ -16924,15 +16925,15 @@ fn an_owning_place_refuses_a_plain_address_however_it_comes() {
     for (src, says) in [
         (format!("{defs}, d := mut dyad ?, d = &y, o := r (d)"), place),
         (format!("{defs}, z := made(), f := fn (q := @i64) -> void ( o := r (q) ), f(z)"), place),
-        (format!("{defs}, g := fn () -> own @i64 ( dyad (&y) ), w := g()"), place),
-        (format!("{defs}, g := fn () -> own @i64 ( return dyad (&y) ), w := g()"), place),
-        (format!("{defs}, g := fn () -> (own @i64)! ( dyad (&y) ), w := try g()"), place),
+        (format!("{defs}, g := fn () -> own @i64 ( dyad (&y) ), w := g()"), result),
+        (format!("{defs}, g := fn () -> own @i64 ( return dyad (&y) ), w := g()"), result),
+        (format!("{defs}, g := fn () -> (own @i64)! ( dyad (&y) ), w := try g()"), result),
         (
             format!(
                 "{defs}, c := mut bool true, \
                  g := fn () -> own @i64 ( if c ( dyad (&y) ) else ( made() ) ), w := g()"
             ),
-            place,
+            result,
         ),
         (format!("{waits}, h := fn (i := i32) -> own @i32 ( po(q, t i) ), z := h(1)"), place),
         (
@@ -16950,6 +16951,12 @@ fn an_owning_place_refuses_a_plain_address_however_it_comes() {
         (format!("{defs}, g := fn () -> own @i64 ( return &y ), w := g()"), result),
         (format!("{defs}, g := fn () -> (own @i64)! ( &y ), w := try g()"), result),
         (format!("{defs}, z := made(), g := fn () -> own @i64 ( z ), w := g()"), result),
+        (format!("{defs}, c := mut bool true, g := fn () -> own @i64 ( if c ( return dyad (&y) ), made() ), w := g()"), result),
+        // A result of another type is told so first: `own` alone would not make it fit.
+        (format!("{defs}, x := mut i32 4, g := fn () -> own @i64 ( &x )"), differ),
+        (format!("{defs}, g := fn () -> @i32 ( made() )"), differ),
+        (format!("{defs}, g := fn () -> @i32 ( return made() )"), differ),
+        (format!("{defs}, l := fn () -> (own @i64)! ( made() ), g := fn () -> (@i32)! ( l() )"), differ),
     ] {
         assert_refused(&[(&src, says)]);
     }
