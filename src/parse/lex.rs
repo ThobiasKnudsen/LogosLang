@@ -753,17 +753,24 @@ impl<'a> Parser<'a> {
             // the store.
             let kind = unsafe { read_kind(self.types, id) };
             let dyad_box = kind == Read::Container(self.types.dyad_);
-            if dyad_box {
+            let reads_type = if dyad_box {
                 self.run_first(tape, cell.start)?;
+                let held = self.settled_type(id);
+                // SAFETY: `held` is `id` or the live node the box holds.
+                unsafe { crate::identities::type_identity_of(self.types, held) }.is_some()
             } else if self.is_box(id) {
                 self.read_type_box(tape, id, cell.start)?;
-                // SAFETY: as above.
-                if unsafe { self.place_changes(id) } {
-                    let named = self.names_type_next(tape, cell.start);
-                    self.note_type_read(named);
+                true
+            } else {
+                if matches!(kind, Read::Container(t) if !t.is_null()) {
+                    self.drain()?;
                 }
-            } else if matches!(kind, Read::Container(t) if !t.is_null()) {
-                self.drain()?;
+                false
+            };
+            // SAFETY: as above.
+            if reads_type && unsafe { self.place_changes(id) } {
+                let named = self.names_type_next(tape, cell.start);
+                self.note_type_read(named);
             }
             if !dyad_box {
                 self.read_call_slot(cell, id);

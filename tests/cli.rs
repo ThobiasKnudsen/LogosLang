@@ -30529,9 +30529,9 @@ fn a_field_of_a_words_type_never_keeps_what_its_line_read_before() {
     let types = format!(
         "{mk}, n := mut i32 4, c := mut type i32, b := type ( of := pub mut type ), s := mut b (i32), \
          a := mut vec mut type [i32, i32], sz := fn (t := type) -> u64 ( t.size_bytes ), id := fn (t := type) -> type ( t ), \
-         pick := fn () -> type ( if n > 3 ( i32 ) else ( u8 ) )"
+         pick := fn () -> type ( if n > 3 ( i32 ) else ( u8 ) ), h := mut dyad ?, h = i32"
     );
-    let body = "v := t, a[1] = u8, c = u8, s.of = u8, w := t, print «{v.x} {w.x}»";
+    let body = "v := t, a[1] = u8, c = u8, h = u8, s.of = u8, w := t, print «{v.x} {w.x}»";
     for default in [
         "c.size_bytes",
         "u64 sz(c)",
@@ -30545,6 +30545,13 @@ fn a_field_of_a_words_type_never_keeps_what_its_line_read_before() {
         "(c 5)",
         "i32 c 5",
         "i32 (( k := c 5, i32 k ))",
+        "h.size_bytes",
+        "u64 sz(h)",
+        "bool (h == i32)",
+        "bool (h:type == type)",
+        "(h 5)",
+        "i32 h 5",
+        "i32 (( k := h 5, i32 k ))",
         "u64 (( q := type ( y := pub c 5 ), q.size_bytes ))",
         "i32 (( q := type ( s := static pub i32 n ), q.s ))",
     ] {
@@ -30557,6 +30564,8 @@ fn a_field_of_a_words_type_never_keeps_what_its_line_read_before() {
     for (default, want) in [
         ("c 5", "5 5"),
         ("mut c 5", "5 5"),
+        ("h 5", "5 5"),
+        ("mut h 5", "5 5"),
         ("id(c) 5", "5 5"),
         ("a[1] 5", "5 5"),
         ("s.of 5", "5 5"),
