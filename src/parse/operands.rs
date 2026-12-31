@@ -1126,6 +1126,17 @@ impl<'a> Parser<'a> {
         k: isize,
         operand: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
+        self.read_through_from(tape, k, operand).map(|(node, _)| node)
+    }
+
+    /// [`Self::read_through_value`], and the `dyad` place that holds the node: `operand`, or the
+    /// place its name or address led to. A type a place reached so holds stands for its own place.
+    pub(super) fn read_through_from(
+        &mut self,
+        tape: &mut ParsingTape,
+        k: isize,
+        operand: DyadPtr,
+    ) -> Result<(DyadPtr, DyadPtr), ParseError> {
         use crate::identities::{array, dyad_place, read};
         let types = self.types;
         let at = tape.at(k).map_or(self.cx.pos, |c| c.start);
@@ -1134,18 +1145,18 @@ impl<'a> Parser<'a> {
             // An element read gives the address of a node only its run knows: stand-in for #970.
             let element = array::is_element_read(types, operand);
             if read::output_type(types, operand) != types.dyad_ && !element {
-                return Ok(operand);
+                return Ok((operand, operand));
             }
             let unknown = std::ptr::null_mut();
             let read = dyad_place::read_through(self.rt.store, types, operand, unknown, false);
             if let Some(node) = read {
-                return Ok(node);
+                return Ok((node, operand));
             }
             if self.in_pass_order() && self.is_dyad_place(operand) {
                 self.run_first(tape, at)?;
-                let Some(node) = self.held_value(operand)? else { return Ok(operand) };
+                let read = self.read_place(at, operand, operand)?;
                 self.cx.each_pass_read |= self.cx.each_pass;
-                return Ok(node);
+                return Ok(read);
             }
             let runs = matches!(read::read_kind(types, operand), read::Read::Executable(_));
             if !self.in_pass_order() {
@@ -1156,10 +1167,10 @@ impl<'a> Parser<'a> {
                     && crate::identities::this::is_fill(types, operand);
                 let waits =
                     self.waits_here() && !own_field && (runs || self.is_dyad_place(operand));
-                return if waits { Err(self.known_at_run()) } else { Ok(operand) };
+                return if waits { Err(self.known_at_run()) } else { Ok((operand, operand)) };
             }
             if !runs {
-                return Ok(operand);
+                return Ok((operand, operand));
             }
         }
         // A condition the scan did not find holding the call is parsed again on every pass, so
@@ -1170,11 +1181,49 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: as above.
         let node = unsafe { self.run_here(tape, at, operand)? };
+        // SAFETY: what the run gave is a live node.
+        let (node, place) = if unsafe { self.is_dyad_place(node) } {
+            self.read_place(at, operand, node)?
+        } else {
+            (node, operand)
+        };
         if let Some(handle) = tape.handle_at(k) {
             tape.stand_as_ran(self.types, handle, node);
             self.ran_through(tape, handle);
         }
-        Ok(node)
+        Ok((node, place))
+    }
+
+    /// What `place`, the `dyad` place `operand`, read at `at`, is or gave the address of, holds,
+    /// and the place that holds it, `place` or the one it leads to ([`Self::last_place`]): a type
+    /// held there stands for its own place. Where `operand` itself holds a type or nothing, it
+    /// stands as its box; a place its name or address led to must have been written.
+    fn read_place(
+        &mut self,
+        at: usize,
+        operand: DyadPtr,
+        place: DyadPtr,
+    ) -> Result<(DyadPtr, DyadPtr), ParseError> {
+        let last = self.last_place(place)?;
+        if let Some(node) = self.held_value(last)? {
+            return Ok((node, last));
+        }
+        if last == operand {
+            return Ok((operand, operand));
+        }
+        if let Some(held) = self.node_in(last)? {
+            return Ok((held, held));
+        }
+        // SAFETY: `last` is a reduced dyad, and an unwritten place is a name's.
+        let error = unsafe {
+            if self.is_unwritten(last) {
+                let name = self.types.denoted(last).end;
+                ParseError::Unwritten(Box::new(Binding::spelling(name)))
+            } else {
+                self.known_at_run()
+            }
+        };
+        Err(self.fail_at(at, error))
     }
 
     /// The node just built at the center of `tape`, where it gives a type and the pass runs its
@@ -1811,7 +1860,8 @@ impl<'a> Parser<'a> {
             if crate::identities::type_identity_of(types, held).is_some() {
                 return Ok(held);
             }
-            let stood = dyad_place::stable(self.rt.store, types, held);
+            let by = dyad_place::given_by(types, node);
+            let stood = dyad_place::stable(self.rt.store, types, held, by);
             if stood != held {
                 self.kept.stands_for(stood, node);
             }
@@ -1824,7 +1874,12 @@ impl<'a> Parser<'a> {
             let ty = dyad::ty(stood);
             return match read::carry_of(types, ty) {
                 Some(carry) if teardown_of_type(types, ty) != Teardown::Nothing => {
-                    let word = dyad_place::value_in(self.rt.store, carry, stood);
+                    let word = dyad_place::value_in(
+                        self.rt.store,
+                        carry,
+                        stood,
+                        dyad_place::GivenBy::Place,
+                    );
                     Ok(self.stand_ran(word, ty))
                 }
                 _ => Ok(stood),
@@ -1841,7 +1896,10 @@ impl<'a> Parser<'a> {
                 let run = dyad_place::build_new_node(self.rt.store, types, node, out);
                 let held = self.run_on_pass(run).map_err(ParseError::Run)? as usize as DyadPtr;
                 let stood = dyad_place::take_over(&mut self.rt, held);
-                (Some(stood), dyad_place::value_in(self.rt.store, carry, stood))
+                (
+                    Some(stood),
+                    dyad_place::value_in(self.rt.store, carry, stood, dyad_place::GivenBy::Place),
+                )
             }
         };
         let stood = match stood {

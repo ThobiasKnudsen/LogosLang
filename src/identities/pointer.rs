@@ -548,7 +548,15 @@ pub(crate) unsafe fn lands_in(types: &Core, from: DyadPtr, to: DyadPtr) -> bool 
 /// # Safety
 /// `node` must be a deref node from `build_deref`.
 pub(crate) unsafe fn writes_through(types: &Core, node: DyadPtr) -> bool {
-    let target = super::read::output_type(types, deref_parts(node).0);
+    writes_where(types, deref_parts(node).0)
+}
+
+/// [`writes_through`] of what `pointer`, the pointer itself, points at.
+///
+/// # Safety
+/// `pointer` must be a reduced dyad from the store.
+pub(crate) unsafe fn writes_where(types: &Core, pointer: DyadPtr) -> bool {
+    let target = super::read::output_type(types, pointer);
     super::numtype::is_pointer_type(target)
         && super::gate::has(super::numtype::gated_pointee_of(target), types.mut_)
 }

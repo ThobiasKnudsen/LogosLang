@@ -64,7 +64,7 @@ scope := pub type (
                 if lines@.size > finished + 1
                     error.unconstructed «expected one expression, found more»,
                 if lines@.size > finished (
-                    # Its row, since `:type` of a built word would run the word's `parse`.
+                    # Its row, since `:type` of a built word would run the word's `parse`: stand-in for #1281.
                     built := mut _address,
                     built.as_dyad = try lines@.at(finished),
                     if built.as_row@.kind == &unknown_name (
