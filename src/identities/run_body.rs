@@ -162,9 +162,28 @@ pub(crate) unsafe fn tail_of<'a>(node: DyadPtr) -> &'a [DyadPtr] {
     std::slice::from_raw_parts(tail_start(node), TAIL_LEN)
 }
 
-/// The words a node of a Logos-written type holds after its fields: the run's terminator, then
-/// the slot for its set's function (›Operands sit inline after the type word; a growing list
-/// stays behind a pointer‹ [[R153]]).
+/// Whether the values the slots of `node` hold are its own, no other node's: its first word after
+/// the fields is then its own address. A copy of its words holds another node's there, so it
+/// answers no.
+///
+/// # Safety
+/// As `tail_start`.
+pub(crate) unsafe fn owns_values(node: DyadPtr) -> bool {
+    *tail_start(node) == node
+}
+
+/// Says whether the values the slots of `node` hold are its own.
+///
+/// # Safety
+/// As `tail_start`; where `own`, no other node may hold a value written in place that a slot of
+/// `node` holds.
+pub(crate) unsafe fn set_owns_values(node: DyadPtr, own: bool) {
+    *tail_start(node) = if own { node } else { std::ptr::null_mut() };
+}
+
+/// The words a node of a Logos-written type holds after its fields: the one [`owns_values`]
+/// reads, then the slot for its set's function (›Operands sit inline after the type word; a
+/// growing list stays behind a pointer‹ [[R153]]).
 pub(crate) const TAIL_LEN: usize = 2;
 
 /// The function the node runs; null while no set has been resolved for the node.

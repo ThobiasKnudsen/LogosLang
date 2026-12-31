@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use super::binding::Binding;
-use super::start::{self, First, Part, Start};
+use super::start::{self, First, Held, Part, Start};
 use super::{array, by_copy, hole, instance, meta, this, union};
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -89,20 +89,45 @@ pub(crate) unsafe fn in_new(store: &mut Store, types: &Core, t: DyadPtr) -> Wait
     let waits = match &start.first {
         First::Nothing => Waits::All,
         First::Default(..) | First::EmptyMap => Waits::Nothing,
-        First::Node(_) => Fill::new(store, types).each_field(t, Waits::All, |_, field, waits| {
-            // SAFETY: a field's hole is one from the store.
-            if unsafe { hole::default_in(field.hole) }.is_null() {
-                waits
-            } else {
-                Waits::Nothing
-            }
-        }),
+        First::Node { held, .. } => in_new_node(store, types, t, held),
         First::Record { parts, .. } => in_new_record(store, types, t, parts),
     };
     if meta::is_record_type(t) && meta::defined(t) {
         store.starts.waits.borrow_mut().insert(t, waits);
     }
     waits
+}
+
+/// [`in_new`] of a place of type `t` that starts as `first`, a field's own.
+///
+/// # Safety
+/// As [`in_new`].
+unsafe fn in_started(store: &mut Store, types: &Core, t: DyadPtr, first: &First) -> Waits {
+    match first {
+        First::Nothing => Waits::All,
+        First::Default(..) | First::EmptyMap => Waits::Nothing,
+        First::Node { t, held, .. } => in_new_node(store, types, *t, held),
+        First::Record { .. } => in_new(store, types, t),
+    }
+}
+
+/// [`in_new`] of `t`, a type whose values are nodes, the fields `held` started in the node.
+///
+/// # Safety
+/// As [`in_new`].
+unsafe fn in_new_node(store: &mut Store, types: &Core, t: DyadPtr, held: &[Held]) -> Waits {
+    let mut started = Vec::with_capacity(held.len());
+    for part in held {
+        let ty = hole::type_in(array::items(meta::record_fields_of(t))[part.slot]);
+        started.push((part.slot, in_started(store, types, ty, &part.start.first)));
+    }
+    Fill::new(store, types).each_field(t, Waits::All, |_, field, waits| {
+        // SAFETY: a field's hole is one from the store.
+        if !unsafe { hole::default_in(field.hole) }.is_null() {
+            return Waits::Nothing;
+        }
+        started.iter().find(|(slot, _)| *slot == field.index).map_or(waits, |&(_, waits)| waits)
+    })
 }
 
 /// [`in_new`] of the plain record `t`, whose fields start as `parts`: what the start of each field
@@ -114,11 +139,7 @@ unsafe fn in_new_record(store: &mut Store, types: &Core, t: DyadPtr, parts: &[Pa
     let fields = array::items(meta::record_fields_of(t));
     let mut waits = Vec::with_capacity(parts.len());
     for (&field, part) in fields.iter().zip(parts) {
-        waits.push(match part.start.first {
-            First::Nothing => Waits::All,
-            First::Default(..) | First::EmptyMap => Waits::Nothing,
-            First::Node(_) | First::Record { .. } => in_new(store, types, hole::type_in(field)),
-        });
+        waits.push(in_started(store, types, hole::type_in(field), &part.start.first));
     }
     let mut fill = Fill::new(store, types);
     for (one, other) in start::on_shared_bytes(parts) {
@@ -208,7 +229,7 @@ impl<'a> Fill<'a> {
             None | Some(First::Default(..) | First::EmptyMap) => None,
             Some(First::Record { behind: false, parts, .. }) => Some(parts),
             // No byte of the place is a default's: what is written lies behind a pointer.
-            Some(First::Nothing | First::Node(_) | First::Record { .. }) => return waits,
+            Some(First::Nothing | First::Node { .. } | First::Record { .. }) => return waits,
         };
         let opens = this::in_bytes(self.types, t);
         if parts.is_none() {

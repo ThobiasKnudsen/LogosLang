@@ -38,6 +38,14 @@ pub unsafe fn value(p: DyadPtr) -> *mut u8 {
     (p as *mut u8).add(std::mem::size_of::<Dyad>())
 }
 
+/// The node whose value bytes start at `value`.
+///
+/// # Safety
+/// `value` must be what [`value`] gave for a valid dyad.
+pub unsafe fn of_value(value: *mut u8) -> DyadPtr {
+    value.sub(std::mem::size_of::<Dyad>()) as DyadPtr
+}
+
 /// The one address a head node holds: a type's record, another node, a table.
 ///
 /// # Safety

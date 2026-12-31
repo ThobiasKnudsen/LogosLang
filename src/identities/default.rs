@@ -427,7 +427,7 @@ impl<'a> Asked<'a> {
                 self.ask_written(place, *(dyad::value(node) as *const DyadPtr).add(1));
             }
         } else if let Some(t) = start::started(types, node) {
-            self.note_made(start::of_type(self.starts, types, t).outside(self.starts, types));
+            self.note_made(start::of_type(self.starts, types, t).outside());
         }
         if let Some(union) = union::selected_in(types, node) {
             self.note(Use::Ends(union, read::output_type(types, union), None));

@@ -10,11 +10,12 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::iter::once;
 use std::rc::Rc;
 
 use cranelift_codegen::ir::{types::I64, Value};
 
-use super::assign::{lower_put, lower_take, put, take};
+use super::assign::{load, lower_put, lower_take, put, take};
 use super::callable::{self, Callables};
 use super::default::Outside;
 use super::drop_model::EndAt;
@@ -94,8 +95,13 @@ pub(crate) enum First {
     /// The default its field declares.
     Default(Default),
     EmptyMap,
-    /// A new node of this type, whose slots hold the defaults its fields declare.
-    Node(DyadPtr),
+    /// A new node of the type `t`, whose slots hold the defaults its fields declare and the values
+    /// `held` start with, and what all of these use of the code around them.
+    Node {
+        t: DyadPtr,
+        held: Vec<Held>,
+        outside: Rc<Outside>,
+    },
     /// A plain record of the type `t`, its fields in the order of its lines, in a new block where
     /// `t` is kept `behind` a pointer, and what they use of the code around them.
     Record {
@@ -159,6 +165,18 @@ impl Part {
     }
 }
 
+/// A field of a node whose slot holds a node of the field's type from the start, and what the value
+/// in it starts with.
+#[derive(Debug)]
+pub(crate) struct Held {
+    pub(crate) slot: usize,
+    ty: DyadPtr,
+    width: usize,
+    pub(crate) start: Rc<Start>,
+    /// As [`Part::ends`].
+    ends: Option<DyadPtr>,
+}
+
 impl Start {
     /// A place that waits for a write of all of it, in memory nothing reads before.
     fn nothing() -> Start {
@@ -195,8 +213,7 @@ impl Start {
     /// The type of the new block or node whose address the place holds.
     fn block(&self) -> Option<DyadPtr> {
         match self.first {
-            First::Node(t) => Some(t),
-            First::Record { t, behind: true, .. } => Some(t),
+            First::Node { t, .. } | First::Record { t, behind: true, .. } => Some(t),
             First::Nothing | First::Default(_) | First::EmptyMap | First::Record { .. } => None,
         }
     }
@@ -209,25 +226,20 @@ impl Start {
     /// Whether a line that waits for the run may run while the place is written.
     fn may_wait(&self) -> bool {
         match &self.first {
-            // A new node's slots take the defaults as they stand.
-            First::Nothing | First::EmptyMap | First::Node(_) => false,
-            First::Default(Default { outside, .. }) | First::Record { outside, .. } => {
-                outside.may_wait()
-            }
+            First::Nothing | First::EmptyMap => false,
+            First::Default(Default { outside, .. })
+            | First::Node { outside, .. }
+            | First::Record { outside, .. } => outside.may_wait(),
         }
     }
 
     /// What the defaults it starts with use of the code around them.
-    ///
-    /// # Safety
-    /// `self` must be an answer of [`of_type`], or a part of one.
-    pub(crate) unsafe fn outside(&self, starts: &Starts, types: &Core) -> Rc<Outside> {
+    pub(crate) fn outside(&self) -> Rc<Outside> {
         match &self.first {
             First::Nothing | First::EmptyMap => Rc::default(),
-            First::Default(Default { outside, .. }) | First::Record { outside, .. } => {
-                outside.clone()
-            }
-            &First::Node(t) => held_by(starts, types, (t, None)),
+            First::Default(Default { outside, .. })
+            | First::Node { outside, .. }
+            | First::Record { outside, .. } => outside.clone(),
         }
     }
 }
@@ -358,8 +370,10 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
     if union::is_union(types, t) {
         return Start { unused: vec![(0, union::TAG_BYTES)], first: First::Nothing };
     }
+    if starts_as_node(types, t) {
+        return only(as_node(starts, types, t, held(starts, types, t)));
+    }
     let behind = match place_layout(types, t) {
-        Some((Read::Container(_), _)) if meta::is_node_valued(t) => return only(First::Node(t)),
         Some((Read::Behind(_), _)) => true,
         Some((Read::Aggregate, _)) if meta::defined(t) => false,
         _ => return Start::nothing(),
@@ -369,9 +383,7 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
     let first = if !parts.is_empty() && parts.iter().all(|p| p.start.is_nothing()) {
         First::Nothing
     } else {
-        // SAFETY: each part is an answer of this read.
-        let each = parts.iter().map(|p| unsafe { p.start.outside(starts, types) });
-        let outside = Outside::of_all(each);
+        let outside = Outside::of_all(parts.iter().map(|p| p.start.outside()));
         let owns = parts.iter().any(|p| p.owns);
         First::Record { t, behind, parts, outside, owns }
     };
@@ -387,23 +399,28 @@ unsafe fn parts_of(starts: &Starts, types: &Core, t: DyadPtr) -> Vec<Part> {
     // SAFETY: each field is a hole from the store, and a record keeps a binding for each.
     let part = |((field, byte), &binding)| unsafe {
         let start = of_field(starts, types, t, field);
-        let given = match &start.first {
-            First::Nothing | First::EmptyMap => false,
-            First::Default(_) => true,
-            // No default of a node owns anything ([`owned_by_a_node`]).
-            First::Node(_) => false,
-            First::Record { owns, .. } => *owns,
-        };
-        let needs = copy::field_needs_owner(types, binding);
-        Part {
-            byte,
-            length: by_copy::place_width(types, hole::type_in(field)),
-            owns: given && needs,
-            ends: (needs && (given || start.block().is_some())).then_some(binding),
-            start,
-        }
+        let (owns, ends) = owned(types, binding, &start);
+        let length = by_copy::place_width(types, hole::type_in(field));
+        Part { byte, length, start, owns, ends }
     };
     instance::field_offsets(t).zip(bindings).map(part).collect()
+}
+
+/// Whether a default gives the field `binding`, which starts with `start`, or a field inside it, a
+/// value that owns something, and `binding` where what it starts with must be ended.
+///
+/// # Safety
+/// `binding` must be a field's binding dyad from the store.
+unsafe fn owned(types: &Core, binding: DyadPtr, start: &Start) -> (bool, Option<DyadPtr>) {
+    let given = match &start.first {
+        // A node in a field holds only its defaults, none of which owns ([`owned_by_a_node`]).
+        First::Nothing | First::EmptyMap | First::Node { .. } => false,
+        First::Default(_) => true,
+        First::Record { owns, .. } => *owns,
+    };
+    let needs = copy::field_needs_owner(types, binding);
+    let ends = needs && (given || start.block().is_some());
+    (needs && given, ends.then_some(binding))
 }
 
 /// Each two of `parts` that share a byte, by their places among them.
@@ -492,12 +509,59 @@ unsafe fn unused_bytes(t: DyadPtr, parts: &[Part]) -> Vec<(usize, usize)> {
     runs
 }
 
-/// What a field of the plain record `t` starts with: its default, else what its type starts with.
-/// A value that starts in a value of its own type would start without end, and a node whose fields
-/// declare no default is made by the write of the field, so both start with nothing.
+/// Whether a new place of `t` holds a new node: `t` is a type whose values are nodes that do not
+/// run.
 ///
 /// # Safety
-/// `field` must be the hole of a field of `t` from the store.
+/// As [`of_type`].
+unsafe fn starts_as_node(types: &Core, t: DyadPtr) -> bool {
+    meta::is_record_type(t)
+        && meta::run_body_of(t).is_null()
+        && meta::is_node_valued(t)
+        && !union::is_union(types, t)
+        && matches!(place_layout(types, t), Some((Read::Container(_), _)))
+}
+
+/// The fields of `t`, a type whose values are nodes, that start as a node of their own type: each
+/// with no default whose value is written part by part, as in a plain record.
+///
+/// # Safety
+/// As [`of_type`].
+unsafe fn held(starts: &Starts, types: &Core, t: DyadPtr) -> Vec<Held> {
+    let fields = array::items(meta::record_fields_of(t));
+    let bindings = array::items(meta::record_field_bindings_of(t));
+    let mut held = Vec::new();
+    for (slot, (&field, &binding)) in fields.iter().zip(bindings).enumerate() {
+        let ty = hole::type_in(field);
+        let in_parts = hashmap::is_hashmap(types, ty)
+            || matches!(place_layout(types, ty), Some((Read::Behind(_) | Read::Aggregate, _)));
+        if in_parts && hole::default_in(field).is_null() {
+            let width = by_copy::place_width(types, ty);
+            let start = of_field(starts, types, t, field);
+            let (_, ends) = owned(types, binding, &start);
+            held.push(Held { slot, ty, width, start, ends });
+        }
+    }
+    held
+}
+
+/// A new node of `t` whose slots of `held` start as it says.
+///
+/// # Safety
+/// `t` must be a type that [`starts_as_node`], and `held` empty or [`held`]'s answer for it.
+unsafe fn as_node(starts: &Starts, types: &Core, t: DyadPtr, held: Vec<Held>) -> First {
+    let defaults = held_by(starts, types, (t, None));
+    let outside = Outside::of_all(once(defaults).chain(held.iter().map(|h| h.start.outside())));
+    First::Node { t, held, outside }
+}
+
+/// What a field of the record `t` starts with: its default, else what its type starts with.
+/// A value that starts in a value of its own type would start without end, and a node whose fields
+/// declare no default is made by the write of the field, so both start with nothing; a node in it
+/// holds only the defaults its fields declare, since two types may hold each other.
+///
+/// # Safety
+/// `field` must be the hole of a field of `t`, a record type from the store.
 unsafe fn of_field(starts: &Starts, types: &Core, t: DyadPtr, field: DyadPtr) -> Rc<Start> {
     let (own, value) = (hole::type_in(field), hole::default_in(field));
     if !value.is_null() {
@@ -513,11 +577,15 @@ unsafe fn of_field(starts: &Starts, types: &Core, t: DyadPtr, field: DyadPtr) ->
     if own == t {
         return Rc::new(Start::nothing());
     }
-    let start = of_type(starts, types, own);
-    match start.first {
-        First::Node(node) if given(node).next().is_none() => Rc::new(Start::nothing()),
-        _ => start,
+    if starts_as_node(types, own) {
+        let first = if given(own).next().is_some() {
+            as_node(starts, types, own, Vec::new())
+        } else {
+            First::Nothing
+        };
+        return Rc::new(Start { unused: Vec::new(), first });
     }
+    of_type(starts, types, own)
 }
 
 #[cfg(test)]
@@ -572,18 +640,19 @@ unsafe fn write(rt: &mut Runtime, at: *mut u8, start: &Start) -> Result<(), RunE
             drop_model::end_line(rt, mark, written)?;
         }
         First::EmptyMap => std::ptr::write_unaligned(at.cast::<usize>(), 0),
-        &First::Node(t) => {
-            let node = this::empty_node(rt.store(), t);
+        First::Node { t, held, .. } => {
+            let node = new_node(rt, *t);
+            make(rt, node.cast(), start, held, |rt, field| {
+                let bytes = hold(rt.store(), node, field.slot, field.ty, field.width);
+                write(rt, bytes, &field.start)
+            })?;
             std::ptr::write_unaligned(at.cast::<usize>(), node as usize);
         }
         &First::Record { t, behind, ref parts, .. } => {
             let record = if behind { drop_model::new_behind(rt, t)? } else { at };
-            for (made, part) in parts.iter().enumerate() {
-                if let Err(fault) = write(rt, record.add(part.byte), &part.start) {
-                    let _ = unmake(rt, record, start, made);
-                    return Err(fault);
-                }
-            }
+            make(rt, record, start, parts, |rt, part| {
+                write(rt, record.add(part.byte), &part.start)
+            })?;
             // The place holds the value only once it is whole: a fault before ends its fields, not
             // it (›A checked error is a fault: the task that hit it is cancelled‹ [[R141]]).
             if behind {
@@ -594,33 +663,95 @@ unsafe fn write(rt: &mut Runtime, at: *mut u8, start: &Start) -> Result<(), RunE
     Ok(())
 }
 
-/// Ends what the first `made` fields of a new record at `record`, which never came whole, start
-/// with, last first, one that faults skipping the rest; then frees the record's block.
+/// Writes each of `fields` into `value`, a new record's bytes or a new node, by `write`; a fault ends
+/// those before it.
 ///
 /// # Safety
-/// `start` must be what the record starts with, its first `made` fields written.
+/// `start` must be what the value starts with, and `fields` all it starts.
+unsafe fn make<F>(
+    rt: &mut Runtime,
+    value: *mut u8,
+    start: &Start,
+    fields: &[F],
+    write: impl Fn(&mut Runtime, &F) -> Result<(), RunError>,
+) -> Result<(), RunError> {
+    for (made, field) in fields.iter().enumerate() {
+        if let Err(fault) = write(rt, field) {
+            let _ = unmake(rt, value, start, made);
+            return Err(fault);
+        }
+    }
+    Ok(())
+}
+
+/// Ends what the first `made` fields that [`make`] wrote into `value`, which never came whole, start
+/// with, last first, one that faults skipping the rest; then frees a record's block.
+///
+/// # Safety
+/// As [`make`], the first `made` fields written.
 unsafe fn unmake(
     rt: &mut Runtime,
-    record: *mut u8,
+    value: *mut u8,
     start: &Start,
     made: usize,
 ) -> Result<(), RunError> {
-    let First::Record { behind, parts, .. } = &start.first else {
-        return Ok(());
-    };
-    let ended = parts[..made].iter().rev().filter_map(|part| part.ends).try_for_each(|field| {
+    let end = |rt: &mut Runtime, field: DyadPtr, held: &dyn Fn(&Core, DyadPtr) -> i64| {
         let ty = rt.types().type_of(field);
-        // SAFETY: the field is written.
-        unsafe {
-            let held = (record as i64).take_part(rt.types(), field, ty);
-            drop_model::end_of_type(rt, ty, held).map(|_| ())
+        let held = held(rt.types(), ty);
+        drop_model::end_of_type(rt, ty, held).map(|_| ())
+    };
+    match &start.first {
+        First::Node { held, .. } => {
+            let slots = dyad::value(value as DyadPtr) as *const DyadPtr;
+            held[..made].iter().rev().try_for_each(|h| {
+                let Some(field) = h.ends else { return Ok(()) };
+                end(rt, field, &|types, ty| {
+                    let carry = carry_of(types, ty).expect("a value that is ended moves");
+                    load(carry, dyad::value(*slots.add(h.slot)))
+                })
+            })
         }
-    });
-    if *behind {
-        drop_model::heap_free(record);
-        rt.note_free();
+        First::Record { behind, parts, .. } => {
+            let ended = parts[..made].iter().rev().try_for_each(|part| {
+                let Some(field) = part.ends else { return Ok(()) };
+                end(rt, field, &|types, ty| (value as i64).take_part(types, field, ty))
+            });
+            if *behind {
+                drop_model::heap_free(value);
+                rt.note_free();
+            }
+            ended
+        }
+        First::Nothing | First::Default(_) | First::EmptyMap => Ok(()),
     }
-    ended
+}
+
+/// A new node of `t`, the values its slots hold its own.
+///
+/// # Safety
+/// `t` must be a type that [`starts_as_node`].
+unsafe fn new_node(rt: &mut Runtime, t: DyadPtr) -> DyadPtr {
+    let types: *const Core = rt.types();
+    let node = this::empty_node(rt.store(), t);
+    this::own_values(rt.store(), &*types, node);
+    node
+}
+
+/// Puts a new node of `ty` into `slot` of `node`: where its bytes lie, all zero.
+///
+/// # Safety
+/// `node` must be a node [`new_node`] made, and `slot` that of a field of type `ty`, whose values
+/// are `width` bytes.
+unsafe fn hold(
+    store: &mut Store,
+    node: DyadPtr,
+    slot: usize,
+    ty: DyadPtr,
+    width: usize,
+) -> *mut u8 {
+    let held = store.alloc_blob(ty, &vec![0; width]);
+    *(dyad::value(node) as *mut DyadPtr).add(slot) = held;
+    dyad::value(held)
 }
 
 fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
@@ -726,9 +857,16 @@ unsafe fn lower_write(lw: &mut Lowerer, at: At, start: &Start) -> Result<(), Com
             let empty = lw.const_i64(0);
             at.write_word(lw, empty)
         }
-        &First::Node(t) => {
-            let t = lw.node_addr(t);
-            let node = lw.call_seed(compiled_empty_node as *const () as usize, &[t])?;
+        First::Node { t, held, .. } => {
+            let of = lw.node_addr(*t);
+            let node = lw.call_seed(compiled_new_node as *const () as usize, &[of])?;
+            lw.making(node, *t, held, |lw, field| {
+                let (slot, ty) = (lw.const_i64(field.slot as i64), lw.node_addr(field.ty));
+                let width = lw.const_i64(field.width as i64);
+                let entry = compiled_hold as *const () as usize;
+                let bytes = lw.call_seed(entry, &[node, slot, ty, width])?;
+                lower_write(lw, At::Bytes(bytes, 0), &field.start)
+            })?;
             at.write_word(lw, node)
         }
         &First::Record { t, behind, ref parts, .. } => {
@@ -778,7 +916,19 @@ unsafe extern "C" fn compiled_unmake(
 }
 
 /// # Safety
-/// Called only by compiled code, with its context and a type whose values are nodes.
-unsafe extern "C" fn compiled_empty_node(ctx: *mut Context, t: DyadPtr) -> i64 {
-    this::empty_node((*crate::run::runtime_of(ctx)).store(), t) as i64
+/// Called only by compiled code, with its context and a type that [`starts_as_node`].
+unsafe extern "C" fn compiled_new_node(ctx: *mut Context, t: DyadPtr) -> i64 {
+    new_node(&mut *crate::run::runtime_of(ctx), t) as i64
+}
+
+/// # Safety
+/// Called only by compiled code, with its context and what [`hold`] is handed.
+unsafe extern "C" fn compiled_hold(
+    ctx: *mut Context,
+    node: DyadPtr,
+    slot: usize,
+    ty: DyadPtr,
+    width: usize,
+) -> i64 {
+    hold((*crate::run::runtime_of(ctx)).store(), node, slot, ty, width) as i64
 }

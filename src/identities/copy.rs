@@ -340,29 +340,23 @@ unsafe fn copy_block(
     Ok(copy)
 }
 
-/// A new node of `ty` holding `node`'s fields, each owned one a copy of its own: a node as its
-/// slot holds it, an owning pointer as a new node of the field's type holding the new block's
-/// address, as a field write stores one.
+/// A new node of `ty` holding a copy of each of `node`'s values that owns memory or is written in
+/// place. A field that holds no value keeps what its slot holds, null or the operand a parse put
+/// there.
 ///
 /// # Safety
 /// `node` must be a node of `ty`, a type a Logos `parse` builds, laid out as its fresh nodes are.
 unsafe fn copy_node(rt: &mut Runtime, ty: DyadPtr, node: DyadPtr) -> Result<DyadPtr, RunError> {
+    let types: *const Core = rt.types();
     let copy = super::this::copy_of(rt.store(), node);
+    super::this::own_values(rt.store(), &*types, copy);
     let slots = dyad::value(copy) as *mut DyadPtr;
-    for (k, (binding, field_ty)) in fields(ty).enumerate() {
-        let held = *slots.add(k);
-        if held.is_null() {
+    for (k, (_, field_ty)) in fields(ty).enumerate() {
+        if owned(&*types, field_ty).is_none() {
             continue;
         }
-        match field_owned(rt.types(), binding, field_ty) {
-            Some(Owned::Node(t)) => *slots.add(k) = copy_node(rt, t, held)?,
-            Some(Owned::Block(_)) => {
-                let mut word = std::ptr::read_unaligned(dyad::value(held) as *const u64);
-                deepen(rt, field_ty, (&mut word as *mut u64).cast())?;
-                *slots.add(k) = rt.store().alloc_blob(field_ty, &word.to_ne_bytes());
-            }
-            // A field of a record or a map keeps the node it was written from, run at each read.
-            Some(Owned::Behind(_) | Owned::Record(_) | Owned::Map(_) | Owned::Dyad) | None => {}
+        if let Some(at) = super::this::value_in(&*types, slots.add(k), field_ty) {
+            deepen(rt, field_ty, at)?;
         }
     }
     Ok(copy)

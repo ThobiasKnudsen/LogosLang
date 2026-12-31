@@ -1887,7 +1887,7 @@ impl<'a> Parser<'a> {
                 if !start.runs() {
                     return Ok(place);
                 }
-                let outside = start.outside(&self.rt.store.starts, self.types);
+                let outside = start.outside();
                 let node = crate::identities::start::build(self.rt.store, self.types, place, t);
                 self.use_outside(node, outside).map_err(|e| self.fail_at(at, e))?;
                 node

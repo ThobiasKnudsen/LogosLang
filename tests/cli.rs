@@ -44309,6 +44309,454 @@ fn a_write_ends_what_it_displaces_and_holds_its_own_at_every_place() {
     ]);
 }
 
+/// A field's write puts the value there once, where the line is written, and the field ends it
+/// once, whether or not its type has a `parse` (›A field is filled at run, per evaluation; its type
+/// decides how the operand is used‹ [[R193]]).
+#[test]
+fn a_field_of_a_type_with_a_parse_is_written_as_a_plain_record_s_is() {
+    // The field's type, two names holding values of it, how `x.v` is read, and what the two and
+    // the write over the first print.
+    let kinds = [
+        ("num", "i32", "a := i32 1, b := i32 2", "x.v", "1", "2", ""),
+        ("rat", "rational_number", "a := (1/3), b := (2/3)", "x.v", "1/3", "2/3", ""),
+        ("rec", "pr", "a := pr (1, 2), b := pr (3, 4)", "x.v.n", "1", "3", ""),
+        (
+            "map",
+            "hashmap i32 -> mut i32",
+            "a := mut hashmap i32 -> mut i32, a.set(3, 1), \
+             b := mut hashmap i32 -> mut i32, b.set(3, 2)",
+            "(x.v)[3]",
+            "1",
+            "2",
+            "",
+        ),
+        ("text", "string", "a := «one», b := «two»", "x.v", "one", "two", ""),
+        (
+            "address",
+            "@mut i32",
+            "i := mut i32 1, j := mut i32 2, a := &i, b := &j",
+            "x.v@",
+            "1",
+            "2",
+            "",
+        ),
+        ("one_of", "un", "a := mut un, a.i = 1, b := mut un, b.i = 2", "x.v.i", "1", "2", ""),
+        (
+            "list",
+            "vec mut i32",
+            "a := vec mut i32 [1], b := vec mut i32 [2]",
+            "x.v[0]",
+            "1",
+            "2",
+            "",
+        ),
+        ("freeing", "bag", "a := bag (1), b := bag (2)", "x.v.n", "1", "2", "freed 1\n"),
+    ];
+    let mut want = String::new();
+    for (name, _, _, _, a, b, freed) in &kinds {
+        // `x` ends before the names it was written from, the last made first.
+        let ends = if freed.is_empty() { "" } else { "freed 2\nfreed 2\nfreed 1\n" };
+        want += &format!("{name}\nran\n{a} {a}\n{freed}{b}\n{ends}");
+    }
+    want += "5 1\n";
+    let parse = ", parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape.is_constructed[0] = true )";
+    let program = |parse: &str| {
+        let mut src = format!(
+            "{PRINTING_BAG}, pr := type ( n := pub mut i32, k := pub mut i32 ), \
+             un := type union ( i := mut i32, b := mut bool )"
+        );
+        for (name, ty, names, read, _, _, _) in &kinds {
+            let free = match *name {
+                "list" | "freeing" => ", free := static pub fn () -> void ( v.free() )",
+                _ => "",
+            };
+            src += &format!(
+                ", l_{name} := type ( v := pub mut {ty}{free}{parse} ), \
+                 mk_{name} := fn (c := {ty}) -> {ty} ( print «ran», c ), \
+                 f_{name} := fn () -> void ( {names}, x := mut l_{name}, \
+                 x.v = mk_{name}(a), print «{{{read}}} {{{read}}}», \
+                 x.v = b, print «{{{read}}}» ), print «{name}», f_{name}()"
+            );
+        }
+        src + ", p := mut pr (1, 2), x := mut l_rec, x.v = p, x.v.n = 5, print «{x.v.n} {p.n}»"
+    };
+    assert_runs_on_any_heap(&[(program(""), &want), (program(parse), &want)]);
+}
+
+/// A list written into a field out of a `dyad` is the field's own: the end of the place that held
+/// it ends the place's list alone (›A field whose type fills `free` owns what it holds; one that
+/// only borrows is written `@t ?`‹ [[R68]]).
+#[test]
+fn a_field_of_a_type_with_a_parse_takes_its_own_list_out_of_a_dyad() {
+    let program = |parse: &str, in_fn: bool| {
+        let body = "d := mut dyad ?, d = vec bag [bag (7)], v := mut tn, v.p = d, \
+                    print «written», d = i32 3, print «{v.p[0].n}»";
+        let body = match in_fn {
+            true => format!("f := fn () -> void ( {body} ), f()"),
+            false => body.to_string(),
+        };
+        format!(
+            "{PRINTING_BAG}, tn := type ( p := pub mut vec bag, \
+             free := static pub fn () -> void ( p.free() ){parse} ), {body}"
+        )
+    };
+    let parse = ", parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape.is_constructed[0] = true )";
+    let want = "written\nfreed 7\n7\nfreed 7\n";
+    assert_runs_on_any_heap(&[
+        (program("", false), want),
+        (program("", true), want),
+        (program(parse, false), want),
+        (program(parse, true), want),
+    ]);
+}
+
+/// A write of a field goes into the node the field's value lies in, so whoever holds the value
+/// reads what was written, and no value reads another's write: not one made by the same type, nor
+/// one a field was copied from (›Writing a value writes in place; the dyad keeps its address‹
+/// [[R99]]). What is written over ends once, also where the right side reads it or fails.
+#[test]
+fn a_write_of_a_field_of_a_type_with_a_parse_goes_in_place() {
+    let defs = |parse: &str| {
+        format!(
+            "{PRINTING_BAG}, error.oops := «no», \
+             pr := type ( n := pub mut i32, k := pub mut i32 ), \
+             rk := type ( n := pub mut i32, \
+             ask := static pub fn (g := fn () -> void) -> i32 ( g(), n ) ), \
+             tn := type ( p := pub mut pr, r := pub mut pr, d := pub mut i32 7{parse} ), \
+             tq := type ( p := pub mut rational_number, r := pub mut rational_number{parse} ), \
+             ta := type ( p := pub mut rk{parse} ), \
+             tb := type ( p := pub mut bag, r := pub mut bag, \
+             free := static pub fn () -> void ( p.free(), r.free() ){parse} ), \
+             tm := type ( q := pub mut rational_number, r := pub mut bag, \
+             free := static pub fn () -> void ( r.free() ){parse} ), \
+             e := fn (n := i32) -> pr! ( if n > 0 ( error.oops «no» ), pr (8, 8) ), \
+             eb := fn (n := i32) -> bag! ( if n > 0 ( error.oops «no» ), bag (8) )"
+        )
+    };
+    let rows = [
+        // Values of one type, one of them made after the write.
+        (
+            "a := mut tn, b := mut tn, a.p = pr (1, 2), b.p = pr (3, 4), a.p = pr (9, 9), a.d = 9, \
+             c := mut tn, c.p = pr (5, 6), print «{a.p.n} {b.p.n} {c.p.n} {a.d} {b.d} {c.d}»",
+            "9 3 5 9 7 7\n",
+        ),
+        (
+            "a := mut tn, b := mut tn, a.p.n = 1, b.p.n = 3, a.p.n = 9, c := mut tn, c.p.n = 5, \
+             print «{a.p.n} {b.p.n} {c.p.n}»",
+            "9 3 5\n",
+        ),
+        (
+            "a := mut tn, b := mut tn, a.p = pr (1, 2), b.p = a.p, b.r = a.p, b.p = pr (9, 9), \
+             b.r.n = 8, print «{a.p.n} {b.p.n} {b.r.n}»",
+            "1 9 8\n",
+        ),
+        (
+            "a := mut tq, b := mut tq, a.p = 1/2, b.p = a.p, b.r = a.p, a.p = 9/2, b.r = 5/2, \
+             print «{a.p} {b.p} {b.r}»",
+            "9/2 1/2 5/2\n",
+        ),
+        (
+            "v := mut tm, v.q = 1/2, v.r = bag (2), w := mut v, w.q = 9/2, print «{v.q} {w.q}», \
+             v.q = 7/2, print «{v.q} {w.q}»",
+            "1/2 9/2\n7/2 9/2\nfreed 2\nfreed 2\n",
+        ),
+        // The right side reads the field, or fails.
+        (
+            "v := mut tn, v.p = pr (1, 7), v.p = pr (v.p.n + 1, v.p.n), v.p = v.p, \
+             print «{v.p.n} {v.p.k}», v.p = pr (v.p.k, v.p.n), print «{v.p.n} {v.p.k}»",
+            "2 1\n1 2\n",
+        ),
+        (
+            "v := mut tn, v.p = pr (1, 2), v.r = pr (3, 4), t := v.p, v.p = v.r, v.r = t, \
+             print «{v.p.n} {v.p.k} {v.r.n} {v.r.k}»",
+            "3 4 1 2\n",
+        ),
+        (
+            "v := mut tb, v.p = bag (1), v.r = bag (2), v.p = bag (v.p.n + 10), v.p = v.p, \
+             v.p = v.r, print «{v.p.n} {v.r.n}»",
+            "freed 1\nfreed 11\nfreed 11\n2 2\nfreed 2\nfreed 2\n",
+        ),
+        (
+            "v := mut tn, v.p = pr (1, 2), \
+             w := fn (n := i32) -> i32! ( v.p = try e(n), i32 1 ), \
+             print «{w(1) catch 0} {v.p.n}», print «{w(0) catch 0} {v.p.n}»",
+            "0 1\n1 8\n",
+        ),
+        (
+            "v := mut tb, v.p = bag (1), v.r = bag (2), \
+             w := fn (n := i32) -> i32! ( v.p = try eb(n), i32 1 ), \
+             print «{w(1) catch 0} {v.p.n}», print «{w(0) catch 0} {v.p.n}»",
+            "0 1\nfreed 1\n1 8\nfreed 8\nfreed 2\n",
+        ),
+        // A method that goes on after its value was written over.
+        (
+            "a := mut ta, a.p = rk (4), w := fn () -> void ( a.p = rk (5) ), print «{a.p.ask(w)}»",
+            "5\n",
+        ),
+    ];
+    let parse =
+        ", parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )";
+    let mut cases = Vec::new();
+    for (body, want) in rows {
+        cases.push((format!("{}, {body}", defs("")), want));
+        cases.push((format!("{}, {body}", defs(parse)), want));
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
+/// Two places may hold one node: an operand a `parse` puts in two fields, or in a value it handed
+/// on before, and what a value was copied with. A write of one leaves the others as they were
+/// (›`:=` decides nothing about copy or reference; the type's reading rule does‹ [[R107]]).
+#[test]
+fn a_write_of_a_field_leaves_every_other_holder_of_its_node_as_it_was() {
+    let done = "tape.is_constructed[0] = true";
+    let keeper = format!("parse := static pub fn (tape := parsing_tape) -> void! ( {done} )");
+    let over = |lines: &str| {
+        format!(
+            "k := mut rational_number 1/2, \
+             t2 := type ( a := pub mut rational_number, b := pub mut rational_number, {keeper} ), \
+             w := fn (v := mut dyad) -> void ( v.b = 3/2 ), \
+             q := type ( associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = t2, \
+             tape[0].b = tape[1], {lines}, {done}, tape.remove(1) ) ), \
+             x := mut q k, x.a = 9/2, print «{{x.a}} {{x.b}} {{k}}»"
+        )
+    };
+    assert_runs_on_any_heap(&[
+        (over("tape[0].a = tape[1]"), "9/2 1/2 1/2\n"),
+        (over("w(tape[0]), tape[0].a = tape[1]"), "9/2 3/2 1/2\n"),
+        (
+            format!(
+                "import file «./identities/vec.logos», {PRINTING_BAG}, \
+                 tl := type ( l := pub mut vec bag, r := pub mut rational_number, \
+                 free := static pub fn () -> void ( l.free() ), {keeper} ), \
+                 x := mut tl, x.r = 1/2, x.l = vec bag [bag (1)], y := mut x, \
+                 y.l = vec bag [bag (2), bag (3)], y.r = 9/2, \
+                 print «{{x.l[0].n}} {{x.r}} {{y.l[1].n}} {{y.r}}»"
+            ),
+            "freed 1\n1 1/2 3 9/2\nfreed 2\nfreed 3\nfreed 1\n",
+        ),
+    ]);
+}
+
+/// A `static` function a `run` calls bare works on a value whose fields hold nodes, as every other
+/// value's do (›A bare call of a `static` function works on the value the calling body is about‹
+/// [[R238]]), on both tiers.
+#[test]
+fn a_static_function_of_a_run_reads_and_writes_a_rational_field() {
+    let program = |own: &str, fields: &str, out: &str, set: &str, operand: &str| {
+        let defs = format!(
+            "m := type ( a := pub mut rational_number, {own}output_type := static pub type {out}, \
+             set := static pub fn () -> {out} ( {set} ), go := static pub fn () -> {out} ( set() ), \
+             run := static pub fn () -> output_type ( go() ) ), \
+             q := type ( associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = m, \
+             tape[0].a = tape[1], {fields}tape.is_constructed[0] = true, tape.remove(1) ) )"
+        );
+        let body = format!("x := mut rational_number 1/2, print «{{q {operand}}} {{x}}»");
+        [
+            format!("{defs}, {body}"),
+            format!("{defs}, f := fn () -> void ( {body} ), f()"),
+            format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()"),
+        ]
+    };
+    let number = ("n := pub mut i32, ", "tape[0].n = i32 1, ");
+    let cases = [
+        (program("", "", "i32", "a = 9/2, 3", "x"), "3 1/2\n"),
+        (program("", "", "i32", "a = 9/2, print «{a}», 3", "x"), "9/2\n3 1/2\n"),
+        (program("", "", "i32", "a = 9/2, print «{a}», 3", "(1/2)"), "9/2\n3 1/2\n"),
+        (program("", "", "i32", "a = a + 1/2, print «{a}», 3", "x"), "1\n3 1/2\n"),
+        (program("", "", "rational_number", "a", "x"), "1/2 1/2\n"),
+        (
+            program(number.0, number.1, "i32", "n = 4, a = 9/2, n = 5, print «{a} {n}», 3", "x"),
+            "9/2 5\n3 1/2\n",
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(sources, want)| sources.map(|src| (src, want)))
+    .collect::<Vec<_>>();
+    assert_runs_on_any_heap(&cases);
+    // A record that fills `free` is handed over by its bytes too.
+    let defs = format!(
+        "{PRINTING_BAG}, m := type ( a := pub mut bag, output_type := static pub type i32, \
+         get := static pub fn () -> i32 ( a.n ), run := static pub fn () -> output_type ( get() ), \
+         free := static pub fn () -> void ( a.free() ) ), \
+         q := type ( associativity := static pub right, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = m, \
+         tape[0].a = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )"
+    );
+    let body = "x := mut bag (4), print «{q x}»";
+    assert_bodies_run_on_any_heap(&defs, &[(true, body, "4\nfreed 4\n")]);
+}
+
+/// A field that holds a record, a union, a rational or a value with an end is written any number of
+/// times in the nodes its value began with.
+#[test]
+fn a_write_of_a_field_of_a_type_with_a_parse_leaves_no_node() {
+    let kinds = [
+        ("pr", "", "pr (i, 2)"),
+        ("sh", "", "u"),
+        ("rational_number", "", "1/2"),
+        ("quiet", "free := static pub fn () -> void ( p.free() ), ", "quiet (i)"),
+    ];
+    for (field, free, value) in kinds {
+        let written = |n: usize| {
+            store_nodes(&format!(
+                "pr := type ( n := pub mut i32, k := pub mut i32 ), \
+                 sh := type union ( r := mut i32, w := mut pr ), u := mut sh, u.w = pr (1, 2), \
+                 z := mut i32 0, \
+                 quiet := type ( n := pub mut i32, free := static pub fn () -> void ( z = n ) ), \
+                 tn := type ( p := pub mut {field}, {free}\
+                 parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape.is_constructed[0] = true ) ), \
+                 v := mut tn, for i in 0..{n} ( v.p = {value} )"
+            ))
+        };
+        assert_eq!(written(10), written(300), "{field}");
+    }
+    // A value that starts with a node of its own is written in that one: itself and the node.
+    let made = |n: usize| {
+        store_nodes(&format!(
+            "pd := type ( n := pub mut i32 7, k := pub mut i32 1 ), \
+             tn := type ( p := pub mut pd, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             tape.is_constructed[0] = true ) ), \
+             f := fn () -> void ( v := mut tn, v.p = pd (1, 2) ), for i in 0..{n} ( f() )"
+        ))
+    };
+    assert_eq!(made(300) - made(10), 290 * 2);
+}
+
+/// A field no line has written starts with what its type starts with, on both tiers: a record's
+/// defaults and the empty map, written part by part as a plain record's are, each value its own
+/// (›A value of several fields is filled one field at a time‹ [[R105]]).
+#[test]
+fn a_field_of_a_type_with_a_parse_starts_as_a_plain_record_s_does() {
+    let defs = |parse: &str| {
+        format!(
+            "{PRINTING_BAG}, pd := type ( n := pub mut i32 7, k := pub mut i32 ), \
+             fd := type ( n := pub mut i32 3, free := static pub fn () -> void ( print «end {{n}}» ) ), \
+             in2 := type ( a := pub mut pd, z := pub mut i32 ), \
+             l := type ( v := pub mut in2, m := pub mut hashmap i32 -> mut i32, w := pub mut fd, \
+             free := static pub fn () -> void ( w.free() ){parse} )"
+        )
+    };
+    let body = "for i in 0..2 ( x := mut l, x.v.a.k = 1, x.v.z = 2, x.m.set(3, 4), \
+                print «{x.v.a.n} {x.v.a.k} {x.v.z} {(x.m)[3]} {x.w.n}», x.v.a.n = 5 )";
+    let row = "7 1 2 4 3|end 3";
+    for parse in [
+        "",
+        ", parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )",
+    ] {
+        assert_runs_in_every_scope(&defs(parse), &[(body, format!("{row}|{row}"))]);
+    }
+}
+
+/// As [`a_field_of_a_type_with_a_parse_starts_as_a_plain_record_s_does`], for a default that runs
+/// code (›Two muts, and the storage partition‹ [[R129]]): it runs once for each value made, where
+/// one fails the fields made before it end, last first, and the code that makes the value answers
+/// for what it uses.
+#[test]
+fn a_default_runs_in_a_field_of_a_type_with_a_parse_as_in_a_plain_record_s() {
+    let types = |parse: &str| {
+        format!(
+            "{PRINTING_BAG}, c := mut i32 0, nx := fn () -> i32 ( c = c + 1, c ), \
+             ls := mut vec i32 [1], v := mut bag (40), \
+             pd := type ( n := pub mut i32 nx(), k := pub mut i32 (( i := mut i32 3, i * 2 )) ), \
+             up := type ( p := pub mut pd, z := pub mut i32 ), \
+             bd := type ( b := pub mut bag (nx()), free := static pub fn () -> void ( b.free() ) ), \
+             bad := type ( b := pub bag (nx()), y := pub i32 (ls[9]), \
+             free := static pub fn () -> void ( b.free() ) ), \
+             t := type ( u := pub mut up, w := pub mut bd, \
+             free := static pub fn () -> void ( w.free() ){parse} ), \
+             tf := type ( a := pub mut bd, w := pub mut bd, u := pub mut bad, \
+             free := static pub fn () -> void ( a.free(), w.free(), u.free() ){parse} ), \
+             re := type ( n := pub mut i32 (v.n + 1) ), tr := type ( u := pub mut re{parse} ), \
+             en := type ( n := pub mut i32 (( v = bag (41), 1 )) ), \
+             te := type ( u := pub mut en{parse} ), k := fn (q := bag, n := i32) -> i32 ( q.n + n )"
+        )
+    };
+    for parse in [
+        "",
+        ", parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )",
+    ] {
+        let defs = types(parse);
+        assert_runs_in_every_scope(
+            &defs,
+            &[
+                (
+                    "for i in 0..2 ( x := mut t, x.u.z = 1, \
+                     print «{x.u.p.n} {x.u.p.k} {x.w.b.n}», x.u.p.n = 90 )",
+                    "1 6 2|freed 2|3 6 4|freed 4|freed 40",
+                ),
+                (
+                    "x := mut t, x.u.z = 1, y := mut x, y.u.p.n = 50, \
+                     print «{x.u.p.n} {y.u.p.n} {x.w.b.n} {y.w.b.n}»",
+                    "1 50 2 2|freed 2|freed 2|freed 40",
+                ),
+                ("x := mut tr, v.n = 50, y := mut tr, print «{x.u.n} {y.u.n}»", "41 51|freed 50"),
+            ],
+        );
+        for src in [
+            format!("{defs}, x := mut tf, print «made»"),
+            format!("{defs}, f := fn () -> void ( x := mut tf, print «made» ), f()"),
+            format!("{defs}, f := fn () -> void ( x := mut tf, print «made» ), f.compile(), f()"),
+        ] {
+            let (code, stdout, stderr) = run_line(&src);
+            let want = (Some(1), printed("freed 3|freed 2|freed 1|freed 40"));
+            assert_eq!((code, stdout), want, "{src}: stderr: {stderr}");
+            assert!(stderr.contains("error.index_out_of_range"), "{src}: stderr: {stderr}");
+        }
+        assert_refused(&[
+            (&format!("{defs}, v.free(), x := mut tr"), "`v` is dead here"),
+            (
+                &format!("{defs}, print «{{k(v, ( q := mut te, q.u.n ))}}»"),
+                "`( q := mut te, q.u.n )` may replace or free `v` while `k` uses it",
+            ),
+        ]);
+    }
+}
+
+/// A type that holds itself, and one that holds another through a record, starts with the defaults
+/// its own fields declare and no value further in, so a start ends.
+#[test]
+fn a_type_with_a_parse_that_holds_itself_starts_with_an_end() {
+    let parse =
+        "parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )";
+    let defs = format!(
+        "l := type ( n := pub mut i32 7, next := pub mut l, {parse} ), \
+         m := type ( n := pub mut i32 5, {parse} ), \
+         pq := type ( q := pub mut m, k := pub mut i32 2 ), h := type ( r := pub mut pq, {parse} )"
+    );
+    assert_runs_in_every_scope(
+        &defs,
+        &[("a := mut l, print «{a.n}»", "7"), ("a := mut h, print «{a.r.q.n} {a.r.k}»", "5 2")],
+    );
+}
+
+/// A slot that still holds the operand its `parse` put there holds no value: nothing is ended for
+/// it, by the field or by a write over it, and a name placed there keeps its own.
+#[test]
+fn a_field_that_holds_an_operand_ends_nothing_of_it() {
+    let defs = format!(
+        "{PRINTING_BAG}, l := type ( v := pub mut bag, \
+         free := static pub fn () -> void ( v.free() ), \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
+         q := type ( associativity := static pub right, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = l, \
+         tape[0].v = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), w := bag (4)"
+    );
+    assert_runs_on_any_heap(&[
+        (format!("{defs}, x := q w, print «{{x.v.n}}»"), "4\nfreed 4\n"),
+        (
+            format!("{defs}, x := mut q w, x.v = bag (5), print «{{x.v.n}} {{w.n}}»"),
+            "5 4\nfreed 5\nfreed 4\n",
+        ),
+    ]);
+}
+
 /// A write from the list it writes, or of a whole list or map a list holds, takes its copy before
 /// the old value ends.
 #[test]
