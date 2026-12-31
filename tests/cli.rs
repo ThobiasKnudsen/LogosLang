@@ -20919,6 +20919,135 @@ fn a_text_key_a_parse_hands_to_at_is_read_where_the_call_runs() {
     }
 }
 
+/// Each program is refused at the character `^` marks in it, with what an index of `takes` values
+/// says.
+fn assert_index_count(takes: &str, rows: &[&str]) {
+    for row in rows {
+        let at = row[..row.rfind('^').expect("the row marks a place")].chars().count() + 1;
+        let src = row.replace('^', "");
+        let want = format!(
+            "1:{at}: error: a call's argument count does not match its function: \
+             this `[…]` takes {takes}"
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(&want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]: one value too many is refused where it
+/// starts, before anything of it is read or run.
+#[test]
+fn an_index_of_more_values_than_at_takes_is_refused_where_it_is_written() {
+    let xs = "xs := mut vec mut i32 [5, 6]";
+    let a = "a := mut array mut i32 [5, 6]";
+    let m = "m := mut hashmap i32 -> mut i32, m.set(1, 7)";
+    let runs = "wo := fn () -> i32 ( print «ran», 0 ), g := fn () -> dyad ( print «early», 1 )";
+    let owner =
+        "o := type ( l := pub mut vec mut i32, free := static pub fn () -> void ( l.free() ) ), \
+                 xs := mut vec mut i32 [5, 6], n := mut o, n.l = xs";
+    let parse = |line: &str| {
+        format!(
+            "q := type ( parse_rank := static pub 60, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {line}, \
+             tape.is_constructed[0] = true, tape.remove(1) ) ), x := q (i32 5), x"
+        )
+    };
+    let rows = [
+        format!("{xs}, xs[1, ^0]"),
+        format!("{xs}, xs[1, ^0, 1]"),
+        format!("{xs}, xs[1, ^0] = 9"),
+        format!("{a}, a[1, ^0]"),
+        format!("{a}, a[1, ^0] = 9"),
+        format!("{m}, m[1, ^2]"),
+        format!("{m}, m[1, ^2] = 7"),
+        format!("{xs}, (xs)[1, ^0]"),
+        format!("{xs}, f := fn () -> i32 ( xs[1, ^0] ), f()"),
+        format!("f := fn () -> i32 ( {xs}, xs[1, ^0] ), f.compile(), f()"),
+        "f := fn () -> vec i32 ( vec i32 [5, 6] ), f()[1, ^0]".into(),
+        "o := type ( f := pub mut i32 ), xs := vec o [o(5), o(6)], xs[1, ^0].f".into(),
+        "xs := vec (vec i32) [vec i32 [1, 2], vec i32 [3, 4]], xs[0][1, ^0]".into(),
+        "xs := vec (vec i32) [vec i32 [1, 2], vec i32 [3, 4]], xs[1, ^0][0]".into(),
+        "d := mut dyad ?, d = vec i32 [5, 6], d[1, ^0]".into(),
+        "t := type offset 32 i32, a := t:attributes, a[0, ^1]:type".into(),
+        format!("{runs}, {xs}, xs[1, ^wo()]"),
+        format!("{runs}, {xs}, xs[1, ^g() + 1]"),
+        format!("{runs}, {xs}, e := mut dyad ?, e = i32 0, xs[1, ^e]"),
+        format!("{owner}, n.l[1, ^0]"),
+        format!("{owner}, n.l[1, ^0] = 9"),
+        format!("{runs}, {owner}, p := &n, p@.l[wo(), ^1]"),
+        format!("{owner}, at := fn (i := i32) -> @o ( &n ), at(0)@.l[0, ^1]"),
+        parse("tape[0] = tape[1, ^0]"),
+        parse("tape[0, ^1] = i32 1"),
+    ];
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    assert_index_count("1 value; an element of an element is written `xs[k][j]`", &rows);
+}
+
+#[test]
+fn an_index_of_no_value_is_refused_at_its_closer() {
+    let owner = "o := { l := pub vec i32 [5, 6] }";
+    let rows = [
+        "xs := vec i32 [5, 6], xs[^]".to_string(),
+        "a := array i32 [5, 6], a[^]".into(),
+        "m := mut hashmap i32 -> i32, m.set(1, 7), m[^]".into(),
+        format!("{owner}, o.l[^]"),
+    ];
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    assert_index_count("1 value\n", &rows);
+}
+
+/// ›A bracket goes to the call whole‹ [[R228]]: the `at` of the value's type says how many.
+#[test]
+fn an_index_holds_as_many_values_as_the_at_of_its_type_takes() {
+    let mat = "mat := type ( n := pub mut i32 7, \
+               at := pub static fn (i := i32, j := i32) -> i32 ( n * i + j ), \
+               associativity := static pub left, \
+               parse := static pub fn (tape := parsing_tape) -> void! ( \
+               if (tape[0]:type != type and tape[1]:type == square_brackets) ( \
+               tape[0] = tape[0].at(tape[1].dyads[0], tape[1].dyads[1]), tape.remove(1) ), \
+               tape.is_constructed[0] = true ) ), v := mut mat, v.n = 7";
+    let held = format!("{mat}, h := type ( m := pub mut mat ), o := mut h, o.m = v");
+    for (defs, value) in [(mat, "v"), (held.as_str(), "o.m")] {
+        for compiled in ["", "f.compile(), "] {
+            let src = format!("{defs}, f := fn () -> i32 ( {value}[2, 3] ), {compiled}f()");
+            assert_eq!(run_line(&src), (Some(0), "17\n".into(), String::new()), "{src}");
+        }
+        let rows = [
+            format!("{defs}, {value}[^]"),
+            format!("{defs}, {value}[2^]"),
+            format!("{defs}, {value}[2, 3, ^4]"),
+        ];
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        assert_index_count("2 values\n", &rows);
+    }
+    // Which of the two an index goes to is not known where it is written.
+    let signed = mat
+        .replace("associativity", "at_signed := static fn (i := i64) -> i32 ( n ), associativity");
+    assert_prints(&[(&format!("{signed}, v[2, 3, 4]"), "17")]);
+    // A type with no `at` reads its bracket by its own `parse`, whatever it holds.
+    let size = "b := type ( n := pub mut i32, associativity := static pub left, \
+                parse := static pub fn (tape := parsing_tape) -> void! ( \
+                if (tape[0]:type != type and tape[1]:type == square_brackets) ( \
+                tape[0] = tape[1].dyads.size, tape.remove(1) ), \
+                tape.is_constructed[0] = true ) ), v := mut b, v.n = 7";
+    assert_prints(&[(&format!("{size}, v[1, 2, 3]"), "3"), (&format!("{size}, v[]"), "0")]);
+}
+
+#[test]
+fn a_list_that_indexes_nothing_holds_any_number_of_values() {
+    assert_prints(&[
+        ("xs := vec i32 [5, 6], xs[1,]", "6"),
+        ("t := type i32, a := array t [4, 5], a[1]", "5"),
+        ("mk := fn () -> type ( i32 ), a := array mk() [4, 5], a[1]", "5"),
+        ("ts := vec type [i32, i64], a := array ts[0] [4, 5], a[1]", "5"),
+        ("o := { t := pub static type i32 }, a := array (o.t) [4, 5], a[1]", "5"),
+        ("f := fn (t := type) -> i32 ( a := array t [4, 5], a[1] ), f(i32)", "5"),
+        ("a := array array i32 [[1, 2], [3, 4]], a[1][0]", "3"),
+        ("m := mut hashmap i32 -> i32, m.set(1, 7), m[1]", "7"),
+    ]);
+}
+
 #[test]
 fn a_node_a_parse_places_inside_a_function_reads_that_functions_frame() {
     // A parse runs in a call of its own, and `f`'s body runs the node the parse built: what read

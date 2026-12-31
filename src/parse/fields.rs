@@ -115,6 +115,15 @@ pub(super) struct Scanned {
     pub(super) root: DyadPtr,
 }
 
+/// What a `[…]` stands right of: the value `node`, its binding `root`; or the member of `node`
+/// whose name starts at `member`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Indexed {
+    node: DyadPtr,
+    root: DyadPtr,
+    member: Option<usize>,
+}
+
 impl<'a> Parser<'a> {
     /// The cell before is an unbuilt `.`, `:` or `.:`, whose right side is a spelling.
     pub(super) fn after_tight_read(&self, tape: &ParsingTape) -> bool {
@@ -2181,6 +2190,106 @@ impl<'a> Parser<'a> {
         tape.at(-1).filter(|left| !member && !left.is_fresh(self.types))
     }
 
+    /// What the `[` at `tape`'s center stands right of, where that may be a value it indexes.
+    fn indexed(&self, tape: &ParsingTape) -> Option<Indexed> {
+        let types = self.types;
+        let left = tape.at(-1)?;
+        let (of, member) = match tape.at(-2).filter(|c| c.reads_member(types)) {
+            None if left.is_fresh(types) => return None,
+            None => (left, None),
+            Some(read) if read.identity(types) == types.dot_ => (tape.at(-3)?, Some(left.start)),
+            Some(_) => return None,
+        };
+        Some(Indexed { node: of.value(types), root: of.binding(types), member })
+    }
+
+    /// How many values the `[…]` right of `of` takes: as many as the `at` of the value's type, which
+    /// it calls (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]], ›A bracket goes to the call
+    /// whole‹ [[R228]]). `None` where nothing says it: after a type, whose bracket is a list; where
+    /// the type is known only at run or has no `at`; and where its `at_signed`, which a signed
+    /// index goes to, takes another number.
+    fn index_count(&mut self, of: Indexed) -> Option<usize> {
+        use crate::identities::{array, dyad_place, fn_mod, hashmap, is_receiver, meta, read};
+        let types = self.types;
+        // SAFETY: `of` holds a cell's value and binding, null or dyads from the store, and so is all a
+        // type and its body hold.
+        unsafe {
+            let (value, root) = match of.member {
+                None => (of.node, of.root),
+                Some(start) => {
+                    let save = std::mem::replace(&mut self.cx.pos, start);
+                    let name = self.lex_spelling();
+                    self.cx.pos = save;
+                    let (at, len) = name?;
+                    let node = self.settled_type(types.through(of.node));
+                    let member = self.scanned_member(Scanned { node, root: of.root }, at, len)?;
+                    (member.node, member.root)
+                }
+            };
+            let node = self.settled_type(types.through(value));
+            if node.is_null() || crate::identities::type_identity_of(types, node).is_some() {
+                return None;
+            }
+            let ty = read::output_type(types, node);
+            if ty.is_null() || ty == types.type_ {
+                return None;
+            }
+            // What the seed itself reads has no `at` to ask: stand-in for #1268.
+            let nodes = || {
+                let known = dyad_place::known_node(types, value, root);
+                known.is_some_and(|node| dyad::ty(node) == types.array_)
+            };
+            if ty == types.tape.parsing_tape || hashmap::params_of(types, ty).is_some() || nodes() {
+                return Some(1);
+            }
+            let takes = |name: &str| {
+                let (member, _) = self.static_member_of(ty, name).ok()??;
+                let f = types.through(member);
+                let (input, _) = fn_mod::call_parts(types, f)?;
+                let given = array::items(meta::record_fields_of(input)).len();
+                Some(given - usize::from(is_receiver(f, 0)))
+            };
+            let count = takes("at")?;
+            takes("at_signed").is_none_or(|signed| signed == count).then_some(count)
+        }
+    }
+
+    /// Before another line of the innermost scope is read: where the scope is an index that has all
+    /// the values it takes, one more is refused where it starts, with nothing of it read or run.
+    pub(super) fn check_index_starts(&mut self) -> Result<(), ParseError> {
+        let open = self.cx.open.last().expect("a line is read in an open scope");
+        let (Some(of), given @ 1..) = (open.indexed, open.parts.len()) else { return Ok(()) };
+        // The comments the last line lifted out are still to come.
+        if !self.cx.queued.is_empty() || self.at_close() {
+            return Ok(());
+        }
+        let from = self.cx.pos;
+        self.skip_prose()?;
+        while self.consume_separator() {
+            self.skip_prose()?;
+        }
+        if !self.at_close() && !self.at_end() {
+            if let Some(takes) = self.index_count(of).filter(|&takes| given >= takes) {
+                return Err(ParseError::IndexCount { takes, over: true });
+            }
+        }
+        self.cx.pos = from;
+        Ok(())
+    }
+
+    /// At the end of the innermost scope: an index of fewer values than it takes is refused at its
+    /// closer.
+    pub(super) fn check_index_ends(&mut self) -> Result<(), ParseError> {
+        let open = self.cx.open.last().expect("the scope is open");
+        let (Some(of), given) = (open.indexed, open.parts.len()) else { return Ok(()) };
+        match self.index_count(of) {
+            Some(takes) if given != takes && self.at_close() => {
+                Err(ParseError::IndexCount { takes, over: given > takes })
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// `[` is `(` in square brackets: the interior parsed as any bracket's,
     /// closed by its `]`. It lands a `square_brackets` cell (DESIGN ›The
     /// scope's constructor is the driver‹), or right after a tape value the element read
@@ -2189,7 +2298,7 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        let (scope, key) = self.parse_block(true, LinesEnd::Closer)?;
+        let (scope, key) = self.parse_list(self.indexed(tape))?;
         let key = key.value(self.types);
         self.take_closer(self.types.open_sq_)?;
         if let Some(left) = self.indexed_cell(tape) {
@@ -3540,10 +3649,10 @@ impl<'a> Parser<'a> {
         at: usize,
         len: usize,
     ) -> Option<Scanned> {
-        use crate::identities::{gate, meta, type_identity_of};
+        use crate::identities::{gate, meta, read, type_identity_of};
         let types = self.types;
         let named = type_identity_of(types, self.settled_type(types.through(owner.node)));
-        let t = gate::under(named.unwrap_or_else(|| types.type_of(owner.node)));
+        let t = gate::under(named.unwrap_or_else(|| read::output_type(types, owner.node)));
         if let Some((node, line)) = self.static_member_of(t, &self.cx.source[at..at + len]).ok()? {
             let root = if gate::name_has(types, line, types.static_) { line } else { owner.root };
             return Some(Scanned { node, root });

@@ -4,6 +4,7 @@
 //! Bodies: function bodies over a frame, run bodies, blocks and sequences, and the
 //! control flow that reads a body; the fn record's slots and the analysis over a body.
 
+use super::fields::Indexed;
 use super::*;
 use crate::dyad;
 use crate::identities::drop_model::ExitItem;
@@ -200,8 +201,8 @@ pub(super) enum BlockValue {
 enum Lines {
     /// Lines of their own, the scope valued by its last one.
     Own,
-    /// A `[…]`'s items, which go whole to the call that takes them.
-    List,
+    /// A `[…]`'s items, which go whole to the call that takes them, with what it stands right of.
+    List(Option<Indexed>),
     /// A call's argument list, with its callee where the call knows it before it reads the list.
     Arguments(Option<DyadPtr>),
     /// A `{…}`'s lines, the scope itself the value: the record its names lay out, made by a line
@@ -274,6 +275,8 @@ pub(super) struct OpenScope {
     /// A `[…]`: its items go whole to the call that takes them, never pending
     /// (DESIGN ›A bracket goes to the call whole‹).
     pub(super) list: bool,
+    /// The value such a `[…]` stands right of, whose `at` says how many values it takes.
+    pub(super) indexed: Option<Indexed>,
     /// A call's argument list, which is never the scope its lines stand in: at its close, what
     /// it holds for `&` goes to the scope the call stands in. It holds the callee where the call
     /// knows it before it reads the list, whose parameters say where each line lands.
@@ -2664,7 +2667,7 @@ impl<'a> Parser<'a> {
     /// stays a call in a condition, and `while` reads as `if`‹ [[R266]]).
     fn parse_condition(&mut self) -> Result<DyadPtr, ParseError> {
         self.cx.next_block = BlockValue::Condition;
-        let cond = self.parse_block(false, LinesEnd::Condition);
+        let cond = self.parse_block(LinesEnd::Condition);
         self.cx.next_block = BlockValue::Used;
         let cond = cond?.1.value(self.types);
         // A condition lands in `bool` as a value lands in a place of `bool`, so a `dyad` it ends
@@ -3272,7 +3275,7 @@ impl<'a> Parser<'a> {
 
     /// [`Self::parse_sequence`] as the cell, its facts with it.
     pub(crate) fn parse_sequence_cell(&mut self) -> Result<Cell, ParseError> {
-        self.parse_block(false, LinesEnd::Closer).map(|(_, value)| value)
+        self.parse_block(LinesEnd::Closer).map(|(_, value)| value)
     }
 
     /// The lines of the open scope, each closed as it completes, read to the scope's end
@@ -3295,6 +3298,7 @@ impl<'a> Parser<'a> {
         let (mut tail, mut from) = (None, self.cx.pos);
         loop {
             let held = (self.cx.held_back.len(), self.cx.held_unknown.len());
+            self.check_index_starts()?;
             let Some(item) = self.next_cell() else {
                 break;
             };
@@ -3315,6 +3319,7 @@ impl<'a> Parser<'a> {
                 from = self.cx.pos;
             }
         }
+        self.check_index_ends()?;
         if end == LinesEnd::TextEnd {
             if let Some((_, len)) = self.peek_token().filter(|&(id, _)| self.is_closer(id)) {
                 let closer = &self.cx.source[self.cx.pos..self.cx.pos + len];
@@ -3637,12 +3642,16 @@ impl<'a> Parser<'a> {
 
     /// [`Parser::parse_sequence`], with the scope the block opened, whose `dyads` hold
     /// every line whatever the value collapsed to.
-    pub(super) fn parse_block(
+    pub(super) fn parse_block(&mut self, end: LinesEnd) -> Result<(DyadPtr, Cell), ParseError> {
+        self.parse_block_as(Lines::Own, false, end)
+    }
+
+    /// The items of a `[` just lexed, right of `indexed`.
+    pub(super) fn parse_list(
         &mut self,
-        list: bool,
-        end: LinesEnd,
+        indexed: Option<Indexed>,
     ) -> Result<(DyadPtr, Cell), ParseError> {
-        self.parse_block_as(if list { Lines::List } else { Lines::Own }, false, end)
+        self.parse_block_as(Lines::List(indexed), false, LinesEnd::Closer)
     }
 
     /// The lines of a `(` just lexed, `tape`'s center: a call's argument list when the call
@@ -3704,7 +3713,10 @@ impl<'a> Parser<'a> {
             Lines::Arguments(callee) => Some(callee),
             _ => None,
         };
-        let list = lines == Lines::List;
+        let (list, indexed) = match lines {
+            Lines::List(indexed) => (true, indexed),
+            _ => (false, None),
+        };
         let passes_out = std::mem::take(&mut self.cx.next_passes_out)
             && matches!(value, BlockValue::Used | BlockValue::Body)
             && lines == Lines::Own;
@@ -3718,6 +3730,7 @@ impl<'a> Parser<'a> {
             narrowed,
             scope: Some(scope),
             list,
+            indexed,
             arguments,
             gives_none,
             passes_out,

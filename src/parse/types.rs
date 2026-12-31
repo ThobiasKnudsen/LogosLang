@@ -2022,7 +2022,7 @@ impl<'a> Parser<'a> {
         end
     }
 
-    fn at_end(&mut self) -> bool {
+    pub(super) fn at_end(&mut self) -> bool {
         self.skip_whitespace();
         if self.cx.feed.is_some() {
             return self.feed_index().is_none();
@@ -2045,7 +2045,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_prose(&mut self) -> Result<(), ParseError> {
+    pub(super) fn skip_prose(&mut self) -> Result<(), ParseError> {
         while let Some((start, len)) = self.prose_at()? {
             self.cx.pos = start + len;
         }

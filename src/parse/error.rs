@@ -377,6 +377,8 @@ pub enum ParseError {
     /// A collection member (`.roles`) without its `[index]`: the
     /// bare collection as a first-class value waits for the array type.
     ExpectedIndexBracket,
+    /// A `[…]` right after a value, of more or fewer values than the `at` it calls takes.
+    IndexCount { takes: usize, over: bool },
     /// `x.:dyad` handed on whole for a name whose bytes lie in a frame, with no node of their own.
     NoNodeYet,
     /// `⊆` over two different types that are not both integer types.
