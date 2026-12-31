@@ -319,6 +319,9 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::PointeeNotMutable => {
             "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, `m[k] = …` a `hashmap K -> mut V` (or write `m.set(k, …)`), and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
         }
+        ParseError::DyadFieldNotMutable => {
+            "an `@dyad` only reads the dyad it points at: `p@.f = …` writes a field of it where `p` is an `@mut dyad`, as `fn (p := @mut dyad)` or a field `name := pub @mut dyad` declares".into()
+        }
         ParseError::DyadPointeeNotMutable => {
             "`p@ = …` writes a `dyad` only through the address of a place that holds one, which `&` gives of a `mut dyad` name and of a list's or an `alloc`'s cell: an `@dyad` is the address of a dyad itself, and a field and a `mut` parameter hold a node nothing ends yet, so write them by name, as `q = …` or `y.v = …`".into()
         }

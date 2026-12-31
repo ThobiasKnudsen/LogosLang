@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use super::*;
 use crate::binding::{Denoted, Frame, Storage};
+use crate::identities::dyad_place::{self, GivenBy};
 use crate::regex_trie::Change;
 use crate::report::{line_col_from, Mark, Origin};
 use crate::run::{RunError, Runtime};
@@ -828,7 +829,7 @@ impl<'a> Parser<'a> {
             return Ok(Some(self.stood_on(held, place)));
         }
         // SAFETY: `held` is the live node the place holds now.
-        let kept = unsafe { crate::identities::dyad_place::keep(&mut self.rt, held) }
+        let kept = unsafe { dyad_place::keep(&mut self.rt, held, GivenBy::Place) }
             .map_err(ParseError::Run)?;
         if kept != held {
             self.kept.stands_for(kept, place);
@@ -839,8 +840,7 @@ impl<'a> Parser<'a> {
     /// `held`, the live node the `dyad` place `place` holds, as a line stands on it.
     pub(super) fn stood_on(&mut self, held: DyadPtr, place: DyadPtr) -> DyadPtr {
         // SAFETY: `held` is a live node.
-        let stood =
-            unsafe { crate::identities::dyad_place::stable(self.rt.store, self.types, held) };
+        let stood = unsafe { dyad_place::stable(self.rt.store, self.types, held, GivenBy::Place) };
         if stood != held {
             self.kept.stands_for(stood, place);
         }
@@ -849,6 +849,15 @@ impl<'a> Parser<'a> {
 
     /// The node `place` holds, as [`Self::held_now`] says, itself: a line may outlive it.
     pub(super) fn held_in(&mut self, place: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
+        let types = self.types;
+        let held = self.node_in(place)?;
+        // SAFETY: a `dyad` place holds a live node.
+        Ok(held.filter(|&n| unsafe { crate::identities::type_identity_of(types, n) }.is_none()))
+    }
+
+    /// The dyad the `dyad` place `place` holds now, a type too; `None` where it holds nothing, and
+    /// for any other operand.
+    pub(super) fn node_in(&mut self, place: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
         let types = self.types;
         // SAFETY: `place` is a reduced dyad from the store.
         if !self.in_pass_order() || !unsafe { self.is_dyad_place(place) } {
@@ -863,11 +872,35 @@ impl<'a> Parser<'a> {
             unsafe { crate::identities::this::held(&mut self.rt, place) }
                 .map_err(ParseError::Run)?
         };
-        // SAFETY: `held` is `place` or the live node the place holds now.
-        if held == place || unsafe { crate::identities::type_identity_of(types, held) }.is_some() {
-            return Ok(None);
+        Ok((held != place).then_some(held))
+    }
+
+    /// Whether `place` is a name outside every function whose `dyad` place nothing has written.
+    ///
+    /// # Safety
+    /// `place` must be null or a reduced dyad from the store.
+    pub(super) unsafe fn is_unwritten(&self, place: DyadPtr) -> bool {
+        match self.types.denoted(place).storage.map(|at| (at.frame, at.offset)) {
+            Some((Frame::Root, offset)) => {
+                let held = self.rt.store.arena_at(offset) as *const DyadPtr;
+                std::ptr::read_unaligned(held).is_null()
+            }
+            _ => false,
         }
-        Ok(Some(held))
+    }
+
+    /// The `dyad` place a read of `place` ends at: `place`, or where it holds the name of another
+    /// one, the place that name ends at. Names that lead back to one already read end there.
+    pub(super) fn last_place(&mut self, place: DyadPtr) -> Result<DyadPtr, ParseError> {
+        let (mut last, mut read) = (place, BTreeSet::from([place]));
+        while let Some(held) = self.node_in(last)? {
+            // SAFETY: a `dyad` place holds a live node.
+            if !unsafe { self.is_dyad_place(held) } || !read.insert(held) {
+                break;
+            }
+            last = held;
+        }
+        Ok(last)
     }
 
     /// [`Self::held_now`] as one value: a node whose reading would run code is the node itself, in

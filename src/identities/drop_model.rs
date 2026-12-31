@@ -2883,7 +2883,7 @@ fn run_field_free(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// # Safety
 /// `read` must be a field read of an owning pointer field.
 unsafe fn free_field_block(rt: &mut Runtime, read: DyadPtr) -> Result<(), RunError> {
-    let Some(bytes) = super::this::pointer_bytes(rt, read)? else {
+    let Some(bytes) = super::this::held_field_addr(rt, read)? else {
         return Ok(());
     };
     let bytes = bytes as *mut i64;

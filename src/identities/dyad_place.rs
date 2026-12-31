@@ -169,6 +169,62 @@ pub(crate) unsafe fn pointed_through(types: &Core, node: DyadPtr) -> Option<Dyad
     (dyad::ty(node) == types.dyad_place.pointed).then(|| *(dyad::value(node) as *const DyadPtr))
 }
 
+/// What gave a node its reader has: of a type whose values are nodes, an address reaches the value
+/// itself, wherever it lies, and a place may hold a node it made for that value ([`value_in`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GivenBy {
+    Address,
+    Place,
+}
+
+/// What gives the node that running `node` gives: an address where every path through a block or an
+/// `if` ends in one read through ([`build_pointed`]).
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn given_by(types: &Core, node: DyadPtr) -> GivenBy {
+    let mut every = true;
+    each_given(types, node, &mut |pointer| every &= pointer.is_some());
+    if every {
+        GivenBy::Address
+    } else {
+        GivenBy::Place
+    }
+}
+
+/// Whether what `node` gives is only read, some path through a block or an `if` ending in a read
+/// through an `@dyad` that is no `@mut dyad` (›A pointer points at a gated type: `&a` of a
+/// `mut i32` is `@ mut i32`, and `mut` before a pointer gates the pointer itself‹ [[R382]]).
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn only_read(types: &Core, node: DyadPtr) -> bool {
+    let mut only_read = false;
+    each_given(types, node, &mut |pointer| {
+        // SAFETY: the pointer of a read through is a reduced dyad from the store.
+        only_read |= pointer.is_some_and(|p| unsafe { !super::pointer::writes_where(types, p) });
+    });
+    only_read
+}
+
+/// Tells `each` what every path through `node` reads its value through, `None` for a value no
+/// address gives.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn each_given(types: &Core, node: DyadPtr, each: &mut dyn FnMut(Option<DyadPtr>)) {
+    let mut value = super::gate::value_under(node);
+    if !super::flow::passes_value(types, value) {
+        return each(pointed_through(types, value));
+    }
+    // A walk fails only where `each` does, and this one never does.
+    let _ = super::flow::walk(types, &mut value, &mut |slot: *mut DyadPtr| {
+        // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
+        each(unsafe { pointed_through(types, super::gate::value_under(*slot)) });
+        Ok(())
+    });
+}
+
 fn run_pointed(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `build_pointed`.
     let held = unsafe { rt.run(*(dyad::value(node) as *const DyadPtr)) }?;
@@ -693,13 +749,13 @@ unsafe fn is_data(types: &Core, t: DyadPtr) -> bool {
 }
 
 /// The value `node`, a live node of a type whose value moves as `carry`, holds. Of a type whose
-/// values are nodes, a node the store keeps is that value itself, and one a place made holds its
-/// address, so where the node lies tells the two apart.
+/// values are nodes, a node an address reached or the store keeps is that value itself, and one a
+/// place made holds its address.
 ///
 /// # Safety
 /// `node` must be a live node of a type whose value moves as `carry`.
-pub(crate) unsafe fn value_in(store: &Store, carry: Carry, node: DyadPtr) -> i64 {
-    if meta::is_node_valued(dyad::ty(node)) && !made(store, node) {
+pub(crate) unsafe fn value_in(store: &Store, carry: Carry, node: DyadPtr, by: GivenBy) -> i64 {
+    if meta::is_node_valued(dyad::ty(node)) && (by == GivenBy::Address || !made(store, node)) {
         return node as i64;
     }
     load(carry, dyad::value(node))
@@ -730,7 +786,8 @@ unsafe fn place_copy(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, 
     }
     Ok(Placed::new(move |rt| {
         let reached = rt.run(read)? as usize as DyadPtr;
-        let copied = copy_reached(rt, reached, false)? as usize as DyadPtr;
+        let by = given_by(rt.types(), read);
+        let copied = copy_reached(rt, reached, by, false)? as usize as DyadPtr;
         Ok(as_reached(rt, copied))
     }))
 }
@@ -767,7 +824,7 @@ unsafe fn argument_of_line(rt: &mut Runtime, read: DyadPtr) -> Result<DyadPtr, R
     let argument = match landed {
         Ok(argument) => argument,
         Err(ParseError::DyadTakesNode) => {
-            let copied = copy_reached(rt, line, false)? as usize as DyadPtr;
+            let copied = copy_reached(rt, line, GivenBy::Place, false)? as usize as DyadPtr;
             return super::tape::node_operand(rt, copied);
         }
         Err(e) => return Err(RunError::Parse(Box::new(e))),
@@ -783,29 +840,34 @@ fn run_copy(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let slots = dyad::value(node) as *const DyadPtr;
         let reached = rt.run(*slots)? as usize as DyadPtr;
-        copy_reached(rt, reached, !(*slots.add(1)).is_null())
+        let by = given_by(rt.types(), *slots);
+        copy_reached(rt, reached, by, !(*slots.add(1)).is_null())
     }
 }
 
 fn lower_copy(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as `run_copy`.
-    let (reached, own) = unsafe {
+    let (reached, by_address, own) = unsafe {
         let slots = dyad::value(node) as *const DyadPtr;
-        (lw.lower(*slots)?, !(*slots.add(1)).is_null())
+        let by_address = given_by(lw.types(), *slots) == GivenBy::Address;
+        (lw.lower(*slots)?, by_address, !(*slots.add(1)).is_null())
     };
-    let own = lw.const_i64(i64::from(own));
-    lw.call_seed(compiled_copy_reached as *const () as usize, &[reached, own])
+    let [by_address, own] = [by_address, own].map(|flag| lw.const_i64(i64::from(flag)));
+    lw.call_seed(compiled_copy_reached as *const () as usize, &[reached, by_address, own])
 }
 
 /// # Safety
-/// Called only by compiled code, with its context, `reached` a node's address and `own` 0 or 1.
+/// Called only by compiled code, with its context, `reached` a node's address, `by_address`, whether
+/// an address reached it, and `own` 0 or 1.
 unsafe extern "C" fn compiled_copy_reached(
     ctx: *mut crate::run::Context,
     reached: DyadPtr,
+    by_address: i64,
     own: i64,
 ) -> i64 {
+    let by = if by_address == 0 { GivenBy::Place } else { GivenBy::Address };
     // SAFETY: the caller's contract.
-    crate::run::interpret_step(ctx, |rt| unsafe { copy_reached(rt, reached, own != 0) })
+    crate::run::interpret_step(ctx, |rt| unsafe { copy_reached(rt, reached, by, own != 0) })
 }
 
 /// A node that holds a value is copied with that value ([`copy_value`]), but where nothing ends
@@ -814,7 +876,12 @@ unsafe extern "C" fn compiled_copy_reached(
 ///
 /// # Safety
 /// `reached` must be null or a live node.
-unsafe fn copy_reached(rt: &mut Runtime, reached: DyadPtr, own: bool) -> Result<i64, RunError> {
+unsafe fn copy_reached(
+    rt: &mut Runtime,
+    reached: DyadPtr,
+    by: GivenBy,
+    own: bool,
+) -> Result<i64, RunError> {
     let types = rt.types();
     // Each node on the way may carry marks of its own.
     let mut reached = super::gate::value_under(reached);
@@ -826,7 +893,10 @@ unsafe fn copy_reached(rt: &mut Runtime, reached: DyadPtr, own: bool) -> Result<
     }
     let ty = dyad::ty(reached);
     if is_data(types, ty) {
-        return if own { copy_value(rt, reached) } else { keep(rt, reached).map(|n| n as i64) };
+        return match own {
+            true => copy_value(rt, reached, by),
+            false => keep(rt, reached, by).map(|n| n as i64),
+        };
     }
     Ok(copy_node(rt.store(), reached).unwrap_or(reached) as i64)
 }
@@ -1070,12 +1140,17 @@ pub(crate) fn made(store: &Store, held: DyadPtr) -> bool {
 }
 
 /// What a line the parse builds over `held`, the node a `dyad ?` place holds now, stands on: a
-/// node the store holds as it is, and of one the place made the value where that is a node, else a
-/// copy the store holds, so no line outlives the node it reads.
+/// node the store holds as it is, and of any other the value where that is a node, else a copy the
+/// store holds, so no line outlives the node it reads.
 ///
 /// # Safety
-/// `held` must be a live node a `dyad ?` place holds.
-pub(crate) unsafe fn stable(store: &mut Store, types: &Core, held: DyadPtr) -> DyadPtr {
+/// `held` must be a live node, given as `by` says.
+pub(crate) unsafe fn stable(
+    store: &mut Store,
+    types: &Core,
+    held: DyadPtr,
+    by: GivenBy,
+) -> DyadPtr {
     if !made(store, held) {
         return held;
     }
@@ -1084,7 +1159,7 @@ pub(crate) unsafe fn stable(store: &mut Store, types: &Core, held: DyadPtr) -> D
         return held;
     };
     if meta::is_node_valued(ty) {
-        return value_in(store, carry, held) as usize as DyadPtr;
+        return value_in(store, carry, held, by) as usize as DyadPtr;
     }
     let bytes = std::slice::from_raw_parts(dyad::value(held) as *const u8, carry.width());
     store.alloc_blob(ty, bytes)
@@ -1111,11 +1186,15 @@ pub(super) unsafe fn build_in_field(store: &mut Store, types: &Core, value: Dyad
 ///
 /// # Safety
 /// `held` must be null or a live node.
-pub(crate) unsafe fn keep(rt: &mut Runtime, held: DyadPtr) -> Result<DyadPtr, RunError> {
+pub(crate) unsafe fn keep(
+    rt: &mut Runtime,
+    held: DyadPtr,
+    by: GivenBy,
+) -> Result<DyadPtr, RunError> {
     if !made(rt.store, held) {
         return Ok(held);
     }
-    keep_value(rt, held)
+    keep_value(rt, held, by)
 }
 
 /// A new node the store keeps, holding a copy of the value `held` holds, each part that value
@@ -1123,11 +1202,11 @@ pub(crate) unsafe fn keep(rt: &mut Runtime, held: DyadPtr) -> Result<DyadPtr, Ru
 ///
 /// # Safety
 /// `held` must be a live node of a type [`is_data`] accepts, or one a place made.
-unsafe fn keep_value(rt: &mut Runtime, held: DyadPtr) -> Result<DyadPtr, RunError> {
+unsafe fn keep_value(rt: &mut Runtime, held: DyadPtr, by: GivenBy) -> Result<DyadPtr, RunError> {
     let ty = dyad::ty(held);
     let carry = node_carry(rt.types(), ty).ok_or(RunError::NoWholeRead)?;
     if meta::is_node_valued(ty) {
-        let mut value = value_in(rt.store, carry, held) as usize as DyadPtr;
+        let mut value = value_in(rt.store, carry, held, by) as usize as DyadPtr;
         super::copy::deepen(rt, ty, (&mut value as *mut DyadPtr).cast())?;
         return Ok(value);
     }
@@ -1143,7 +1222,7 @@ unsafe fn keep_value(rt: &mut Runtime, held: DyadPtr) -> Result<DyadPtr, RunErro
 /// `held` must be null or a live node nothing else holds.
 pub(crate) unsafe fn take_over(rt: &mut Runtime, held: DyadPtr) -> DyadPtr {
     let types: *const Core = rt.types();
-    let kept = stable(rt.store(), &*types, held);
+    let kept = stable(rt.store(), &*types, held, GivenBy::Place);
     if kept != held {
         release(rt, held as i64);
     }
@@ -1165,7 +1244,7 @@ pub(super) unsafe fn placed_node(
     let types: *const Core = rt.types();
     let types = &*types;
     let is_made = is_made(types, node);
-    let kept = if is_made { take_over(rt, given) } else { keep(rt, given)? };
+    let kept = if is_made { take_over(rt, given) } else { keep(rt, given, GivenBy::Place)? };
     if at.is_whole() {
         return Ok(kept);
     }
@@ -1278,7 +1357,7 @@ fn run_reach(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         if super::this::in_bytes(rt.types(), ty) {
             return Ok(dyad::value(held) as i64);
         }
-        Ok(value_in(rt.store, Carry::Word(super::NumType::U64), held))
+        Ok(value_in(rt.store, Carry::Word(super::NumType::U64), held, GivenBy::Place))
     }
 }
 
@@ -1311,7 +1390,8 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         if held.is_null() {
             return Err(RunError::NullPointer);
         }
-        let read = read_held(rt, held, into, ReadMarks { own, ..marks });
+        let by = given_by(rt.types(), value);
+        let read = read_held(rt, (held, by), into, ReadMarks { own, ..marks });
         if !own {
             return read;
         }
@@ -1337,10 +1417,10 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// end first. What the read makes is the line's, but for its value where that moves out, `own`.
 ///
 /// # Safety
-/// `held` must be a live node; `into` a type node.
+/// `held` must be a live node, given as `by` says; `into` a type node.
 unsafe fn read_held(
     rt: &mut Runtime,
-    held: DyadPtr,
+    (held, by): (DyadPtr, GivenBy),
     into: DyadPtr,
     marks: ReadMarks,
 ) -> Result<i64, RunError> {
@@ -1348,10 +1428,10 @@ unsafe fn read_held(
     let carry = carry_of(&*types, into);
     let value = match carry {
         Some(carry) if dyad::ty(held) == into && is_data(&*types, into) => {
-            value_in(rt.store, carry, held)
+            value_in(rt.store, carry, held, by)
         }
         _ => {
-            let node = stable(rt.store(), &*types, held);
+            let node = stable(rt.store(), &*types, held, by);
             if super::read::runs_when_read(&*types, node) {
                 return Err(RunError::Parse(Box::new(ParseError::TypeMismatch)));
             }
@@ -1441,7 +1521,7 @@ unsafe fn alloc_node(rt: &mut Runtime, ty: DyadPtr, width: usize) -> Result<Dyad
 /// `held` must be null or a live node.
 pub(crate) unsafe fn copy(rt: &mut Runtime, held: DyadPtr) -> Result<i64, RunError> {
     if made(rt.store, held) || !held.is_null() && is_data(rt.types(), dyad::ty(held)) {
-        return copy_value(rt, held);
+        return copy_value(rt, held, GivenBy::Place);
     }
     Ok(held as i64)
 }
@@ -1450,10 +1530,10 @@ pub(crate) unsafe fn copy(rt: &mut Runtime, held: DyadPtr) -> Result<i64, RunErr
 ///
 /// # Safety
 /// As [`keep_value`].
-unsafe fn copy_value(rt: &mut Runtime, held: DyadPtr) -> Result<i64, RunError> {
+unsafe fn copy_value(rt: &mut Runtime, held: DyadPtr, by: GivenBy) -> Result<i64, RunError> {
     let ty = dyad::ty(held);
     let carry = node_carry(rt.types(), ty).ok_or(RunError::NoWholeRead)?;
-    let taken = value_in(rt.store, carry, held);
+    let taken = value_in(rt.store, carry, held, by);
     let node = make(rt, ty, carry, taken)?;
     // Each part the value owns becomes a copy of its own (›`:=` decides nothing about copy or
     // reference; the type's reading rule does‹ [[R107]]).
