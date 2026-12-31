@@ -9656,6 +9656,481 @@ fn a_byte_no_word_ended_at_has_nothing_to_its_left() {
     assert_eq!(at(2), (core.negate, 3));
 }
 
+/// `node` as text: an operation is `[lhs word rhs]`, and a scope `(a, b)`. `words` names the type
+/// of each word the test declares.
+///
+/// # Safety
+/// `node` must be a dyad that either parser made of those words.
+unsafe fn graph_text(core: &Core, words: &[(DyadPtr, &str)], node: DyadPtr) -> String {
+    use crate::reflect::{describe, Shape};
+    let name = |ty: DyadPtr| words.iter().find(|(word, _)| *word == ty).map(|(_, name)| *name);
+    let node = core.through(node);
+    let ty = core.logos_of(node);
+    if ty == core.scope {
+        let lines = scope::exprs_of(node).unwrap_or(&[]).iter();
+        let lines: Vec<_> = lines.map(|&line| graph_text(core, words, line)).collect();
+        return format!("({})", lines.join(", "));
+    }
+    if let Some(word) = name(node) {
+        return word.to_string();
+    }
+    let Some(word) = name(ty) else {
+        return match describe(core, node) {
+            Shape::Fraction => (dyad::value(node) as *const i64).read_unaligned().to_string(),
+            shape => format!("{shape:?}"),
+        };
+    };
+    let [first, second] = (dyad::value(node) as *const [DyadPtr; 2]).read_unaligned();
+    if word != "lines" {
+        let first = graph_text(core, words, first);
+        return format!("[{first} {word} {}]", graph_text(core, words, second));
+    }
+    // A scope the driver written in Logos read, as `listed` gives it: a line, then the rest.
+    let line = if first == core.void_ { String::new() } else { graph_text(core, words, first) };
+    if second == core.void_ {
+        return format!("({line})");
+    }
+    format!("({line}, {}", &graph_text(core, words, second)[1..])
+}
+
+/// What `read` makes of each of `lines`, read one after another in one session over a start that
+/// read `files`, with what `read` keeps from line to line. The first line stands in a scope around
+/// the others.
+fn in_one_session<S: Default, T: Send + 'static>(
+    files: Vec<carried::File>,
+    lines: Vec<String>,
+    setup: usize,
+    mut read: impl FnMut(&mut S, &Core, usize, &mut Parser) -> Result<T, ParseError> + Send + 'static,
+) -> Vec<Result<T, String>> {
+    on_work_stack(move || {
+        let (mut store, mut trie, core) = new_core();
+        carried::read_after_start(&mut store, &mut trie, &core, &files).unwrap();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        // SAFETY: the open scope is the root, a scope node from the store.
+        unsafe { scopes.open_new(&mut store, core.scope) };
+        let (mut kept, mut places) = (S::default(), Default::default());
+        let mut given = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            let mut p = Parser::new(line, &mut store, &mut trie, &core, scopes)
+                .with_places(std::mem::take(&mut places))
+                .with_lower(&core.lower);
+            let made = read(&mut kept, &core, n, &mut p);
+            let freed = match made {
+                Ok(_) => {
+                    p.hand_exit();
+                    Vec::new()
+                }
+                Err(_) => {
+                    let freed = p.end_failed_earlier_holds();
+                    p.exit_after_fault();
+                    freed
+                }
+            };
+            places = p.take_places();
+            scopes = p.into_scopes();
+            if made.is_ok() {
+                scopes.commit();
+            } else {
+                scopes.rollback(&mut trie, &freed);
+                scopes.truncate(3);
+            }
+            if n == 0 {
+                // SAFETY: the session's scope is open.
+                unsafe { scopes.open_new(&mut store, core.scope) };
+            }
+            let made = made.map_err(|e| match e {
+                ParseError::Run(e) => crate::report::run_message(&e),
+                e => crate::report::parse_message(&e),
+            });
+            if n < setup {
+                made.unwrap_or_else(|e| panic!("line {n}: {e}"));
+            } else {
+                given.push(made);
+            }
+        }
+        given
+    })
+}
+
+/// The test's words that take the value on each side: the word, its `parse_rank`, how it groups,
+/// what it asks of its sides, and how it reads the one to its right on the tape written in Logos.
+const INFIX: [[&str; 5]; 13] = [
+    ["^", "71", "right", "has_sides", "tape.index_of(1)"],
+    ["*", "70", "left", "has_sides", "tape.index_of(1)"],
+    ["+", "60", "left", "has_sides", "tape.index_of(1)"],
+    ["onto", "60", "right", "has_sides", "tape.index_of(1)"],
+    ["strict", "65", "left", "needs_sides", "tape.index_of(1)"],
+    ["zero", "0", "left", "has_sides", "tape.index_of(1)"],
+    ["least", "-5", "right", "has_sides", "tape.index_of(1)"],
+    ["high", "80", "left", "has_sides", "tape.index_of(1)"],
+    // Around the rank of `(`, from which a word is built as it is lexed.
+    ["under", "89", "left", "has_sides", "tape.index_of(1)"],
+    ["beside", "90", "left", "has_sides", "tape.index_of(1)"],
+    ["soon", "94", "left", "has_sides", "tape.index_of(1)"],
+    ["then", "94", "left", "has_sides", "try tape.next(0)"],
+    ["also", "94", "left", "has_sides", "(tape.many(1))[0]"],
+];
+
+/// The test's words that take one or two values to their right, and refuse to stand without them: the
+/// word, its `parse_rank`, the last value it takes, how far it reads before that on the tape built in
+/// Rust, and how it finds `first` and `second` on the one written in Logos. One that takes a single value holds it twice, so it reads as an operation.
+const PREFIX: [[&str; 5]; 8] = [
+    ["neg", "75", "1", "1", "first := tape.index_of(1), second := first"],
+    ["pair", "73", "2", "1", "first := tape.index_of(1), second := tape.index_of(2)"],
+    ["twin", "94", "2", "2", "second := (tape.many(2))[0], first := tape.index_of(1)"],
+    // At the rank of `import`, from which a read ahead builds the word it lexes.
+    ["eager", "95", "1", "1", "first := tape.index_of(1), second := first"],
+    [
+        "views",
+        "94",
+        "2",
+        "1",
+        "one := try tape.new_view(1), two := try one.new_view(1),\n        \
+         first := one.origin, second := two.origin",
+    ],
+    [
+        "roams",
+        "94",
+        "1",
+        "3",
+        "far := tape.many(3), near := tape.many(1), first := near[0], second := first",
+    ],
+    [
+        "builds",
+        "94",
+        "1",
+        "1",
+        "first := tape.index_of(1), second := first, read := parse_tape_view (tape.tape, first),\n        \
+         if not (read.is_parsed(0)) ( try read.parse_word() )",
+    ],
+    // Reads on from its second value before it asks whether there is one.
+    [
+        "trusts",
+        "94",
+        "2",
+        "1",
+        "second := tape.index_of(2), first := tape.index_of(1), lines := tape.tape,\n        \
+         past := lines@.get(second, 0), on := lines@.many(second, 1), back := lines@.index_of(second, -1),\n        \
+         links := lines@.next_count(second) + lines@.prev_count(second)",
+    ],
+];
+
+/// The words of tests/fixtures/driver_words.logos, with those of [`INFIX`] and [`PREFIX`] in their
+/// places.
+fn driver_words() -> String {
+    let word = |[word, rank, groups, sides, right]: [&str; 5]| {
+        let is_name = word.chars().all(char::is_alphabetic);
+        let (declared, named) = match is_name {
+            true => (word.to_string(), word.to_string()),
+            false => (format!("lex «{word}»"), format!("({word})")),
+        };
+        format!(
+            "{declared} := type (
+    lhs := pub mut dyad,
+    rhs := pub mut dyad,
+    parse_rank := static pub f64 {rank},
+    associativity := static pub {groups},
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if (try {sides}((tape[-1]:type) != void, (tape[1]:type) != void)) (
+            tape[0].type = {named},
+            tape[0].lhs = tape[-1],
+            tape[0].rhs = tape[1],
+            tape.is_constructed[0] = true,
+            tape.remove(1),
+            tape.remove(-1)
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        left := tape.index_of(-1),
+        right := {right},
+        if (try {sides}(left != parse_tape.VOID_INDEX, right != parse_tape.VOID_INDEX)) (
+            word := named(lexed(«{word}»)),
+            made := made_row(word, tape.tape@.get(left, 0), tape.tape@.get(right, 0)),
+            try tape.set_dyad(made),
+            try tape.tape@.set_parsed_at(tape.origin, true),
+            try tape.tape@.remove(right),
+            try tape.tape@.remove(left)
+        )
+    )
+),\n"
+        )
+    };
+    let prefix = |[word, rank, last, far, found]: [&str; 5]| {
+        format!(
+            "{word} := type (
+    lhs := pub mut dyad,
+    rhs := pub mut dyad,
+    parse_rank := static pub f64 {rank},
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        far := (tape[{far}]:type) != void,
+        if (try needs_sides((tape[1]:type) != void, (tape[{last}]:type) != void)) (
+            tape[0].type = {word},
+            tape[0].lhs = tape[1],
+            tape[0].rhs = tape[{last}],
+            tape.is_constructed[0] = true,
+            for i in 0..{last} ( tape.remove(1) )
+        )
+    ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        {found},
+        if (try needs_sides(first != parse_tape.VOID_INDEX, second != parse_tape.VOID_INDEX)) (
+            word := named(lexed(«{word}»)),
+            try tape.set_dyad(made_row(word, tape.tape@.get(first, 0), tape.tape@.get(second, 0))),
+            try tape.tape@.set_parsed_at(tape.origin, true),
+            try tape.tape@.remove(first),
+            if second != first ( try tape.tape@.remove(second) )
+        )
+    )
+),\n"
+        )
+    };
+    let is_operation =
+        INFIX.iter().map(|[word, ..]| *word).chain(PREFIX.iter().map(|[word, ..]| *word));
+    let is_operation = is_operation
+        .map(|word| format!("    if kind == named(lexed(«{word}»)) ( return true ),\n"))
+        .collect::<String>();
+    include_str!("../../tests/fixtures/driver_words.logos")
+        .replace("# INFIX WORDS\n", &INFIX.map(word).concat())
+        .replace("# PREFIX WORDS\n", &PREFIX.map(prefix).concat())
+        .replace(
+            "# IS OPERATION\n",
+            &format!(
+                "is_operation := fn (kind := @dyad) -> bool (\n{is_operation}    return false\n),\n"
+            ),
+        )
+}
+
+/// What each of `texts` parses to, or its refusal: by the parser built in Rust, then by the driver
+/// in identities/scope.logos, both over the test's words.
+fn both_drivers(texts: &[&str]) -> Vec<[Result<String, String>; 2]> {
+    let named: Vec<&str> = INFIX
+        .iter()
+        .map(|[word, ..]| *word)
+        .chain(PREFIX.iter().map(|[word, ..]| *word))
+        .chain(["shy", "look", "wipes", "plants", "by", "gone", "lines"])
+        .collect();
+    let read = 2 + named.len();
+    let scope = include_str!("../../identities/scope.logos");
+    let scope = scope.lines().filter(|line| !line.starts_with("import "));
+    // The driver's own `+` is the language's, so the test's words stand in a scope inside.
+    let mut lines = vec![scope.collect::<Vec<_>>().join("\n"), driver_words()];
+    lines.extend(named.iter().map(|word| format!("lexed(«{word}»)")));
+    for text in texts {
+        lines.push(format!("1 + ({text})"));
+        lines.push(format!("try listed(try read(«open {})»))", text.replace('(', "open ")));
+    }
+    let files = tape_files(
+        "lexed := pub fn (text := string) -> @dyad (\n    \
+            byte := mut u32 0,\n    \
+            return lex_next(text_number(text), &byte, &void)\n\
+         )",
+    );
+    let given = in_one_session(files, lines, read, move |words: &mut Vec<_>, core, n, p| {
+        // The Rust parser's own graph is its line, which is never run. An operand keeps its bracket's
+        // scope, where a whole line hands on what the bracket gives.
+        let of_rust = n >= read && (n - read).is_multiple_of(2);
+        let tail = p.read_lines(crate::parse::LinesEnd::TextEnd)?;
+        let node = if of_rust {
+            let (cell, _) = tail.expect("the text is a line");
+            // SAFETY: the line is an `+` of the test's words, two dyads.
+            unsafe { *(dyad::value(cell.node()) as *const DyadPtr).add(1) }
+        } else {
+            p.finish()?.map_or(0, |(_, bits)| bits) as DyadPtr
+        };
+        if (2..read).contains(&n) {
+            // SAFETY: the lexer gave the word's binding.
+            words.push((unsafe { core.through(node) }, named[n - 2]));
+        }
+        // SAFETY: the node is one of the words', and the store lives.
+        Ok(if n >= read { unsafe { graph_text(core, words, node) } } else { String::new() })
+    });
+    given.as_chunks::<2>().0.to_vec()
+}
+
+/// The driver written in Logos builds the graph the parser built in Rust builds, and refuses what it
+/// refuses (›The driver lexes a segment whole and builds it highest `parse_rank` first‹ [[R169]]).
+#[test]
+fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
+    const BUILT: &[(&str, &str)] = &[
+        ("1 + 2 * 3", "([1 + [2 * 3]])"),
+        ("1 * 2 + 3", "([[1 * 2] + 3])"),
+        ("1 + 2 + 3", "([[1 + 2] + 3])"),
+        ("2 ^ 3 ^ 2", "([2 ^ [3 ^ 2]])"),
+        ("(1 + 2) * 3", "([([1 + 2]) * 3])"),
+        ("1 + 2, 3 * 4", "([1 + 2], [3 * 4])"),
+        ("1 + 2, 3 * 4,", "([1 + 2], [3 * 4])"),
+        ("1 + (2, 3 * 4) * 5", "([1 + [(2, [3 * 4]) * 5]])"),
+        ("1 * (2 + 3, 4 * 5,)", "([1 * ([2 + 3], [4 * 5])])"),
+        ("", "()"),
+        ("()", "(())"),
+        ("1 + ()", "([1 + ()])"),
+        // Two words of one rank that group each their way.
+        ("1 + 2 onto 3", "([1 + [2 onto 3]])"),
+        ("1 onto 2 + 3", "([[1 onto 2] + 3])"),
+        ("1 + 2 onto 3 + 4", "([[1 + [2 onto 3]] + 4])"),
+        ("1 onto 2 onto 3", "([1 onto [2 onto 3]])"),
+        ("1 high 2 ^ 3", "([[1 high 2] ^ 3])"),
+        // A word that takes nothing, one that hands its place on, and one that takes itself off.
+        ("shy", "(shy)"),
+        ("1 + shy", "([1 + shy])"),
+        ("+", "(+)"),
+        ("2 by 3 + 4", "([[2 * 3] + 4])"),
+        ("gone 1 + 2", "([1 + 2])"),
+        ("1 + 2 gone", "([1 + 2])"),
+        ("1 gone + 2", "([1 + 2])"),
+        ("gone", "()"),
+        ("early 1", "(1)"),
+        ("early", "()"),
+        ("1 erases 2", "(2)"),
+        ("also beside 4", "([also beside 4])"),
+        // The word read ahead takes a value the reader has passed, so the farther one is counted again.
+        ("trusts 2 beside 3 5", "([[2 beside 3] trusts 5])"),
+        ("twin 2 beside 3 5", "([[2 beside 3] twin 5])"),
+        ("vaults 1 2 reaches 3 4", "(4)"),
+        ("clears 1 2 reaches 3 4", "(4)"),
+        ("vaults 1 2 adds 3 4", "(4)"),
+        ("vaults 1 2 3 reaches 4", "(3)"),
+        ("vaults 1 early 2 early 3 4", "(3)"),
+        ("roams 8 beside (4)", "([[8 beside (4)] roams [8 beside (4)]])"),
+        ("1 + 2 erases 3", "([1 + 3])"),
+        // A word that ranks as high as `(` has its turn before the next is read, wherever another puts it.
+        ("1 hastens 2", "([1 soon 2])"),
+        ("1 hastens 2 soon 3", "([[1 soon 2] soon 3])"),
+        // A built word stands as it is, also where its first value is a word with a `parse` of its own.
+        ("pass by soon 3", "([by soon 3])"),
+        ("pass by then 3", "([by then 3])"),
+        ("pass by beside 3", "([by beside 3])"),
+        ("pass gone soon 3", "([gone soon 3])"),
+        ("by soon 3", "([by soon 3])"),
+        ("pass 1 soon 3", "([1 soon 3])"),
+        ("pass 3 soon by", "([3 soon by])"),
+        ("4 roams adds 9", "([9 roams 9])"),
+        ("1 2 plants soon 3", "([[1 soon plants] soon 3])"),
+        ("1 lays shy", "(1)"),
+        // A word that refuses to stand alone is asked once.
+        ("neg 1", "([1 neg 1])"),
+        ("(neg 1) + 2", "([([1 neg 1]) + 2])"),
+        ("1 strict 2", "([1 strict 2])"),
+        // To look at what follows is no change, though the look builds it.
+        ("look + 2", "([look + 2])"),
+        ("1 + look", "([1 + look])"),
+        ("look, 2", "(look, 2)"),
+        ("look early + 2", "([look + 2])"),
+        ("pair look 2", "([look pair 2])"),
+        ("pair look (2 + 3)", "([look pair ([2 + 3])])"),
+        // Words that find what they take in other ways.
+        ("pair 1 2", "([1 pair 2])"),
+        ("twin 1 (2)", "([1 twin (2)])"),
+        ("views 1 (2)", "([1 views (2)])"),
+        ("roams (1) + 2", "([[(1) roams (1)] + 2])"),
+        ("builds 1", "([1 builds 1])"),
+        ("trusts 1 2", "([1 trusts 2])"),
+        ("wipes 1 (2) 3", "(wipes)"),
+        ("digs (1 + 2, 3)", "([1 + 2])"),
+        ("1 soon eager 2", "([1 soon [2 eager 2]])"),
+        // Every rank has its turn.
+        ("1 zero 2", "([1 zero 2])"),
+        ("1 least 2", "([1 least 2])"),
+        ("1 least 2 zero 3 + 4", "([1 least [2 zero [3 + 4]]])"),
+        // A bracket reaches a word as its scope, whatever the word's rank and however it reads it.
+        ("1 under (2 + 3)", "([1 under ([2 + 3])])"),
+        ("1 beside (2 + 3)", "([1 beside ([2 + 3])])"),
+        ("1 soon (2 + 3)", "([1 soon ([2 + 3])])"),
+        ("1 then (2 + 3)", "([1 then ([2 + 3])])"),
+        ("1 also (2 + 3)", "([1 also ([2 + 3])])"),
+        ("1 soon (2 soon (3, 4)) * 5", "([[1 soon ([2 soon (3, 4)])] * 5])"),
+        ("(1) soon ()", "([(1) soon ()])"),
+        ("1 soon 2 + 3", "([[1 soon 2] + 3])"),
+        // What looks ahead reads past a word that takes itself off as it is lexed.
+        ("1 soon early 2", "([1 soon 2])"),
+        ("1 then early early 2", "([1 then 2])"),
+        ("1 also early (2)", "([1 also (2)])"),
+        // An unknown name as an operand is its word's to refuse.
+        ("1 + nope", "([1 + Text])"),
+        ("nope + 1", "([Text + 1])"),
+    ];
+    // A line that is a bracket of one line: Rust hands on what the bracket holds, and scope.logos the
+    // bracket's scope.
+    const BRACKETS: &[(&str, &str, &str)] = &[
+        ("((1 + 2) * (3 + 4))", "([([1 + 2]) * ([3 + 4])])", "(([([1 + 2]) * ([3 + 4])]))"),
+        ("(+)", "(+)", "((+))"),
+        ("(1 soon ()), 3", "([1 soon ()], 3)", "(([1 soon ()]), 3)"),
+        ("4, (1 soon ()), 3", "(4, [1 soon ()], 3)", "(4, ([1 soon ()]), 3)"),
+    ];
+    const UNFINISHED: &str = "the constructor of `stuck` edited the tape but left its own cell \
+        unconstructed: place what it built and set `tape.is_constructed[0] = true`, hand the cell to \
+        another identity, remove it, or set the flag on the untouched cell to stand as itself";
+    const NEITHER: &str = "error.unfinished_word: a word's `parse` changed the tape and neither \
+        finished its word nor handed it on";
+    const REFUSED: &[(&str, &str, &str)] = &[
+        ("1 +", RUST_SIDES, SIDES),
+        ("+ 1", RUST_SIDES, SIDES),
+        ("1 2 + 3", MORE, "error.unconstructed: expected one expression, found more"),
+        ("sends sends 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("1 yields twin 5 6", MORE, "error.unconstructed: expected one expression, found more"),
+        ("1 + 2 3", MORE, "error.unconstructed: expected one expression, found more"),
+        ("(1 + 2", OPEN, "error.not_closed: this bracket is never closed"),
+        ("1 + (2, 3", OPEN, "error.not_closed: this bracket is never closed"),
+        ("nope", "unknown name `nope`", "error.unknown_name: unknown name"),
+        ("5mango", MANGO, "error.unreadable_word: 1:6: unknown name `5mango`"),
+        ("1 + 5mango", MANGO, "error.unreadable_word: 1:10: unknown name `5mango`"),
+        ("stuck 2", UNFINISHED, NEITHER),
+        ("1 + stuck 2 3", UNFINISHED, NEITHER),
+        ("neg", RUST_SIDES, SIDES),
+        ("1 strict", RUST_SIDES, SIDES),
+        ("strict", RUST_SIDES, SIDES),
+        ("1 soon, 2", RUST_SIDES, SIDES),
+        ("1 soon early", RUST_SIDES, SIDES),
+        // What cannot be read ahead is the error, whatever the word that read it made of it.
+        ("1 soon 5mango", MANGO, "error.unreadable_word: 1:13: unknown name `5mango`"),
+        ("soon 5mango", MANGO, "error.unreadable_word: 1:11: unknown name `5mango`"),
+        ("soon (1 +)", RUST_SIDES, SIDES),
+        ("views (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("views (, 5mango) 2", MANGO, "error.unreadable_word: 1:19: unknown name `5mango`"),
+        ("builds 5mango", MANGO, "error.unreadable_word: 1:13: unknown name `5mango`"),
+        ("builds (, 1 2)", MORE, "error.unconstructed: expected one expression, found more"),
+        ("twin 5mango 2", MANGO, "error.unreadable_word: 1:11: unknown name `5mango`"),
+        ("digs (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("pair (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("trusts (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
+        ("trusts 5mango", MANGO, "error.unreadable_word: 1:13: unknown name `5mango`"),
+        ("wipes (1 +) 2", RUST_SIDES, SIDES),
+        ("roams (1 +) + (2)", RUST_SIDES, SIDES),
+        ("1 soon eager (2 +)", RUST_SIDES, SIDES),
+        ("trusts 1", RUST_SIDES, SIDES),
+        ("1 then (2, 3", OPEN, "error.not_closed: this bracket is never closed"),
+        ("1 also (stuck 2)", UNFINISHED, NEITHER),
+        ("(1 soon ()", OPEN, "error.not_closed: this bracket is never closed"),
+        ("1 soon (2 +)", RUST_SIDES, SIDES),
+    ];
+    const RUST_SIDES: &str =
+        "this identity's constructor failed while parsing: error.operands: this \
+        needs a value on each side";
+    const SIDES: &str = "error.operands: this needs a value on each side";
+    const MORE: &str = "expected one expression, found more";
+    const OPEN: &str = "this bracket is never closed";
+    const MANGO: &str = "unknown name `5mango`";
+
+    let built =
+        BUILT.iter().map(|&(text, graph)| (text, graph, graph)).chain(BRACKETS.iter().copied());
+    let built = built.map(|(text, rust, logos)| (text, [Ok(rust.into()), Ok(logos.into())]));
+    let refused =
+        REFUSED.iter().map(|&(text, rust, logos)| (text, [Err(rust.into()), Err(logos.into())]));
+    // A word that puts a number in its own place has handed it on. scope.logos goes on with what stands
+    // there, and the parser built in Rust asks who marks it finished.
+    let handed_on = ("pass 1", [Err(UNFINISHED.replace("`stuck`", "`pass`")), Ok("(1)".into())]);
+    let (texts, expected): (Vec<_>, Vec<_>) = built.chain(refused).chain([handed_on]).unzip();
+    let given = both_drivers(&texts);
+    let wrong: Vec<_> = texts
+        .iter()
+        .zip(given.iter().zip(expected))
+        .filter(|(_, (given, expected))| *given != expected)
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The two functions the lexer is reached by from a file the start reads.
 const LEXER: &str = "text_number := pub extern «logos_text_number» fn (text := string) -> u32,\n\
     lex_next := pub extern «logos_lex_next» fn (text := u32, byte := @mut u32, end := @dyad) -> @dyad";
@@ -9689,6 +10164,266 @@ fn a_program_reads_a_text_a_word_at_a_time_on_both_tiers() {
     assert_eq!(over_start_file(LEXER, two), vec![Ok(431); 3]);
 }
 
+/// The two files of the tape written in Logos, as the start reads them, `names` standing below the
+/// second one's own.
+fn tape_files(names: &str) -> Vec<carried::File> {
+    let tape = include_str!("../../identities/parse_tape.logos").trim_end();
+    vec![
+        carried::File::plain(
+            "identities/parse_node.logos",
+            include_str!("../../identities/parse_node.logos"),
+        ),
+        carried::File::plain(
+            "identities/parse_tape.logos",
+            format!("{tape},\n{LEXER},\n{names}").leak(),
+        ),
+    ]
+}
+
+/// The tape written in Logos gives the answers written in tests/fixtures/parse_tape_cases.logos
+/// (›The tape is a cheap view with a movable center …‹ [[R250]]).
+#[test]
+fn the_tape_written_in_logos_answers_the_written_cases() {
+    // A file names no category of another, so what raises each one stands in the tape's own.
+    let raises = [
+        "no_such_link",
+        "not_a_position",
+        "second_link",
+        "second_start",
+        "still_shared",
+        "tape_index_not_valid",
+        "unparsed",
+    ]
+    .map(|c| format!("{c} := pub fn () -> void! ( error.{c} «» )"))
+    .join(",\n");
+    let cases = include_str!("../../tests/fixtures/parse_tape_cases.logos");
+    assert_eq!(after_start_files(tape_files(&raises), &[cases]), Ok(vec![Ok(20)]));
+}
+
+/// A line read on the tape written in Logos ends as its dyads in their order, what the tape refuses
+/// names the dyads it is about, no read of a view leaves the line, and a view past its end stops the
+/// program.
+#[test]
+fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
+    // One link each way is what a tape takes that is not told otherwise.
+    let started = "t := mut (parse_tape.empty()),\n\
+         at := mut node,\n\
+         try at.set_position(text_number(«1 2 3 4»), 0),\n\
+         try t.start(at),\n\
+         first := t.first(),\n";
+    let programs: &[(&str, Result<i64, &str>)] = &[
+        // The fourth word is the last: what stands past it, and left of the first, is the `void` dyad.
+        (
+            "past := t.get(first, 4), left := t.get(first, -1), last := t.get(first, 3),\n\
+             if (past@:type == void) and (left == past) and (last != past) ( i32 1 ) else ( i32 0 )",
+            Ok(1),
+        ),
+        // The second word is put at the first's place too, and the third one ends the line of both.
+        (
+            "v := parse_tape_view (&t, first), second := try v.next(0),\n\
+             u := parse_tape_view (&t, second), before := try u.prev(0), third := v.many(2),\n\
+             word := t.get(second, 0),\n\
+             try v.set_dyad(word),\n\
+             kept := not (v.is_parsed(0)) and before == first and u.prev_count() == 1,\n\
+             try t.set_parsed_at(first, true), try t.set_parsed_at(second, true),\n\
+             try t.end_line(third[0]),\n\
+             a := try t.at(0), b := try t.at(1), rest := try t.stop(),\n\
+             if kept and a == word and b == word ( i32 lossy (rest.byte()) ) else ( i32 0 )",
+            Ok(5),
+        ),
+        // The farthest step back leaves the line, and no index beside it ends a line.
+        (
+            "far := i32 -2147483648, v := parse_tape_view (&t, first),\n\
+             a := t.many(first, far), b := v.many(far),\n\
+             gone := t.index_of(first, far) == -1 and v.index_of(far) == -1,\n\
+             if gone and a[0] == -1 and b[0] == -1 and not (t.ends_line_at(99) or t.ends_line_at(-1) or t.is_unread(99, 0)) (\n    \
+                 i32 1\n\
+             ) else ( i32 0 )",
+            Ok(1),
+        ),
+        (
+            "third := t.index_of(first, 2), n := try t.link(first, third), n",
+            Err("second_link: cannot link 1 to 3, a dyad of this tape takes one next and one prev"),
+        ),
+        (
+            "n := try t.next_at(first, 1), n",
+            Err("no_such_link: dyad 1 has 1 nexts, so no next number 1"),
+        ),
+        (
+            "v := parse_tape_view (&t, first), n := try v.next(1), n",
+            Err("no_such_link: dyad 1 has 1 nexts, so no next number 1"),
+        ),
+        (
+            "third := t.index_of(first, 2), try t.end_line(third), i32 0",
+            Err("unparsed: dyad 1 is not parsed, or 3 is not on its path"),
+        ),
+        (
+            "p := try t.stop(), i32 lossy (p.byte())",
+            Err("unparsed: the last line has not ended"),
+        ),
+        (
+            "d := try t.at(0), i32 0",
+            Err("index_out_of_range: line 0 is asked for and 0 are finished"),
+        ),
+        (
+            "try t.start(at), i32 0",
+            Err("not_a_position: reading has started already, or it was given no position"),
+        ),
+        (
+            "v := parse_tape_view (&t, first), w := try v.new_view(-1), w.origin",
+            Err("view_outside_tape: Cannot make a view -1 dyads from origin 1"),
+        ),
+        // Two paths of one length meet at the fourth word, which `many` gives once, beside the third.
+        (
+            "t.multiple_links = true, second := t.index_of(first, 1),\n\
+             a := try t.link(first, t.index_of(first, 2)), b := try t.link(second, t.index_of(second, 2)),\n\
+             v := parse_tape_view (&t, a),\n\
+             two_on := t.many(a, 2), same := v.many(2), i32 lossy (two_on.size * 10 + same.size)",
+            Ok(22),
+        ),
+        (
+            "gone := t.index_of(first, 1), try t.remove(gone),\n\
+             t.next_count(-1) + t.prev_count(-1) + t.next_count(gone) + t.prev_count(gone)",
+            Ok(0),
+        ),
+        // One path ends a step before the other, and counts as one `VOID_INDEX`.
+        (
+            "t.multiple_links = true,\n\
+             a := try t.link(first, t.index_of(first, 2)), v := parse_tape_view (&t, a),\n\
+             three_on := t.many(a, 3), same := v.many(3), i32 lossy (three_on.size * 10 + same.size)",
+            Ok(22),
+        ),
+        // What a dyad leaves behind is a change at the one before it.
+        (
+            "second := t.index_of(first, 1), t.changed = second, try t.remove(second), t.changed - first",
+            Ok(0),
+        ),
+        // A type is a word with a `parse`, a name of one too, and a name of any other value has none.
+        (
+            "byte := mut u32 0, of_type := lex_next(text_number(«i32»), &byte, &void),\n\
+             byte = 0, of_value := lex_next(text_number(«true»), &byte, &void),\n\
+             a := parse_tape_view.has_parse(&parse_tape), b := parse_tape_view.has_parse(of_type),\n\
+             c := parse_tape_view.has_parse(of_value),\n\
+             if a and b and not c ( i32 1 ) else ( i32 0 )",
+            Ok(1),
+        ),
+        // Four steps on, both have ended.
+        (
+            "t.multiple_links = true,\n\
+             a := try t.link(first, t.index_of(first, 2)), v := parse_tape_view (&t, a),\n\
+             four_on := t.many(a, 4), same := v.many(4), i32 lossy (four_on.size * 10 + same.size)",
+            Ok(11),
+        ),
+        // The third word leaves the tape, though its next has a second prev.
+        (
+            "t.multiple_links = true, second := t.index_of(first, 1), fourth := t.index_of(first, 3),\n\
+             a := try t.link(first, fourth), try t.remove(t.index_of(second, 1)),\n\
+             ends := t.many(a, 1),\n\
+             if (t.index_of(second, 1)) == ends[1] and ends.size == 2 ( i32 1 ) else ( i32 0 )",
+            Ok(1),
+        ),
+        // Three words wait on one position, which the first link puts at 12. One of them reads on
+        // elsewhere, and the word read at 12 leads back to the other two.
+        (
+            "t.multiple_links = true, second := t.index_of(first, 1), third := t.index_of(first, 2),\n\
+             a := try t.link(first, third + 1), b := try t.link(second, 12),\n\
+             elsewhere := mut node, try elsewhere.set_position(text_number(«9»), 0),\n\
+             try t.read_on(third, elsewhere),\n\
+             word := try t.next_at(b, 1), p := try t.prev_at(word, 0), q := try t.prev_at(word, 1),\n\
+             if (t.prev_count(word)) == 2 and p == b and q == a ( i32 1 ) else ( i32 0 )",
+            Ok(1),
+        ),
+        // Each write to the line counts as one edit, so the driver sees a `parse` that did only this.
+        (
+            "t.multiple_links = true, second := t.index_of(first, 1), out := mut i32 0, seen := mut t.edits,\n\
+             try t.set_parsed_at(second, true),\n\
+             if t.edits == seen + 1 ( out = out + 1 ), seen = t.edits,\n\
+             try t.set_dyad_at(second, t.get(first, 0)),\n\
+             if t.edits == seen + 1 ( out = out + 10 ), seen = t.edits,\n\
+             elsewhere := mut node, try elsewhere.set_position(text_number(«9»), 0),\n\
+             try t.read_on(second, elsewhere),\n\
+             if t.edits == seen + 1 ( out = out + 100 ), seen = t.edits,\n\
+             a := try t.link(first, t.index_of(second, 1)),\n\
+             if t.edits == seen + 1 ( out = out + 1000 ), out",
+            Ok(1111),
+        ),
+        (
+            "t.multiple_links = true, a := try t.link(first, t.index_of(first, 2)), try t.end_line(a), i32 0",
+            Err("still_shared: dyad 7 has 2 nexts and 1 prevs"),
+        ),
+        (
+            "n := try t.prev_at(t.index_of(first, 1), 1), n",
+            Err("no_such_link: dyad 2 has 1 prevs, so no prev number 1"),
+        ),
+        (
+            "n := try t.prev_at(t.index_of(first, 1), -1), n",
+            Err("no_such_link: dyad 2 has 1 prevs, so no prev number -1"),
+        ),
+        ("if (t.is_parsed_at(99)) or (t.is_parsed_at(-1)) ( i32 0 ) else ( i32 1 )", Ok(1)),
+        (
+            "t.multiple_links = true, n := try t.link(first, 99), n",
+            Err("tape_index_not_valid: cannot link 1 to 99, tape.size is 4"),
+        ),
+        // A node takes an index of 30 bits, and one that held a position is a hole with that one link.
+        (
+            "top := node.max_index, a := mut at, b := mut at, c := mut node,\n\
+             try a.set_next(top), try b.set_prev(top), try c.set_position(u32 lossy (top), u32 lossy (top)),\n\
+             next_alone := (a.is_hole()) and not (a.has_prev()) and (a.next()) == top,\n\
+             prev_alone := (b.is_hole()) and not (b.has_next()) and (b.prev()) == top,\n\
+             if next_alone and prev_alone and (c.text()) == (c.byte()) and (c.byte()) == u32 lossy (top) (\n    \
+                 i32 1\n\
+             ) else ( i32 0 )",
+            Ok(1),
+        ),
+        ("a := mut at, try a.set_next(0), try a.set_prev(0), a.next() + a.prev()", Ok(0)),
+        ("try at.set_next(-1), i32 0", Err("index_too_big: Cannot set next to -1")),
+        ("try at.set_next(1073741824), i32 0", Err("index_too_big: Cannot set next to 1073741824")),
+        ("try at.set_prev(-1), i32 0", Err("index_too_big: Cannot set prev to -1")),
+        ("try at.set_prev(1073741824), i32 0", Err("index_too_big: Cannot set prev to 1073741824")),
+        (
+            "try at.set_position(1073741824, 0), i32 0",
+            Err("index_too_big: Cannot set position to byte 0 of text 1073741824"),
+        ),
+        (
+            "try at.set_position(0, 1073741824), i32 0",
+            Err("index_too_big: Cannot set position to byte 1073741824 of text 0"),
+        ),
+    ];
+    // `1 , 2`: from each side of the `,` each read of a view gives what stands past an end, however far it goes.
+    let around = "t := mut (parse_tape.empty()),\n\
+        at := mut node,\n\
+        try at.set_position(text_number(«1 , 2»), 0),\n\
+        try t.start(at),\n\
+        one := parse_tape_view (&t, t.first()), two := parse_tape_view (&t, t.index_of(t.first(), 2)),\n\
+        out := mut i32 0,\n\
+        for i in 1..4 (\n    \
+            ahead := one.many(i), back := two.many(0 - i),\n    \
+            out = out + one.index_of(i) + two.index_of(0 - i) + ahead[0] + back[0],\n    \
+            if ahead.size != 1 or back.size != 1 ( out = 0 )\n\
+        ),\n\
+        out + (try one.next(0)) + (try two.prev(0))";
+    let mut lines =
+        vec!["i32 0".to_string(), format!("f := fn () -> i32! (\n{around}\n), try f()")];
+    lines.extend(programs.iter().enumerate().map(|(n, (program, _))| {
+        format!("f{n} := fn () -> i32! (\n{started}{program}\n), try f{n}()")
+    }));
+    let files = tape_files("none := pub i32 0");
+    let given = in_one_session(files, lines, 1, |_: &mut (), _, _, p| {
+        p.read_lines(crate::parse::LinesEnd::TextEnd)?;
+        Ok(p.finish()?.map(|(_, bits)| bits))
+    });
+    assert_eq!(given[0], Ok(Some(-14)));
+    let wanted = programs.iter().map(|(program, wanted)| {
+        let wanted = wanted.map(Some).map_err(|message| match message.contains(": ") {
+            true => format!("error.{message}"),
+            false => message.to_string(),
+        });
+        (program, wanted)
+    });
+    let wrong: Vec<_> =
+        wanted.zip(&given[1..]).filter(|((_, wanted), given)| wanted != *given).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
 /// A word is the address of its node, whose type `@` reads, on both tiers (›A `dyad ?` place is
 /// transparent: a placeholder for a new node of any type‹ [[R293]]).
 #[test]

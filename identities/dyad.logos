@@ -1,1 +1,1 @@
-dyad := type (type := pub @dyad, value := pub @type)
+dyad := pub type (type := pub @dyad, value := pub @type)
