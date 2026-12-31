@@ -1348,8 +1348,8 @@ fn build_inert_free(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr 
 
 /// A value no name holds ends through the same [`end_value`] a line's end calls, a name that holds
 /// its value as [`lower_end_held`] compiles its end, and an address a cell or a field holds in the
-/// seed. The free of a record kept in a field's own bytes keeps the function interpreted: stand-in
-/// for #164.
+/// seed. The free of a record kept in a field's own bytes keeps the function interpreted:
+/// stand-in for #164.
 fn lower_free(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: `node` is a `free` node `[place, null, op]` or `[value, t, op]`.
     let (place, ends, op) = unsafe {
