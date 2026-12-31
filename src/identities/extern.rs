@@ -64,7 +64,7 @@ const EXPORTED: &[Exported] = &[
     exported!("logos_parse_word", parse_tape::parse_word, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_stands", parse_tape::stands, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_holds", parse_tape::holds, EFFECT_RUNS | EFFECT_UNSEEN),
-    exported!("logos_wakes", parse_tape::wakes, EFFECT_RUNS),
+    exported!("logos_run_by", parse_tape::run_by, EFFECT_RUNS),
     exported!("logos_bracket_wakes", parse_tape::bracket_wakes, EFFECT_RUNS),
     #[cfg(test)]
     exported!("logos_test_digits", tested::digits, 0),

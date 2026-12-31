@@ -690,7 +690,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `id` must be null or a dyad from the store.
-    unsafe fn signature_of(&self, id: DyadPtr) -> Option<DyadPtr> {
+    pub(super) unsafe fn signature_of(&self, id: DyadPtr) -> Option<DyadPtr> {
         let (record, _) = crate::identities::fn_mod::call_parts(self.types, id)?;
         (!record.is_null()).then_some(record)
     }
@@ -730,7 +730,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The type whose `parse` the value in the cell wakes.
-    fn awake_type(&self, id: DyadPtr) -> Option<DyadPtr> {
+    pub(super) fn awake_type(&self, id: DyadPtr) -> Option<DyadPtr> {
         use crate::identities::meta;
         // SAFETY: `id` is null or a resolved dyad from the store; the trio is read only on a record type.
         unsafe {

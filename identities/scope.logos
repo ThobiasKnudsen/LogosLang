@@ -114,7 +114,7 @@ scope := pub type (
                         best = k,
                         best_rank = rank
                     ) else if rank == best_rank (
-                        if (parse_tape_view.is_right(d)) ( best = k )
+                        if (d@.associativity == right) ( best = k )
                     )
                 )
             ),

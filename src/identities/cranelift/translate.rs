@@ -168,7 +168,7 @@ pub(crate) unsafe fn translate(rt: &mut Runtime, args: &[i64]) -> Result<i64, Ru
     let types: *const Core = rt.types();
     let mut part = part as DyadPtr;
     if dyad_place::made(rt.store(), part) {
-        part = dyad_place::keep(rt, part)?;
+        part = dyad_place::keep(rt, part, dyad_place::GivenBy::Place)?;
         // Each run gives a value of its own.
         part = copy::taken(rt.store(), &*types, part)?;
     }

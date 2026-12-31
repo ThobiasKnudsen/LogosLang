@@ -111,14 +111,15 @@ pub(super) unsafe fn holds(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunErr
     unsafe { rt.logos_step(LogosStep::Holds(d as DyadPtr)) }
 }
 
-/// `(d := @dyad) -> bool`: whether `d`, no type, is or gives a value whose type fills `parse`.
+/// `(d := @dyad) -> @dyad`: the type whose `parse` the word `d` runs, its value's type where that
+/// fills one, and else `d`.
 ///
 /// # Safety
 /// `d` must be a dyad from the store.
-pub(super) unsafe fn wakes(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+pub(super) unsafe fn run_by(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
     let &[.., d] = args else { panic!("one word, got {}", args.len()) };
     // SAFETY: the caller's contract.
-    unsafe { rt.logos_step(LogosStep::Wakes(d as DyadPtr)) }
+    unsafe { rt.logos_step(LogosStep::RunBy(d as DyadPtr)) }
 }
 
 /// `(d := @dyad) -> @dyad`: what the bracket `d` gives, where that is a type or a value whose type

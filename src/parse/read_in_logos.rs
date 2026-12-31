@@ -27,7 +27,7 @@ pub(crate) enum LogosStep {
     /// lines before it have run.
     Holds(DyadPtr),
     /// Whether this dyad, no type, is or gives a value whose type fills `parse`.
-    Wakes(DyadPtr),
+    RunBy(DyadPtr),
     /// What this dyad gives where it is a bracket whose value wakes a `parse`, else `void`.
     BracketWakes(DyadPtr),
     /// The next word of the line that stands for something else since the last `parse`.
@@ -265,12 +265,12 @@ impl<'a> Parser<'a> {
                     };
                     return holds.map(i64::from).map_err(refused);
                 }
-                LogosStep::Wakes(d) => {
-                    let wakes = match p.logos_texts.is_empty() {
-                        true => Ok(p.value_wakes(d)),
-                        false => p.in_text(|p, _| Ok(p.value_wakes(d))),
+                LogosStep::RunBy(d) => {
+                    let by = match p.logos_texts.is_empty() {
+                        true => Ok(p.run_by(d)),
+                        false => p.in_text(|p, _| Ok(p.run_by(d))),
                     };
-                    return wakes.map(i64::from).map_err(refused);
+                    return by.map(|by| by as i64).map_err(refused);
                 }
                 LogosStep::BracketWakes(d) => {
                     let value = p.in_text(|p, text| Ok(p.bracket_wakes(text, d)));
@@ -435,15 +435,20 @@ impl<'a> Parser<'a> {
         !self.is_box(named) || self.settled_type(named) != named
     }
 
-    /// Whether `d`, no type, has a turn as the driver built in Rust sees it: a value whose type
-    /// fills `parse`, or a function.
+    /// What the word `d` runs in its turn, as the driver built in Rust sees it: a function's
+    /// signature, or the type of a value where that fills `parse`, and `d` for any other word.
     ///
     /// # Safety
     /// `d` must be a dyad from the store.
-    unsafe fn value_wakes(&self, d: DyadPtr) -> bool {
+    unsafe fn run_by(&self, d: DyadPtr) -> DyadPtr {
         let id = self.word_identity(d);
         // SAFETY: the caller's contract.
-        unsafe { self.identity_head(id) }.is_none() && self.ctor_of(id).is_some()
+        unsafe {
+            if self.identity_head(id).is_some() || self.ctor_of(id).is_none() {
+                return d;
+            }
+            self.awake_type(id).or_else(|| self.signature_of(id)).unwrap_or(d)
+        }
     }
 
     /// The value of `d`, a bracket nothing took, unbuilt again where it wakes a `parse`, as the end

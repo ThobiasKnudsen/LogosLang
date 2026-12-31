@@ -401,15 +401,6 @@ v := type ( n := pub i32, parse_rank := static pub 60, parse := static pub fn (t
 v := type ( n := pub i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[0]:type == type) ( tape[0].type = v, tape[0].n = tape[1], tape.is_constructed[0] = true ), tape.remove(1) ) ), a := v 1, a 3
 r := type ( n := pub i32, parse_rank := static pub 60, associativity := static pub right, parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[0]:type == type) ( tape[0].type = r, tape[0].n = tape[1], tape.remove(1) ) else ( tape[0] = tape[1], tape.remove(1) ), tape.is_constructed[0] = true ) ), a := r 1, b := r 2, a b 5
 x := mut i32 1, q := type ( v := pub i32, output_type := pub static type i32, run := static pub fn () -> output_type ( print «q», x = x + v, v ), parse_rank := static pub 80, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, tape[0].v = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), k := fn () -> type ( i32 ), q (i32 5) + x * 2
-
-~
-x := mut pub i32 5, a := x:attributes, a
-t := type offset 32 pub i32, a := t.:start.rhs.:attributes, a
-u := type ( a := i64, s := pub static fn () -> i64 ( a ) ), t := type ( n := pub mut i64, inner := pub u, k := pub static fn () -> i64 ( 1 ), get := pub static fn () -> i64 ( n ), bump := pub static fn () -> i64 ( n = n + 10, n ) ), p := try alloc 2 of mut t (i64 3, u (i64 7)), p
-q := type ( element_type := static type i32, v := i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = (alloc 1 of tape[0].element_type 9).value, tape.is_constructed[0] = true ) ), q
-
-! a line that needs a type known only when it runs
-# `d@:type` of a place that holds a dyad cannot be read yet: stand-in for #1277.
 d := mut dyad, d = 5, d
 d := mut dyad, d = i64 5, d + 1
 d := mut dyad, d = i64 5, e := d, d = i64 6, e
@@ -420,6 +411,13 @@ d := mut dyad, d = i32, y := mut d, y = 4, y + 1
 d := dyad (i32 7), d
 t := mut type, t = i32, d := dyad (t 7), d
 x := array i32 [1, 2, 3], d := mut dyad (i32 2), d
+x := array i32 [1, 2], (x)[1]
+
+~
+x := mut pub i32 5, a := x:attributes, a
+t := type offset 32 pub i32, a := t.:start.rhs.:attributes, a
+u := type ( a := i64, s := pub static fn () -> i64 ( a ) ), t := type ( n := pub mut i64, inner := pub u, k := pub static fn () -> i64 ( 1 ), get := pub static fn () -> i64 ( n ), bump := pub static fn () -> i64 ( n = n + 10, n ) ), p := try alloc 2 of mut t (i64 3, u (i64 7)), p
+q := type ( element_type := static type i32, v := i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = (alloc 1 of tape[0].element_type 9).value, tape.is_constructed[0] = true ) ), q
 d := mut dyad, d = i64 5, p := &d, e := dyad p, e
 
 ! error.not_a_position: reading has started already, or it was given no position
@@ -441,9 +439,6 @@ if.parse_rank == while.parse_rank
 (3) (4)
 f := fn (a := i32) -> i32 ( a ), f 5
 open 1 2) + 3
-
-/ a line that needs a type known only when it runs
-x := array i32 [1, 2], (x)[1]
 
 # Stand-in for #1293.
 / this read does not fit the node's type

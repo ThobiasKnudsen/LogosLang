@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::dyad;
+use crate::identities::dyad_place::only_read;
 use crate::identities::tape::{NodeMember, TypeRead};
 
 /// A word `:` finds with: `x:type` is `type.of(x)` (›`:` is the finder: `x:word` is
@@ -1693,12 +1694,19 @@ impl<'a> Parser<'a> {
 
     /// The bindings a write into the field `binding` of `left` must be granted by: the path
     /// `left` was reached by, or the name it is, then the field (›An access along a path needs
-    /// every binding on the path to grant it‹ [[R122]]). A dereference's cell is reached by
-    /// nothing and is no name, so a path read through `p@` starts at the `@`.
+    /// every gate on the path to grant it‹ [[R122]]). A dereference's cell is reached by
+    /// nothing and is no name, so a path read through `p@` starts at the `@`, and holds that node
+    /// first only where it grants no write ([`only_read`]).
     fn field_path(&self, left: &Cell, binding: DyadPtr) -> Vec<DyadPtr> {
         let mut path = self.path_of(left);
         if path.is_empty() && !self.cx.member_root.is_null() {
             path.push(self.cx.member_root);
+        } else if path.is_empty() {
+            let base = left.path_node(self.types);
+            // SAFETY: a cell's dyad is null or a reduced dyad from the store.
+            if !base.is_null() && unsafe { only_read(self.types, base) } {
+                path.push(base);
+            }
         }
         path.push(binding);
         path
@@ -1862,11 +1870,8 @@ impl<'a> Parser<'a> {
         // record a `dyad` place holds is reached through the place each time the line runs, so
         // it is written in place (›A `dyad ?` place is transparent: a placeholder for a new node
         // of any type‹ [[R293]]). A place read through to nothing stands as `lhs`.
-        let read = self.read_through_value(tape, -1, place).and_then(|read| {
-            let read = self.held_node(place, read)?;
-            // SAFETY: `place` is a reduced dyad off the tape, and a `read` other than it a node.
-            Ok(read.map_or(lhs, |read| unsafe { self.through_place(place, read) }))
-        });
+        // SAFETY: `place` and `lhs` are reduced dyads off the tape.
+        let read = unsafe { self.reached_through(tape, place, lhs) };
         // SAFETY: the value read through is a reduced dyad off the tape or a node.
         let read = read.and_then(|read| unsafe {
             // `type` and `gives` find a tape node's type, which is the cell's, never the node's.
@@ -2113,9 +2118,29 @@ impl<'a> Parser<'a> {
             } else {
                 return Ok(lhs);
             };
-            let held = self.read_through_value(tape, -1, place)?;
-            Ok(self.held_node(place, held)?.map_or(lhs, |held| self.through_place(place, held)))
+            self.reached_through(tape, place, lhs)
         }
+    }
+
+    /// The node `place`, the operand at `tape[-1]`, is read through to, as `.` and `[` take it:
+    /// reached through the `dyad` place that holds it ([`Self::through_place`]), and `lhs` where
+    /// the place was read through to nothing.
+    ///
+    /// # Safety
+    /// `place` and `lhs` must be reduced dyads off the tape.
+    unsafe fn reached_through(
+        &mut self,
+        tape: &mut ParsingTape,
+        place: DyadPtr,
+        lhs: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        let (read, last) = self.read_through_from(tape, -1, place)?;
+        // A type a name or an address led to is what is read: no box of its own is reached.
+        if read == last && last != place {
+            return Ok(read);
+        }
+        let held = self.held_node(last, read)?;
+        Ok(held.map_or(lhs, |held| self.through_place(last, held)))
     }
 
     /// The node `place` holds where `.` or `[` reaches into it, `read` being what reading it gave:
