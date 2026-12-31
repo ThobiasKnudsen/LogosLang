@@ -40404,6 +40404,55 @@ fn a_default_that_waits_answers_only_while_it_runs() {
     )]);
 }
 
+/// ›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]: a list a
+/// field's default makes, and one it takes from a `dyad` place, ends once for each value and for each
+/// copy of it a `dyad` place holds.
+#[test]
+fn a_list_of_a_default_and_a_dyad_place_end_once_each() {
+    let free = "free := static pub fn () -> void ( l.free() )";
+    let taken = format!(
+        "{LISTS}, g := fn (q := dyad) -> vec bag ( q ), d := mut dyad ?, d = vec bag [bag (9)], \
+         t := type ( l := pub mut g(d), {free} )"
+    );
+    let made = format!("{LISTS}, t := type ( l := pub mut vec bag [bag (9)], {free} )");
+    let cases = [
+        (
+            &taken,
+            "a := mut t, print «{a.l[0].n}», d = i32 3, print «end»",
+            "9\nfreed 9\nend\nfreed 9\n",
+        ),
+        (
+            &taken,
+            "a := mut t, b := mut t, d = i32 3, print «{a.l[0].n + b.l[0].n}»",
+            "freed 9\n18\nfreed 9\nfreed 9\n",
+        ),
+        (
+            &made,
+            "x := mut t, d := mut dyad ?, d = x, d = i32 3, print «{x.l[0].n} end»",
+            "freed 9\n9 end\nfreed 9\n",
+        ),
+        (
+            &made,
+            "x := mut t, d := mut dyad ?, d = vec t [x, x], d = i32 3, print «{x.l[0].n} end»",
+            "freed 9\nfreed 9\n9 end\nfreed 9\n",
+        ),
+        (
+            &made,
+            "x := mut t, d := mut dyad ?, d = x, e := move d, print «end»",
+            "end\nfreed 9\nfreed 9\n",
+        ),
+        (
+            &made,
+            "d := mut dyad ?, for i in 0..2 ( y := mut t, d = vec t [y] ), print «end»",
+            "freed 9\nfreed 9\nfreed 9\nend\nfreed 9\n",
+        ),
+    ];
+    for (defs, body, want) in cases {
+        assert_runs_on_any_heap(&[(format!("{defs}, {body}"), want)]);
+        assert_bodies_run_on_any_heap(defs, &[(true, body, want)]);
+    }
+}
+
 /// As [`a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value`], for the ways out it
 /// names and for what ends no value in use.
 #[test]
