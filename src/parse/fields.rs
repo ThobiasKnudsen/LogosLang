@@ -3253,9 +3253,13 @@ impl<'a> Parser<'a> {
         // Every word built in Rust answers with one `parse`; the record keeps its Rust constructor
         // for the tape built in Rust: stand-in for #1100.
         let shared = self.types.parse_in_rust.get();
-        if found.is_none() && name == PARSE_ON && !shared.is_null() && self.ctor_of(logos).is_some()
-        {
-            return Ok(Some(shared));
+        if found.is_none() && name == PARSE_ON && !shared.is_null() {
+            // A function's `parse`, its call, stands in the record of its parameters.
+            let called = crate::identities::fn_mod::signature_under(self.types, logos)
+                .map(|signature| meta::signature_input_of(signature));
+            if self.ctor_of(called.unwrap_or(logos)).is_some() {
+                return Ok(Some(shared));
+            }
         }
         let Some((identity, binding)) = found else {
             return Ok(None);

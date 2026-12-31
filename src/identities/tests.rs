@@ -10090,6 +10090,7 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         // What cannot be read ahead is the error, whatever the word that read it made of it.
         ("1 soon 5mango", MANGO, "error.unreadable_word: 1:13: unknown name `5mango`"),
         ("soon 5mango", MANGO, "error.unreadable_word: 1:11: unknown name `5mango`"),
+        ("pass 5mango soon 3", MANGO, "error.unreadable_word: 1:11: unknown name `5mango`"),
         ("soon (1 +)", RUST_SIDES, SIDES),
         ("views (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
         ("views (, 5mango) 2", MANGO, "error.unreadable_word: 1:19: unknown name `5mango`"),
@@ -10193,6 +10194,8 @@ struct BothRuns {
     given: [Result<String, String>; 2],
     /// How many of the program's words identities/scope.logos read itself, and how many it holds.
     words: (usize, usize),
+    /// The words whose `parse`, still Rust's, read on in the program, and how many words each read.
+    read_by: Vec<(String, usize)>,
 }
 
 /// How many words `text` holds, a quote and a number each being one.
@@ -10252,7 +10255,11 @@ fn run_by_both(
                     last
                 };
                 match last.filter(|&(node, _)| read::gives_value(&core, node).unwrap_or(false)) {
-                    Some((node, bits)) => display_value(&core, node, bits).map_err(ParseError::Run),
+                    Some((node, bits)) => {
+                        let ty = type_name(&core, read::output_type(&core, node));
+                        let value = display_value(&core, node, bits).map_err(ParseError::Run)?;
+                        Ok(format!("{value} : {ty}"))
+                    }
                     None => Ok("nothing".to_string()),
                 }
             });
@@ -10288,7 +10295,12 @@ fn run_by_both(
             let (by_rust, _) = run(&format!("({program})"), false, false);
             let text = format!("open {program})");
             let (by_logos, read) = run(&format!("try read(«{text}»)"), true, false);
-            let both = BothRuns { given: [by_rust, by_logos], words: (read, words_of(&text)) };
+            let read_by = crate::parse::READ_BY.take().into_iter();
+            let both = BothRuns {
+                given: [by_rust, by_logos],
+                words: (read, words_of(&text)),
+                read_by: read_by.map(|(word, read)| (word, words_of(&read))).collect(),
+            };
             each(&program, &both);
         }
     });
@@ -10311,16 +10323,26 @@ fn over_identities(programs: Vec<String>, each: impl FnMut(&str, &BothRuns) + Se
 #[test]
 fn the_driver_written_in_logos_runs_the_words_built_in_rust() {
     const RUNS: &[(&str, &str)] = &[
-        ("n := mut u64 8, n = 64, t := type ( a := offset n pub i32 ), t.size_bytes", "12"),
-        ("p := type ( a := pub i32, b := pub i32 ), v := p (7, 9), v.b - 1", "8"),
+        ("n := mut u64 8, n = 64, t := type ( a := offset n pub i32 ), t.size_bytes", "12 : u64"),
+        ("p := type ( a := pub i32, b := pub i32 ), v := p (7, 9), v.b - 1", "8 : i32"),
         (
             "p := type ( a := pub i32, b := pub i32 ), v := p (7, 9), \
              if v.a < v.b (v.b) else (v.a)",
-            "9",
+            "9 : i32",
         ),
         ("x := i32 5, y := nosuch", "unknown name `nosuch`"),
-        ("x := i32 5, x + 1", "6"),
-        ("x := mut i32 1, x = 2, x", "2"),
+        ("x := i32 5, x + 1", "6 : i32"),
+        ("x := mut i32 1, x = 2, x", "2 : i32"),
+        ("(i32) 3", "3 : i32"),
+        ("x := array i32 [1, 2], x[1]", "2 : i32"),
+        ("g := fn (t := type) -> type ( t ), g(i32) 3", "3 : i32"),
+        ("in_scope := fn () -> i32 ( 1 ), in_scope()", "1 : i32"),
+        ("vec := 5, vec", "5 : type"),
+        ("a := pub i32, pub i32", "pub i32 : type"),
+        (
+            "x := i32, x",
+            "`x` is read before it is written: give it a value with `x = …` in the same block first",
+        ),
     ];
     let programs = RUNS.iter().map(|&(program, _)| program.to_string()).collect();
     let mut given = RUNS.iter();
@@ -10337,26 +10359,29 @@ fn the_driver_written_in_logos_runs_the_words_built_in_rust() {
 #[test]
 fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
     let mut expected = Vec::new();
-    let mut refusal = None;
+    let mut group = ("=", "");
     for line in include_str!("../../tests/fixtures/both_parsers.txt").lines() {
         match line.split_at_checked(1) {
             None | Some(("#", _)) => {}
-            Some(("=", _)) => refusal = None,
-            Some(("!", error)) => refusal = Some(error.trim()),
-            Some(_) => expected.push((line, refusal)),
+            Some((kind @ ("=" | "~" | "!"), error)) => group = (kind, error.trim()),
+            Some(_) => expected.push((line, group)),
         }
     }
     let programs = expected.iter().map(|&(program, _)| program.to_string()).collect();
     let (mut expected, mut wrong) = (expected.into_iter(), Vec::new());
     let mut left = expected.len();
-    over_identities(programs, move |program, BothRuns { given: [rust, logos], words }| {
-        let (_, refusal) = expected.next().unwrap();
-        let as_expected = match refusal {
-            None => rust == logos,
-            Some(error) => rust.is_ok() && logos.as_ref().is_err_and(|e| e.starts_with(error)),
+    over_identities(programs, move |program, both| {
+        let BothRuns { given: [rust, logos], words, read_by } = both;
+        let (_, (kind, error)) = expected.next().unwrap();
+        let as_expected = match kind {
+            "=" => rust == logos,
+            "~" => rust.is_ok() && logos.is_ok(),
+            _ => rust.is_ok() && logos.as_ref().is_err_and(|e| e.starts_with(error)),
         };
         if !as_expected {
-            wrong.push(format!("{program}\n  Rust {rust:?}\n  Logos {logos:?}, {words:?} words"));
+            wrong.push(format!(
+                "{program}\n  Rust {rust:?}\n  Logos {logos:?}, {words:?} words, {read_by:?}"
+            ));
         }
         left -= 1;
         assert!(left > 0 || wrong.is_empty(), "{}", wrong.join("\n"));

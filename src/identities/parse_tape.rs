@@ -32,7 +32,7 @@ pub(super) unsafe fn scope_opens(rt: &mut Runtime, args: &[i64]) -> Result<i64, 
     let &[.., scope, text, byte] = args else { panic!("three words, got {}", args.len()) };
     let step = LogosStep::Opens { scope: scope as DyadPtr, number: text as u32, byte: byte as u32 };
     // SAFETY: the caller's contract.
-    unsafe { rt.logos_step(step) }.map(|()| 0)
+    unsafe { rt.logos_step(step) }
 }
 
 /// `(line := @dyad) -> void`: the innermost scope has finished `line`, `&void` where
@@ -43,7 +43,7 @@ pub(super) unsafe fn scope_opens(rt: &mut Runtime, args: &[i64]) -> Result<i64, 
 pub(super) unsafe fn scope_line(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
     let &[.., line] = args else { panic!("one word, got {}", args.len()) };
     // SAFETY: the caller's contract.
-    unsafe { rt.logos_step(LogosStep::Line(line as DyadPtr)) }.map(|()| 0)
+    unsafe { rt.logos_step(LogosStep::Line(line as DyadPtr)) }
 }
 
 /// `(scope := @dyad) -> void`: `scope` has read its last line.
@@ -53,7 +53,7 @@ pub(super) unsafe fn scope_line(rt: &mut Runtime, args: &[i64]) -> Result<i64, R
 pub(super) unsafe fn scope_ends(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
     let &[.., scope] = args else { panic!("one word, got {}", args.len()) };
     // SAFETY: the caller's contract.
-    unsafe { rt.logos_step(LogosStep::Ends(scope as DyadPtr)) }.map(|()| 0)
+    unsafe { rt.logos_step(LogosStep::Ends(scope as DyadPtr)) }
 }
 
 /// `(scope := @dyad) -> void`: `scope` is left, and ends here where an error kept it from its last
@@ -64,7 +64,7 @@ pub(super) unsafe fn scope_ends(rt: &mut Runtime, args: &[i64]) -> Result<i64, R
 pub(super) unsafe fn scope_leaves(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
     let &[.., scope] = args else { panic!("one word, got {}", args.len()) };
     // SAFETY: the caller's contract.
-    unsafe { rt.logos_step(LogosStep::Leaves(scope as DyadPtr)) }.map(|()| 0)
+    unsafe { rt.logos_step(LogosStep::Leaves(scope as DyadPtr)) }
 }
 
 /// `(word := @dyad, beside := @mut _beside) -> void`: runs the `parse` of `word` over the words
@@ -80,5 +80,37 @@ pub(super) unsafe fn parse_word(rt: &mut Runtime, args: &[i64]) -> Result<i64, R
         return Err(RunError::NullPointer);
     }
     // SAFETY: the caller's contract.
-    unsafe { rt.logos_step(LogosStep::Word { word: word as DyadPtr, beside }) }.map(|()| 0)
+    unsafe { rt.logos_step(LogosStep::Word { word: word as DyadPtr, beside }) }
+}
+
+/// `(d := @dyad) -> bool`: whether `d` is no place of type `type` or `dyad` that holds nothing yet,
+/// once the lines before it have run.
+///
+/// # Safety
+/// `d` must be a dyad from the store.
+pub(super) unsafe fn holds(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., d] = args else { panic!("one word, got {}", args.len()) };
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(LogosStep::Holds(d as DyadPtr)) }
+}
+
+/// `(d := @dyad) -> bool`: whether `d`, no type, is or gives a value whose type fills `parse`.
+///
+/// # Safety
+/// `d` must be a dyad from the store.
+pub(super) unsafe fn wakes(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., d] = args else { panic!("one word, got {}", args.len()) };
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(LogosStep::Wakes(d as DyadPtr)) }
+}
+
+/// `(d := @dyad) -> @dyad`: what the bracket `d` gives, where that is a type or a value whose type
+/// fills `parse`, and else `&void`.
+///
+/// # Safety
+/// `d` must be a dyad from the store.
+pub(super) unsafe fn bracket_wakes(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., d] = args else { panic!("one word, got {}", args.len()) };
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(LogosStep::BracketWakes(d as DyadPtr)) }
 }

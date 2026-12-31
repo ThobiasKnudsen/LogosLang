@@ -54,9 +54,9 @@ pub(crate) use operands::TapeRead;
 #[cfg(test)]
 pub(crate) use operands::GROUP_WALKS;
 pub use quotes::*;
-#[cfg(test)]
-pub(crate) use read_in_logos::LAST_READ;
 pub(crate) use read_in_logos::{Beside, LogosStep};
+#[cfg(test)]
+pub(crate) use read_in_logos::{LAST_READ, READ_BY};
 pub use scopes::*;
 pub use tape::*;
 pub use types::*;

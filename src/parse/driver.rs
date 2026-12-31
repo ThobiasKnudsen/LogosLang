@@ -364,7 +364,7 @@ impl<'a> Parser<'a> {
     /// [[R335]]), so an outer function or type it names does not wake. A category wakes:
     /// `error`'s own parse reads the `.X := «…»` to its right (›Error values are in v0.1.0; an
     /// error names a category, which is a scoped name‹ [[R143]]).
-    fn declared_name(&mut self, cell: &Cell, side: Option<&Cell>) -> bool {
+    pub(super) fn declared_name(&mut self, cell: &Cell, side: Option<&Cell>) -> bool {
         // SAFETY: a cell's binding is null or a binding dyad from the store.
         if unsafe { crate::identities::error::is_category(self.types, cell.binding(self.types)) } {
             return false;
@@ -793,7 +793,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Its record's, or its type's for a value running its type's parse.
-    fn assoc_of_cell(&self, id: DyadPtr) -> Assoc {
+    pub(super) fn assoc_of_cell(&self, id: DyadPtr) -> Assoc {
         if let Some(t) = self.awake_type(id) {
             // SAFETY: `awake_type` found `t` a record type.
             return unsafe { crate::identities::meta::assoc_of(self.as_held(t)) };

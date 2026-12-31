@@ -1,187 +1,252 @@
-# Programs both parsers read, each a line of its own. After `=` both give the same value; after `!` the parser
-# in identities/scope.logos refuses, with the error that stands there, what the parser built in Rust runs.
+# Programs both parsers read, each a line of its own. After `=` both give the same value, and after `~` each
+# the address of a place of its own; after `!` the parser in identities/scope.logos refuses, with the error that
+# stands there, what the parser built in Rust runs.
 
 =
-f := fn () -> i32 ( h := fn (n := i32) -> i32 ( if n == 0 (1) else (n * h(n - 1)) ), h(4) )
-x := type type, m := x
+f := fn () -> i32 ( h := fn (n := i32) -> i32 ( if n == 0 (1) else (n * h(n - 1)) ), h(4) ), f
+t := mut type i32, t = i32, w := t 1, w
+x := type type, m := x, m
 u := static type ( y := pub i32, g := static pub fn () -> i32 ( w := static type ( z := pub i32 ), w (3).z ) ), u.g()
-h := fn (n := rational_number) -> i32 ( i := mut rational_number 0, s := mut i32 0, while i < n ( i = 5, s = s + 1 ), s )
-t := type ( x := pub i32, c := pub static mut i32 0 )
-n := mut i32 7, r := fn (a := i32) -> i32 ( s := fn (b := i32) -> i32 ( if b == 0 ( 1 ) else ( r(b - 1) ) ), if a == 5 ( n ) else ( s(a) ) )
-x := mut pub i32 5, a := x:attributes, 
-t := type union ( i := i32, f := f64 ), 
-t := type array i32, 
-fields := fn (t := type ?) -> u64 ( n := mut u64 0, for k in 0..t.body.dyads.size ( l := dyad t.body.dyads[k], if not (l.rhs is static) ( n = n + 1 ) ), n )
-n := pub mut i32, m := static pub type ( k := static pub i32 2 )
-t := type ( attributes := static pub i32 3, a := pub i32 )
-t := type offset 32 pub i32, a := t.:start.rhs.:attributes
-f := fn (k := u64) -> u64 ( t := type offset 32 i32, t:attributes[k].bit )
+x := array i32 [1, 2], x[1]
+h := fn (n := rational_number) -> i32 ( i := mut rational_number 0, s := mut i32 0, while i < n ( i = 5, s = s + 1 ), s ), h
+t := type ( x := pub i32, c := pub static mut i32 0 ), t
+n := mut i32 7, r := fn (a := i32) -> i32 ( s := fn (b := i32) -> i32 ( if b == 0 ( 1 ) else ( r(b - 1) ) ), if a == 5 ( n ) else ( s(a) ) ), r
+f := fn () -> i32 ( logos (1 + 2) ), f.compile(), f()
+f := fn () -> u64 ( relation.size_bytes ), f.compile(), f()
+f := fn (t := type) -> u64 ( t.size_bytes ), f(type)
+f := fn () -> u64 ( scope.size_bytes + fn.align_bytes ), f.compile(), f()
+f := fn () -> bool ( i32.origin == ? ), f.compile(), f()
+t := type union ( i := i32, f := f64 ), t
+t := type array i32, t
+fields := fn (t := type ?) -> u64 ( n := mut u64 0, for k in 0..t.body.dyads.size ( l := dyad t.body.dyads[k], if not (l.rhs is static) ( n = n + 1 ) ), n ), fields
+n := pub mut i32, m := static pub type ( k := static pub i32 2 ), m
+w := type ( v := pub i32, output_type := static type i32, run := static pub fn () -> output_type ( v + v ) ), d := mut dyad, d = w
+t := type ( attributes := static pub i32 3, a := pub i32 ), t
+f := fn (k := u64) -> u64 ( t := type offset 32 i32, t:attributes[k].bit ), f
 a := pub i32, 5
-h := type error, e := type h.element_type, k := type type ( category := pub @binding, message := pub string, location := pub @dyad, data := pub dyad )
+a := pub i32, pub i32
+h := type error, e := type h.element_type, k := type type ( category := pub @binding, message := pub string, location := pub @dyad, data := pub dyad ), k
 x := (2 + 3), y := ((9)), z := mut (i32), z = 4
-m := type ( lhs := pub i32, output_type := pub static type i32, run := static pub fn () -> output_type ( lhs ) ), q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = m, tape[0].lhs = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )
+m := type ( lhs := pub i32, output_type := pub static type i32, run := static pub fn () -> output_type ( lhs ) ), q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = m, tape[0].lhs = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), q
 x := i32 5, b := x + (1), b.:start.rhs.rhs
-idq := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1], tape.remove(1), tape.is_constructed[0] = true ) )
-x := mut i32 1, p := &x, q := p@
-y := i32 3, 
-f := fn (x := i32) -> i32 ( c := array i32 [x, x], c[1] )
-f := fn (x := i32) -> i32 ( c := array i32 [x, x * 2, x * 3], s := mut i32 0, for i in (u64 0)..(u64 3) ( s = s + c[i] ), s )
+idq := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1], tape.remove(1), tape.is_constructed[0] = true ) ), idq
+x := mut i32 1, p := &x, q := p@, q
+y := i32 3, y
+x := i32 5, y := i32 6, b := array i32 [x, y, 3], b[0] + b[1] + b[2]
+f := fn (x := i32) -> i32 ( c := array i32 [x, x], c[1] ), f
+f := fn (x := i32) -> i32 ( c := array i32 [x, x * 2, x * 3], s := mut i32 0, for i in (u64 0)..(u64 3) ( s = s + c[i] ), s ), f
+mk := fn () -> array i32 ( array i32 [1, 2] ), m := mk(), m[1]
 t := type array i32, u := type array u8, t == u
-p := type ( x := pub mut i32, y := i32, s := pub static fn () -> i32 ( x + y ), add := pub static fn (k := i32) -> i32 ( x + y + k ), d := pub static fn () -> i32 ( s() * 2 ), bump := pub static fn () -> i32 ( x = x + 10, x ) ), q := p (1, 2)
-p := type ( x := pub mut i32, y := i32, get := pub static fn () -> i32 ( x + y ), bump := pub static fn () -> i32 ( x = x + 10, x ), twice := pub static fn () -> i32 ( bump().free(), bump() ) )
-q := type ( n := mut u64, bump := pub static fn () -> u64 ( n = n + 10, n ), get := pub static fn () -> u64 ( n ), parse_rank := static pub 61, parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[0]:type == type) ( tape[0].type = q, tape[0].n = tape[1], tape.remove(1) ), tape.is_constructed[0] = true ) )
+p := type ( x := pub mut i32, y := i32, s := pub static fn () -> i32 ( x + y ), add := pub static fn (k := i32) -> i32 ( x + y + k ), d := pub static fn () -> i32 ( s() * 2 ), bump := pub static fn () -> i32 ( x = x + 10, x ) ), q := p (1, 2), q
+p := type ( x := pub mut i32, y := i32, get := pub static fn () -> i32 ( x + y ), bump := pub static fn () -> i32 ( x = x + 10, x ), twice := pub static fn () -> i32 ( bump().free(), bump() ) ), p
+q := type ( n := mut u64, bump := pub static fn () -> u64 ( n = n + 10, n ), get := pub static fn () -> u64 ( n ), parse_rank := static pub 61, parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[0]:type == type) ( tape[0].type = q, tape[0].n = tape[1], tape.remove(1) ), tape.is_constructed[0] = true ) ), q
+b := array f64 [i32 1, 2], b[0]
 t := type array, t
 t := type array, (t) == array
+f := fn (x := type) -> bool ( (x) == (array) ), f.compile(), f(array)
+g := fn () -> bool ( t := type array, (t) == array ), g.compile(), g()
 b := array == array, b
 b := array != array, b
-u := type ( a := i64, s := pub static fn () -> i64 ( a ) ), t := type ( n := pub mut i64, inner := pub u, k := pub static fn () -> i64 ( 1 ), get := pub static fn () -> i64 ( n ), bump := pub static fn () -> i64 ( n = n + 10, n ) ), p := try alloc 2 of mut t (i64 3, u (i64 7))
-g := fn (a := i64) -> i64 ( a * 2 ), t := type ( n := i64, h := pub static g ), v := t (3)
-q := type ( element_type := static type i32, v := i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = (alloc 1 of tape[0].element_type 9).value, tape.is_constructed[0] = true ) )
-sp := type (parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape.spelling[1], tape.is_constructed[0] = true, tape.remove(1) ))
+t := type array, g := fn () -> bool ( t == array ), g.compile(), g()
+a := array type [i32, i64], a[1]
+t := type ( a := pub mut i32 0, b := pub mut i32 0, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), f := fn () -> i32 ( v := mut t, v.a = 3, v.b = 4, v.a + v.b ), f()
+p := try alloc 1 of mut i32 0, g := fn (r := @ mut i32) -> i32 ( q := dyad (i32 1), q.free(), r@ ), g(p) = 5, p@
+f := fn () -> i32 ( p := static (alloc 1 of i32 7).value, p@ ), f() + f()
+g := fn (a := i64) -> i64 ( a * 2 ), t := type ( n := i64, h := pub static g ), v := t (3), v
+sp := type (parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape.spelling[1], tape.is_constructed[0] = true, tape.remove(1) )), sp
 x := type @i32, x == @i32
 mk := fn () -> type ( i32 ), u := type mk(), u == i32
-p := type (v := pub i32), a := p(2), b := p(3), 
+p := type (v := pub i32), a := p(2), b := p(3), b
 t := type i32, not (t == (f64 or f32 or rational_number))
 x := i32 2, y := i32 2, (x and y) + 1 == 3
 x := i32 3, -(x or x) == -3
 x := i32 3, i64(x or x) == i64 3
-pt := type ( a := i64, output_type := type, run := static pub fn () -> output_type ( a + a ), parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = pt, tape[0].a = tape[-1], tape[0].output_type = i64, tape.is_constructed[0] = true, tape.remove(-1) ) )
+f := fn (x := i32) -> bool ( (x and i32 3):type == i32 ), f.compile(), f(1)
+pt := type ( a := i64, output_type := type, run := static pub fn () -> output_type ( a + a ), parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = pt, tape[0].a = tape[-1], tape[0].output_type = i64, tape.is_constructed[0] = true, tape.remove(-1) ) ), pt
 p := try alloc 1 of mut dyad ?, p@ = 5, p@
 r := 5, r + 3000000000
+f := fn (a := dyad) -> i64 ( a ), f(i64 42)
+g := fn (a := dyad) -> bool ( a:type == i32 ), g(i64 5)
+f := fn (a := dyad) -> bool ( a == i32 ), f(f64)
 n := mut i32 0, h := fn () -> i64 ( n = n + 1, i64 7 ), f := fn (a := dyad) -> i64 ( a ), x := f(h()), n
+g := fn () -> dyad ( i64 6 ), f := fn () -> i64 ( g() ), f()
+f := fn (a := dyad) -> dyad ( a + 1 ), f(i64 1)
+f := fn (a := dyad) -> bool ( x := a + 1, x:type == i32 ), f(i32 2)
+f := fn (a := dyad) -> i64 ( a * ( g := a + 1, g ) ), f(i64 3)
+f := fn (a := dyad) -> i64 ( d := mut dyad, d = a, while d < 3 ( d = d + 1 ), d ), f(i64 0)
+f := fn () -> dyad ( i32 5 ), h := fn (x := i32) -> bool ( x:type == f():type ), h(i32 1)
+total := mut i64 0, g := fn () -> dyad ( i64 1 ), t := type ( n := i64, free := static pub fn () -> void ( total = total + g() + n ) ), h := fn () -> void ( x := t (3) ), h(), total
 t := type ( n := pub mut i64, add := pub static fn (a := dyad) -> void ( n = a + n ) ), v := mut t (3), v.add(i64 5), v.add(i64 1), v.n
+f := fn (a := dyad) -> i64 ( x := mut i64 3, if a > 0 ( x = a + x ) else ( x = x ), x ), f(i64 5)
+f := fn (a := dyad) -> i32 ( u := mut i32, u = a, u ), f(i32 5)
+f := fn (a := dyad) -> i32 ( u := mut i32, w := mut i32, u = a + i32 1, w = u, w ), f(i32 5)
 t := type mut i32, x := t, x = 6, x
+t := type mut i32, f := fn (a := t) -> i32 ( a = 3, a ), f.compile(), f(1)
+f := fn () -> bool ( x := mut i32 5, x:type == i32 ), f.compile(), f()
 r := try alloc 1 of pub mut i32 4, r@ = 5, r@
-f := fn (k := type) -> i64 ( n := mut i64 0, for 0..3 ( m := mut hashmap k -> type, if m[1] == ? ( n = n + 1 ), m.set(1, i8) ), n )
-h := type hashmap i32 -> mut i32, w := mut i32, g := fn (n := hashmap i32 -> mut i32) -> void ( n[1] = 7 ), mk := fn () -> hashmap i32 -> mut i32 ( n := mut h, n.set(1, 2), n )
+f := fn (k := type) -> i64 ( n := mut i64 0, for 0..3 ( m := mut hashmap k -> type, if m[1] == ? ( n = n + 1 ), m.set(1, i8) ), n ), f
+h := type hashmap i32 -> mut i32, w := mut i32, g := fn (n := hashmap i32 -> mut i32) -> void ( n[1] = 7 ), mk := fn () -> hashmap i32 -> mut i32 ( n := mut h, n.set(1, 2), n ), mk
 r := mut hashmap u64 -> u64, r.set(1, 2)
 m := mut hashmap i32 -> mut hashmap i32 -> mut i32, r := mut hashmap i32 -> mut i32, r.set(1, 7), m.set(2, r)
 deep := mut hashmap i32 -> mut hashmap i32 -> mut hashmap i32 -> i32, b := mut hashmap i32 -> mut hashmap i32 -> i32, c := mut hashmap i32 -> i32, b.set(2, c), deep.set(1, b), deep[1][2].set(3, 9), deep[1][2][3]
-f := fn () -> hashmap i32 -> mut i32 ( m := hashmap i32 -> mut i32, m ), 
-two := type ( b := pub mut vec mut i32, free := static fn () -> void ( b.free() ) ), mk := fn () -> two ( t := mut two, t.b = vec mut i32 [1, 2], t ), nth := fn (k := u64, v := vec mut i32) -> @mut i32 ( v.ptr + k )
-box := type ( p := pub mut own @mut i32 ?, free := static fn () -> void ( p.free() ) ), cell := fn (b := @mut box) -> @mut i32 ( b@.p )
-r := type ( n := pub mut i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = r, tape[0].n = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )
-h := type ( n := pub mut dyad ?, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = h, tape[0].n = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )
+f := fn () -> hashmap i32 -> mut i32 ( m := hashmap i32 -> mut i32, m ), f
+f := fn (a := dyad) -> u64 ( m := mut hashmap dyad -> hashmap u64 -> u64, e := hashmap u64 -> u64, n := mut m[a], if n == ? ( n = e ), n.set(0, 5), m.set(a, n), m[a][0] ), f(i32)
+two := type ( b := pub mut vec mut i32, free := static fn () -> void ( b.free() ) ), mk := fn () -> two ( t := mut two, t.b = vec mut i32 [1, 2], t ), nth := fn (k := u64, v := vec mut i32) -> @mut i32 ( v.ptr + k ), nth
+box := type ( p := pub mut own @mut i32 ?, free := static fn () -> void ( p.free() ) ), cell := fn (b := @mut box) -> @mut i32 ( b@.p ), cell
+r := type ( n := pub mut i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = r, tape[0].n = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), r
+h := type ( n := pub mut dyad ?, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = h, tape[0].n = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), h
+f := fn (x := i32) -> bool ( x.:type == binding ), f.compile(), f(1)
+f := fn (x := i32) -> bool ( x:type == i32 ), f.compile(), f(1)
 x := i32 3, (x + i32 1):type == (x + i32 2):type
+f := fn (x := i32, y := i64) -> bool ( (x + i32 1):type == (y + i64 1):type ), f.compile(), f(3, 4)
 x := i32 5, x.:dyad.type == i32
 x := i32 5, y := i32 5, x.:dyad.value == y.:dyad.value
+f := fn (a := i32) -> bool ( a.:dyad.type == i32 ), f.compile(), f(3)
 x := i32 5, b := x + 1, b.:start.rhs.:dyad.type == b.:start.rhs:type
-x := i32 5, b := x + 1
+x := i32 5, b := x + 1, b
+t := type i32, u := type i64, t.:start.rhs.:type == u.:start.rhs.:type
 x := i32 5, x:type
 f := fn () -> i32 ( 1 ), f
+f := fn (t := type) -> i32 ( t 5 ), f(i32)
+f := fn () -> i32 ( a := mut type, a = i32, x := a 5, x ), f()
+f := fn () -> type ( d := mut dyad, d = i64 5, d = f64 2.5, d:type ), f()
 x := mut i32 0, x = 5, x
 x := mut pub i32 5, x = 7, x
 a := true, b := mut (not a), b = not b, b
 x := i32 5, y := mut x, y = 2, x + y
+f := fn (a := i32) -> i32 ( a ), f(mut i32 5)
 t := type ( n := static pub i32 7 ), t.n
+f := fn () -> i32 ( n := static mut i32 0, n = n + 1, n ), f().free(), f()
 x := mut i32 5, x:type == i32
 x := mut mut i32 5, x = 6, x
 s := i32 5, ( s.:lex_rank = 4 ), s.:lex_rank
 g := ( a := i32 1, a ), g.:start.rhs.dyads[0].lhs.:lex_rank
 a := mut array i32 [1, 2, 3], a.size = 2, a.size
 ( a := mut dyad, a = i32, x := a 5, x )
+d := mut dyad, d = i32, mk := fn () -> d ( 7 ), mk() + 1
+pt := type ( t := pub type ), d := mut dyad, d = i32, p := pt (d), p.t == i32
 t := dyad (type i32), u := dyad (type t), u == i32
-k := type ( a := i32, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = k, tape[0].a = tape[1], tape.remove(1), tape.is_constructed[0] = true ) )
-k3 := fn (a := i32, b := i32, c := i32) -> i32 ( a + b + c )
-pt := type ( a := pub mut i32 ), mk := fn () -> type ( pt )
+k := type ( a := i32, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = k, tape[0].a = tape[1], tape.remove(1), tape.is_constructed[0] = true ) ), k
+k3 := fn (a := i32, b := i32, c := i32) -> i32 ( a + b + c ), k3
+pt := type ( a := pub mut i32 ), mk := fn () -> type ( pt ), mk
 x := (i32) 3, x:type
-c := mut true, k := fn (t := type) -> type ( t )
-sq := fn (x := f64) -> f64 ( x * x ), cube := fn (t := f64) -> f64 ( t * t * t ), w := fn (x := i32) -> i32 ( x ), g := fn (f := fn (x := f64) -> f64, n := i32) -> f64 ( f64 lossy (n) )
+c := mut true, k := fn (t := type) -> type ( t ), k
+sq := fn (x := f64) -> f64 ( x * x ), cube := fn (t := f64) -> f64 ( t * t * t ), w := fn (x := i32) -> i32 ( x ), g := fn (f := fn (x := f64) -> f64, n := i32) -> f64 ( f64 lossy (n) ), g
 d := fn (a := dyad) -> i32 ( 1 ), e := fn (a := dyad) -> i32 ( 2 ), h := mut d, h = e
-t := type ( x := pub mut i32, r := pub static fn () -> i32 ( x ), w := pub static fn () -> void ( x = 9 ), k := pub static fn () -> i32 ( 7 ) )
-t := type ( k := pub static fn () -> i32 ( 7 ) ), z := fn () -> i32 ( 3 ), c := fn () -> i32 ( h := mut fn () -> i32, h = t.k, a := h(), h = z, a * 10 + h() ), g := t.k, d := fn () -> i32 ( g() )
+t := type ( x := pub mut i32, r := pub static fn () -> i32 ( x ), w := pub static fn () -> void ( x = 9 ), k := pub static fn () -> i32 ( 7 ) ), t
+t := type ( k := pub static fn () -> i32 ( 7 ) ), z := fn () -> i32 ( 3 ), c := fn () -> i32 ( h := mut fn () -> i32, h = t.k, a := h(), h = z, a * 10 + h() ), g := t.k, d := fn () -> i32 ( g() ), d
 v := mut i32 3, rd := fn () -> i32 ( v ), z := fn () -> i32 ( 0 ), apply := fn (f := fn () -> i32) -> i32 ( f() ), h := mut fn () -> i32, h = z, g := mut fn () -> i32, g = z
 v := mut i32 3, rd := fn () -> i32 ( v ), z := fn () -> i32 ( 0 ), g := mut fn () -> i32, g = z
 z := fn () -> i32 ( 0 ), g := mut fn () -> i32, g = z
-m := mut i32 4, h := static mut fn () -> i32, h = fn () -> i32 ( m ), k := fn () -> i32 ( h() )
+m := mut i32 4, h := static mut fn () -> i32, h = fn () -> i32 ( m ), k := fn () -> i32 ( h() ), k
 x := mut i32, x = dyad (i32 7), x
 d := dyad (i32 7), x := i32 d, x
 x := try i32 lossy (dyad (f64 5.5)), x
 x := mut i32 0, while (x < 3) ( x = x + 1 ), x
-x := i32 2, b := x + 3
-q := type ( v := pub i32, parse_rank := static pub 61, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, tape[0].v = tape[1].dyads[0], tape.remove(1), tape.is_constructed[0] = true ) )
+x := i32 2, b := x + 3, b
+q := type ( v := pub i32, parse_rank := static pub 61, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, tape[0].v = tape[1].dyads[0], tape.remove(1), tape.is_constructed[0] = true ) ), q
 h1 := type (parse_rank := static pub (*.parse_rank + 2), parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[1] = true, tape.remove(0) )), h2 := type (parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(1), tape.remove(0) )), x := 7, x h2 h1 zz
 u := mut union ( i := mut i32, f := mut f64 ), u.f = 2.5, u.f
 x := mut union ( i := mut i32 ), y := mut union ( i := mut i32 ), x.i = 1, y = x, y.i
 x := type union, x == union
-res := type union ( value := mut i32, err := mut i64 ), div := fn (n := i32) -> res ( r := mut res, r.err = 7, if n > 0 ( r.value = n ), r )
+res := type union ( value := mut i32, err := mut i64 ), div := fn (n := i32) -> res ( r := mut res, r.err = 7, if n > 0 ( r.value = n ), r ), div
 value := i32 1, mk := type ( value := pub i32, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), value
-g := fn (c := bool) -> i32! ( return.value = 1, if c ( return.value = return.value + 5 ), return )
-g := fn (c := bool) -> i32 ( return = 1, x := ( if c ( i32 5 ) else ( i32 6 ) ), h := fn () -> i32 ( i32 7 ), return = x + h(), return )
-mk := fn (t := type) -> type ( type ( parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[1]:type != void) ( USE ), tape.is_constructed[0] = true ) ) )
-g := fn (x := f64) -> i32! ( n := try i32 lossy (x), n + 1 )
+g := fn (c := bool) -> i32! ( return.value = 1, if c ( return.value = return.value + 5 ), return ), g
+g := fn (c := bool) -> i32 ( return = 1, x := ( if c ( i32 5 ) else ( i32 6 ) ), h := fn () -> i32 ( i32 7 ), return = x + h(), return ), g
+mk := fn (t := type) -> type ( type ( parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[1]:type != void) ( USE ), tape.is_constructed[0] = true ) ) ), mk
+g := fn (x := f64) -> i32! ( n := try i32 lossy (x), n + 1 ), g
 y := lossy (f32 -7.5), n := try u8 y, n
+g := fn (a := i32) -> i32 ( a + 1 ), y := lossy (f64 2.5), g(try i32 y)
 g := scope ( a := i32 1, a ), g.:start.rhs.dyads.size
-sq := type ( a := i32, output_type := static type i32, tag := pub static i32 7, run := static pub fn () -> output_type ( a * a ), parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = sq, tape[0].a = tape[-1], tape.is_constructed[0] = true, tape.remove(-1) ) )
+sq := type ( a := i32, output_type := static type i32, tag := pub static i32 7, run := static pub fn () -> output_type ( a * a ), parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = sq, tape[0].a = tape[-1], tape.is_constructed[0] = true, tape.remove(-1) ) ), sq
 x := i32 1, (x + 2).rhs
 x := i32 5, (&x).output_type == @i32
 m := rational_number 3, n := -m, n
 p := try alloc 2 of i32 5, (p + 1)@
 q := type ( n := u64, m := u64, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, tape[0].n = tape[1].dyads.size, tape[0].m = tape[0].n * 2, tape[0] = tape[0].m, tape.remove(1), tape.is_constructed[0] = true ) ), q (1, 2, 3)
-inc := type ( parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[-1]:type == i32) ( tape[0] = tape[-1] + 1, tape.is_constructed[0] = true ), tape.remove(-1) ) )
-pt := type ( x := pub i32 5, y := pub i32 (3 + 4) ), b := ( k := i32 1, k + 2 )
+inc := type ( parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[-1]:type == i32) ( tape[0] = tape[-1] + 1, tape.is_constructed[0] = true ), tape.remove(-1) ) ), inc
+pt := type ( x := pub i32 5, y := pub i32 (3 + 4) ), b := ( k := i32 1, k + 2 ), b
 ( a := pub i32 1, a + 1 )
-w := mut array i32 [1, 2], 
-g := mut i32 1, 
-x := i32 1, 
-x := array i32 [1, 2, 3], d := mut dyad (i32 2), 
+w := mut array i32 [1, 2], w
+g := mut i32 1, g
+x := i32 1, x
 x := mut hashmap i32 -> i32, x.set(1, 1), 
-x := array i32 [3, 2]
-m := i32 4, n := i32 5
-a := array f64 [1.5], 
-a := array i32 [5, 6], 
-plus := type ( lhs := pub i32, rhs := pub i32, output_type := static pub type i32, run := static pub fn () -> output_type ( lhs + 3 ) ), q := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = plus, tape[0].lhs = tape[-1], tape[0].rhs = tape[1], tape.is_constructed[0] = true, tape.remove(1), tape.remove(-1) ) )
-big := fn (a := i32) -> bool ( a > 5 ), 
-h := fn (k := i32) -> i32 ( k ), h.compile(), say := fn (k := i32) -> i32 ( h(k) ), g := fn (x := f64) -> i32 ( n := (i32 lossy (x)).value, say(n) )
-pt := type ( x := i32, y := pub i32 )
-pt := type ( a := pub mut i32, b := pub mut i32 )
+x := array i32 [3, 2], x
+m := i32 4, n := i32 5, n
+a := array f64 [1.5], a
+a := array i32 [5, 6], a
+plus := type ( lhs := pub i32, rhs := pub i32, output_type := static pub type i32, run := static pub fn () -> output_type ( lhs + 3 ) ), q := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = plus, tape[0].lhs = tape[-1], tape[0].rhs = tape[1], tape.is_constructed[0] = true, tape.remove(1), tape.remove(-1) ) ), q
+big := fn (a := i32) -> bool ( a > 5 ), big
+h := fn (k := i32) -> i32 ( k ), h.compile(), say := fn (k := i32) -> i32 ( h(k) ), g := fn (x := f64) -> i32 ( n := (i32 lossy (x)).value, say(n) ), g
+pt := type ( x := i32, y := pub i32 ), pt
+pt := type ( a := pub mut i32, b := pub mut i32 ), pt
 t := type array array i32, u := type array i32, t == u
-pt := type ( m := pub mut hashmap i32 -> i32 ), ty := type ( m := pub mut hashmap type -> type ), tn := type ( a := pub mut i32 3, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), hn := type ( p := pub mut tn ), un := type union ( a := mut i32, b := mut f64 ), hu := type ( n := pub mut i32 2, p := pub mut un )
+a := array array i32 [[1, 2], [3, 4]], a[1][0]
+a := array array i32 [[1, 2], [3, 4, 5]], a[1].size
+a := array array array i32 [[[1]], [[2, 3]]], a[1][0][1]
+mk := fn () -> array array i32 ( array array i32 [[1, 2], [3, 4]] ), m := mk(), m[1][0]
+f := fn (v := i32) -> i32 ( a := array array i32 [[v, 2], [3, v + 1]], a[1][1] ), f.compile(), f(4)
+f := fn (q := array i32) -> array i32 ( q ), w := f(array i32 [1, 2]), w[0]
+pt := type ( m := pub mut hashmap i32 -> i32 ), ty := type ( m := pub mut hashmap type -> type ), tn := type ( a := pub mut i32 3, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), hn := type ( p := pub mut tn ), un := type union ( a := mut i32, b := mut f64 ), hu := type ( n := pub mut i32 2, p := pub mut un ), hu
 m := { a := pub 3, g := pub fn () -> i32 ( a + 1 ) }, m.g()
-a := type ( c := static pub i32 7, m := static pub type ( y := pub i32, h := pub static fn () -> i32 ( c + y ) ) ), w := a.m (4), 
+a := type ( c := static pub i32 7, m := static pub type ( y := pub i32, h := pub static fn () -> i32 ( c + y ) ) ), w := a.m (4), w
 t := type ( x := pub i32, h := pub static fn () -> i32 ( x ) ), v := t (5), v.h.compile(), v.h()
 m := { a := pub i32 1, f := pub fn () -> i32 ( a + 1 ) }, m.f()
-texture := type ( w := pub i32 ), rect := type ( texture := pub .texture ), 
+f := fn (n := i32) -> i32 ( k := i32 2, if n > 0 ( n := i32 7, n + .n ) else ( k ) ), f.compile(), f(5)
+x := i32 1, f := fn () -> i32 ( x := mut i32 2, x.free(), .x ), f()
+texture := type ( w := pub i32 ), rect := type ( texture := pub .texture ), rect
 fn := i32 3, fn
+x := i32 1, f := fn () -> i32 ( x := i32 2, if .x == 1 ( 10 ) else ( 20 ) ), f()
 n := i32 5, t := type ( k := static pub fn () -> i32 ( n ), n := static pub i32 2 ), t.k()
 i32 := type i64, x := i32 1, x:type
-g := fn () -> i32 ( 100 ), 
+g := fn () -> i32 ( 100 ), g
 q := type ( size := u64, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, tape[0].size = 3, tape[0] = tape[0].size:type, tape.is_constructed[0] = true ) ), q
 n := mut i32, n = 5, n
 x := mut i32 ?, x = 5, x
 t := type i32, t:type == type
 b := type type, b == type
-pick := fn (n := i32) -> type ( if n > 0 (i64) else (i32) ), f := fn (n := i32) -> type ( u := type pick(n), x := u 5, x:type )
+pick := fn (n := i32) -> type ( if n > 0 (i64) else (i32) ), f := fn (n := i32) -> type ( u := type pick(n), x := u 5, x:type ), f
+f := fn () -> i32 ( a := i32 5, t := type a:type, t 3 ), f.compile(), f()
+m := mut hashmap type -> type, m.set(i32, i64), x := mut type m[i32], x = f64, x
 t := type i32, if t == type i32 ( 1 ) else ( 2 )
-s := type ( a := pub i32, free := static fn () -> void ( ) )
+s := type ( a := pub i32, free := static fn () -> void ( ) ), s
+x := mut type i32, x = f64, x
+f := fn () -> i32 ( x := mut type i32, y := x 5, y ), f()
+f := fn () -> type ( x := mut type i32, x = f64, x ), f()
+g := fn (t := type) -> type ( t ), g(i32)
 t := type ( a := pub static mut type ? ), t.a = i32
-r := type ( a := pub mut i32 ), v := mut r(1)
-r := type ( a := pub type ), v := r(i32)
+r := type ( a := pub mut i32 ), v := mut r(1), v
+r := type ( a := pub type ), v := r(i32), v
 s := type ( t := pub static mut type i32 ), s.t = ?
+t := mut type, t = i32, x := mut t, x = 7, x
 m := mut hashmap type -> type, m.set(i32, i64), x := mut m[i32], x = 5, x:type
+f := fn (x := i32) -> i32 ( x + 1 ), g := f, g(2)
 m := mut hashmap type -> mut type, m.set(i32, i64)
 c := true, x := (if c (i32) else (i64)) 5, x:type
-pt := type ( x := i32 ), mk := type ( a := i32, output_type := type, tag := static i32 7, run := static pub fn () -> output_type ( pt(a) ), parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[-1]:type == i32) ( tape[0].type = mk, tape[0].a = tape[-1], tape[0].output_type = pt, tape.is_constructed[0] = true, tape.remove(-1) ) ) )
-p := type ( x := pub mut i32, y := mut i32 ), q := type ( z := i32, t := i32 )
-p := type ( x := i32, y := pub i32 ), fx := type ( a := p, output_type := type, run := static pub fn () -> output_type ( a.y ), parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = fx, tape[0].a = tape[1], tape[0].output_type = i32, tape.is_constructed[0] = true, tape.remove(1) ) ), v := p (1, 2)
+pt := type ( x := i32 ), mk := type ( a := i32, output_type := type, tag := static i32 7, run := static pub fn () -> output_type ( pt(a) ), parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[-1]:type == i32) ( tape[0].type = mk, tape[0].a = tape[-1], tape[0].output_type = pt, tape.is_constructed[0] = true, tape.remove(-1) ) ) ), mk
+p := type ( x := pub mut i32, y := mut i32 ), q := type ( z := i32, t := i32 ), q
+p := type ( x := i32, y := pub i32 ), fx := type ( a := p, output_type := type, run := static pub fn () -> output_type ( a.y ), parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = fx, tape[0].a = tape[1], tape[0].output_type = i32, tape.is_constructed[0] = true, tape.remove(1) ) ), v := p (1, 2), v
 p := try alloc 1 of mut i32 5, q := mut (try alloc 1 of mut i32 6), q = p, q@ = i32 9, p@
 p := try alloc 2 of rational_number (1/3), (p + 1)@
+f := fn (p := @rational_number) -> rational_number ( p@ ), f.compile(), q := try alloc 1 of mut rational_number ?, q@ = rational_number 2/3, f(q)
 pt := type ( t := pub mut type, b := pub mut i32 ), v := mut pt, v.t = i32, v.b = 1, p := &v, p@.t = i64, v.t
-pt := type (a := pub i32, b := i32)
+f := fn (r := rational_number) -> rational_number ( rational_number r ), f(1/3)
+pt := type (a := pub i32, b := i32), pt
 pt := type (a := pub rational_number, b := i32), p := pt(1/3, 8), rational_number p.a
 x := 5, x:type == rational_number
-f := fn () -> bool ( x := bool bool true, x )
+f := fn () -> bool ( x := bool bool true, x ), f
 f := fn () -> mut own @i32 ( (alloc 1 of i32 5).value ), p := f(), p@
 m := i32 3, i32 (-m)
 m := i32 3, 2 - -m
 pt := type ( a := rational_number, b := i32 ), pt.size_bytes
-e := type ( ), t := type ( a := pub u8, b := pub e, c := pub u8 )
-inner := type ( a := pub mut u8, b := pub mut i64 )
+pt := type ( a := pub mut rational_number ), f := fn () -> i32 ( v := mut pt, w := mut i32 9, v.a = rational_number 1/2, w ), f()
+e := type ( ), t := type ( a := pub u8, b := pub e, c := pub u8 ), t
+inner := type ( a := pub mut u8, b := pub mut i64 ), inner
 q := type ( a := mut u8, b := mut i64, c := mut u8 ), q.size_bytes
 w := type ( all := pub mut i64, low := pub offset 0 mut u8, mid := pub offset 8 mut u8, top := pub offset 48 mut u16 ), g := fn (v := mut w) -> i64 ( v.mid = 9, v.all = 258, i64 v.mid + v.all ), h := fn (n := i64) -> i64 ( v := mut w, v.all = n, v.mid = 1, v.all ), g.compile(), h.compile()
-two := type ( a := pub mut u64, b := pub mut u64 ), q := type ( w := pub mut two, u := pub offset 0 mut union ( i := mut u64, f := mut f64 ), tag := pub offset 0 mut u64, room := pub offset 64 mut u64 )
-u := type ( i := offset 64 pub mut i32, f := offset 64 pub mut f64 )
-t := type ( k := static pub type offset 32 pub mut i32, a := k, b := pub mut u8 ), v := mut t (1, 2), kk := type t.k
+two := type ( a := pub mut u64, b := pub mut u64 ), q := type ( w := pub mut two, u := pub offset 0 mut union ( i := mut u64, f := mut f64 ), tag := pub offset 0 mut u64, room := pub offset 64 mut u64 ), q
+u := type ( i := offset 64 pub mut i32, f := offset 64 pub mut f64 ), u
+t := type ( k := static pub type offset 32 pub mut i32, a := k, b := pub mut u8 ), v := mut t (1, 2), kk := type t.k, kk
 p := type ( a := offset 32 pub mut u8, b := pub mut i32 ), p.size_bytes
 n := mut u64 8, n = 64, t := type ( a := offset n pub i32 ), t.size_bytes
 x := i32 1, a := x == 1, a
@@ -189,9 +254,9 @@ f := fn () -> bool ( true ), b := f(), if b ( i32 1 ) else ( i32 2 )
 k := fn (t := type) -> type ( t ), t := type k(([1, 2]):type), t == square_brackets
 pt := type ( ok := pub bool, n := i32 ), p := pt(true, 3), p.ok
 q := try alloc 1 of mut own @i32 ?, a := try alloc 1 of i32 5, q@ = move a
-pt := type (u := pub i32, v := pub i32)
-pt := type ( x := pub mut i32, y := pub i32 )
-f := fn (n := i32) -> i32 ( x := mut n, p := &x, a := array (@i32) [p], a[0]@ )
+pt := type (u := pub i32, v := pub i32), pt
+pt := type ( x := pub mut i32, y := pub i32 ), pt
+f := fn (n := i32) -> i32 ( x := mut n, p := &x, a := array (@i32) [p], a[0]@ ), f
 m := { a := i32 1, b := pub (a + 1) }, m.b
 m := { f := pub fn (x := i32) -> i32 ( x + 1 ) }, m.f(3)
 w := static ( t := type ( x := i32, f := pub static fn () -> i32 ( x + 1 ) ), u := t (4), u.f() ), w
@@ -200,152 +265,74 @@ m := { a := i32 1, seven := fn () -> i32 ( 7 ), b := pub seven() }, m.b
 m := { x := f64 2.5, f := pub fn () -> f64 ( x * 2 ) }, m.f.compile(), m.f()
 m := { a := pub mut i32 1, inc := fn () -> void ( a = a + 1 ), inc(), inc() }, m.a
 m := { d := dyad (i32 3), g := fn () -> i32 ( d + 1 ), f := pub fn () -> i32 ( g() ) }, m.f()
-t := type ( k := type, f := pub static fn () -> type ( k ) ), v := t (i32)
-pt := type ( x := pub i32, y := pub i32, sum := pub static fn () -> i32 ( x + y ) ), g := fn (n := i32) -> pt ( pt (n * 2, n) ), 
-y := f64, x := i32
-is_scope := fn (p := @dyad) -> bool ( p@:type == scope ), in_scope := fn (d := dyad) -> bool ( d:type == scope ), five := fn (p := @ own @dyad) -> i32 ( i32 p@ )
-x := i32 1, y := i32 2, z := f64 1.0, m := mut hashmap u64 -> i32, n := mut hashmap u64 -> i32, o := mut hashmap u64 -> i64
-arr := fn (t := type) -> type ( type ( v := pub t, k := static pub f64 0.5 ) )
-uid := fn () -> i32 ( k := static mut i32 0, k = k + 1, k )
+t := type ( k := type, f := pub static fn () -> type ( k ) ), v := t (i32), v
+pt := type ( x := pub i32, y := pub i32, sum := pub static fn () -> i32 ( x + y ) ), g := fn (n := i32) -> pt ( pt (n * 2, n) ), g
+y := f64, x := i32, x
+is_scope := fn (p := @dyad) -> bool ( p@:type == scope ), in_scope := fn (d := dyad) -> bool ( d:type == scope ), five := fn (p := @ own @dyad) -> i32 ( i32 p@ ), five
+a := mut (try alloc 1 of mut i32 5), f := fn (p := @ @ mut i32) -> i32 ( p@@ ), f(&a)
+x := i32 1, y := i32 2, z := f64 1.0, m := mut hashmap u64 -> i32, n := mut hashmap u64 -> i32, o := mut hashmap u64 -> i64, o
+arr := fn (t := type) -> type ( type ( v := pub t, k := static pub f64 0.5 ) ), arr
+uid := fn () -> i32 ( k := static mut i32 0, k = k + 1, k ), uid
 x := lossy i64 300, p := &x, n := u8 p@, n
-p := type ( parse_rank := static pub type.parse_rank, associativity := static pub right, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), tape[0] = i32 1, tape.is_constructed[0] = true ) )
+p := type ( parse_rank := static pub type.parse_rank, associativity := static pub right, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), tape[0] = i32 1, tape.is_constructed[0] = true ) ), p
 x := mut i32 5, y := mut x == 5 and i32 is number, y
-f := fn (c := bool) -> i32 ( x := if c ( ? ) else ( i32 1 ), x + 1 )
-pt := type ( f := pub static fn () -> i32 ( ? ) ), g := fn (t := type) -> i32 ( t.f() )
-g := fn (n := i32, m := i32) -> i32 ( n ), 
-m := mut hashmap i32 -> mut i32, 
-f := fn (c := bool) -> i32 ( x := i32 if c ( ? ) else ( ? ), x )
-f := fn () -> f64 ( x := f64 ( ? ) / 2.0, x )
-f := fn () -> i32 ( x := i32 (( ? )) + 1, x )
-f := fn () -> i32 ( x := i32 lossy ( ? ) * 2, x )
-f := fn (y := i32) -> i32 ( x := y + i32 lossy ( ? ), x )
-f := fn () -> bool ( x := i32 lossy ( ? ) + 1 == 2, x )
-f := fn () -> i32 ( x := mut i32 0, x = if true ( ? ) else ( 1 ), x )
-f := fn (n := i32) -> u64 ( v := mut vec i32 [1, 2], for k in 0..n ( v.append(k * 10) ), v.capacity * 100 + v.size ), 
-pt := type ( x := pub mut i32, y := pub i32 ), n := i32 5, m := i32 6
-m := mut hashmap i32 -> mut hashmap i32 -> i32, r := mut hashmap i32 -> i32, r.set(1, 2), m.set(1, r), g := fn () -> i32 ( s := mut hashmap i32 -> i32, s.set(1, 7), m.set(1, s), 5 )
-l := i32 3, 
-l := type ( n := i32 ), 
-pt := type ( a := pub i32, b := pub i32 ), f := fn () -> pt ( pt(1, 2) )
+f := fn (c := bool) -> i32 ( x := if c ( ? ) else ( i32 1 ), x + 1 ), f
+pt := type ( f := pub static fn () -> i32 ( ? ) ), g := fn (t := type) -> i32 ( t.f() ), g
+g := fn (n := i32, m := i32) -> i32 ( n ), g
+m := mut hashmap i32 -> mut i32, m
+f := fn (c := bool) -> i32 ( x := i32 if c ( ? ) else ( ? ), x ), f
+f := fn () -> f64 ( x := f64 ( ? ) / 2.0, x ), f
+f := fn () -> i32 ( x := i32 (( ? )) + 1, x ), f
+f := fn () -> i32 ( x := i32 lossy ( ? ) * 2, x ), f
+f := fn (y := i32) -> i32 ( x := y + i32 lossy ( ? ), x ), f
+f := fn () -> bool ( x := i32 lossy ( ? ) + 1 == 2, x ), f
+f := fn () -> i32 ( x := mut i32 0, x = if true ( ? ) else ( 1 ), x ), f
+f := fn (n := i32) -> u64 ( v := mut vec i32 [1, 2], for k in 0..n ( v.append(k * 10) ), v.capacity * 100 + v.size ), f
+pt := type ( x := pub mut i32, y := pub i32 ), n := i32 5, m := i32 6, m
+m := mut hashmap i32 -> mut hashmap i32 -> i32, r := mut hashmap i32 -> i32, r.set(1, 2), m.set(1, r), g := fn () -> i32 ( s := mut hashmap i32 -> i32, s.set(1, 7), m.set(1, s), 5 ), g
+l := i32 3, l
+l := type ( n := i32 ), l
+pt := type ( a := pub i32, b := pub i32 ), f := fn () -> pt ( pt(1, 2) ), f
+f := fn () -> i32 ( mk := fn (t := type) -> type ( type ( t := static pub type .t ) ), 1 ), f.compile(), f()
 n := array ?, 0
 at := mut u64 32, at = at + 16
 a := mut i32 2, a = i32 5, a + 1
 a := static mut i32 1, a = a + 1, a
 a := static mut i32, a = 1, a
-x := i32 9, p := &x, qp := type ( v := pub @i32, output_type := pub static type i32, run := static pub fn () -> output_type ( v@ ), parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = qp, tape[0].v = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), y := qp (p)
-g := ( a := i32 1, a )
-k := mut i32 0, g := fn () -> void ( k = k + 1 )
-pt := type ( a := pub mut i32 ? ), v := mut pt(1), b := v.a + 3
-a := mut array mut i32 [1, 2, 3], w := a
-x := i32 2, b := x + 3, e := x + 3
-x := i32 2, y := i32 3, b := x + 3, e := y + 3
-p := type ( v := pub f64 ? ), q := type ( v := pub f64 ? )
-x := i32 2, 
-t := type ( v := i32, k := static pub fn (a := dyad) -> bool ( a:type == scope ) )
+x := i32 9, p := &x, qp := type ( v := pub @i32, output_type := pub static type i32, run := static pub fn () -> output_type ( v@ ), parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = qp, tape[0].v = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), y := qp (p), y
+g := ( a := i32 1, a ), g
+k := mut i32 0, g := fn () -> void ( k = k + 1 ), g
+pt := type ( a := pub mut i32 ? ), v := mut pt(1), b := v.a + 3, b
+a := mut array mut i32 [1, 2, 3], w := a, w
+x := i32 2, b := x + 3, e := x + 3, e
+x := i32 2, y := i32 3, b := x + 3, e := y + 3, e
+p := type ( v := pub f64 ? ), q := type ( v := pub f64 ? ), q
+x := i32 2, x
+t := type ( v := i32, k := static pub fn (a := dyad) -> bool ( a:type == scope ) ), t
 m := mut hashmap i32 -> mut dyad, m.set(1, i32 0)
-pt := type ( x := i32, free := static fn () -> void ( ? ) )
+pt := type ( x := i32, free := static fn () -> void ( ? ) ), pt
 
-! error.unconstructed: expected one expression, found more
-x := array i32 [1, 2], x[1]
-f := fn () -> i32 ( logos (1 + 2) ), f.compile(), f()
-f := fn () -> u64 ( relation.size_bytes ), f.compile(), f()
-f := fn (t := type) -> u64 ( t.size_bytes ), f(type)
-f := fn () -> u64 ( scope.size_bytes + fn.align_bytes ), f.compile(), f()
-f := fn () -> bool ( i32.origin == ? ), f.compile(), f()
-mk := fn () -> array i32 ( array i32 [1, 2] ), m := mk(), m[1]
-b := array f64 [i32 1, 2], b[0]
-f := fn (x := type) -> bool ( (x) == (array) ), f.compile(), f(array)
-g := fn () -> bool ( t := type array, (t) == array ), g.compile(), g()
-t := type array, g := fn () -> bool ( t == array ), g.compile(), g()
-a := array type [i32, i64], a[1]
-t := type ( a := pub mut i32 0, b := pub mut i32 0, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), f := fn () -> i32 ( v := mut t, v.a = 3, v.b = 4, v.a + v.b ), f()
-f := fn (x := i32) -> bool ( (x and i32 3):type == i32 ), f.compile(), f(1)
-f := fn (a := dyad) -> i64 ( a ), f(i64 42)
-g := fn (a := dyad) -> bool ( a:type == i32 ), g(i64 5)
-f := fn (a := dyad) -> bool ( a == i32 ), f(f64)
-g := fn () -> dyad ( i64 6 ), f := fn () -> i64 ( g() ), f()
-f := fn (a := dyad) -> dyad ( a + 1 ), f(i64 1)
-f := fn (a := dyad) -> bool ( x := a + 1, x:type == i32 ), f(i32 2)
-f := fn (a := dyad) -> i64 ( a * ( g := a + 1, g ) ), f(i64 3)
-f := fn (a := dyad) -> i64 ( d := mut dyad, d = a, while d < 3 ( d = d + 1 ), d ), f(i64 0)
-f := fn () -> dyad ( i32 5 ), h := fn (x := i32) -> bool ( x:type == f():type ), h(i32 1)
-total := mut i64 0, g := fn () -> dyad ( i64 1 ), t := type ( n := i64, free := static pub fn () -> void ( total = total + g() + n ) ), h := fn () -> void ( x := t (3) ), h(), total
-f := fn (a := dyad) -> i64 ( x := mut i64 3, if a > 0 ( x = a + x ) else ( x = x ), x ), f(i64 5)
-f := fn (a := dyad) -> i32 ( u := mut i32, u = a, u ), f(i32 5)
-f := fn (a := dyad) -> i32 ( u := mut i32, w := mut i32, u = a + i32 1, w = u, w ), f(i32 5)
-t := type mut i32, f := fn (a := t) -> i32 ( a = 3, a ), f.compile(), f(1)
-f := fn () -> bool ( x := mut i32 5, x:type == i32 ), f.compile(), f()
-f := fn (a := dyad) -> u64 ( m := mut hashmap dyad -> hashmap u64 -> u64, e := hashmap u64 -> u64, n := mut m[a], if n == ? ( n = e ), n.set(0, 5), m.set(a, n), m[a][0] ), f(i32)
-f := fn (x := i32) -> bool ( x.:type == binding ), f.compile(), f(1)
-f := fn (x := i32) -> bool ( x:type == i32 ), f.compile(), f(1)
-f := fn (x := i32, y := i64) -> bool ( (x + i32 1):type == (y + i64 1):type ), f.compile(), f(3, 4)
-f := fn (a := i32) -> bool ( a.:dyad.type == i32 ), f.compile(), f(3)
-f := fn (t := type) -> i32 ( t 5 ), f(i32)
-f := fn () -> i32 ( a := mut type, a = i32, x := a 5, x ), f()
-f := fn () -> type ( d := mut dyad, d = i64 5, d = f64 2.5, d:type ), f()
-f := fn (a := i32) -> i32 ( a ), f(mut i32 5)
-g := fn (a := i32) -> i32 ( a + 1 ), y := lossy (f64 2.5), g(try i32 y)
-a := array array i32 [[1, 2], [3, 4]], a[1][0]
-a := array array array i32 [[[1]], [[2, 3]]], a[1][0][1]
-mk := fn () -> array array i32 ( array array i32 [[1, 2], [3, 4]] ), m := mk(), m[1][0]
-f := fn (v := i32) -> i32 ( a := array array i32 [[v, 2], [3, v + 1]], a[1][1] ), f.compile(), f(4)
-f := fn (q := array i32) -> array i32 ( q ), w := f(array i32 [1, 2]), w[0]
-f := fn (n := i32) -> i32 ( k := i32 2, if n > 0 ( n := i32 7, n + .n ) else ( k ) ), f.compile(), f(5)
-x := i32 1, f := fn () -> i32 ( x := mut i32 2, x.free(), .x ), f()
-x := i32 1, f := fn () -> i32 ( x := i32 2, if .x == 1 ( 10 ) else ( 20 ) ), f()
-f := fn () -> i32 ( a := i32 5, t := type a:type, t 3 ), f.compile(), f()
-f := fn () -> i32 ( x := mut type i32, y := x 5, y ), f()
-f := fn () -> type ( x := mut type i32, x = f64, x ), f()
-g := fn (t := type) -> type ( t ), g(i32)
-f := fn (x := i32) -> i32 ( x + 1 ), g := f, g(2)
-f := fn (p := @rational_number) -> rational_number ( p@ ), f.compile(), q := try alloc 1 of mut rational_number ?, q@ = rational_number 2/3, f(q)
-f := fn (r := rational_number) -> rational_number ( rational_number r ), f(1/3)
-pt := type ( a := pub mut rational_number ), f := fn () -> i32 ( v := mut pt, w := mut i32 9, v.a = rational_number 1/2, w ), f()
-a := mut (try alloc 1 of mut i32 5), f := fn (p := @ @ mut i32) -> i32 ( p@@ ), f(&a)
-f := fn () -> i32 ( mk := fn (t := type) -> type ( type ( t := static pub type .t ) ), 1 ), f.compile(), f()
+~
+x := mut pub i32 5, a := x:attributes, a
+t := type offset 32 pub i32, a := t.:start.rhs.:attributes, a
+u := type ( a := i64, s := pub static fn () -> i64 ( a ) ), t := type ( n := pub mut i64, inner := pub u, k := pub static fn () -> i64 ( 1 ), get := pub static fn () -> i64 ( n ), bump := pub static fn () -> i64 ( n = n + 10, n ) ), p := try alloc 2 of mut t (i64 3, u (i64 7)), p
+q := type ( element_type := static type i32, v := i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = (alloc 1 of tape[0].element_type 9).value, tape.is_constructed[0] = true ) ), q
 
 ! a line that needs a type known only when it runs
-t := mut type i32, t = i32, w := t 1
-w := type ( v := pub i32, output_type := static type i32, run := static pub fn () -> output_type ( v + v ) ), d := mut dyad, d = w
 d := mut dyad, d = 5, d
 d := mut dyad, d = i64 5, d + 1
 d := mut dyad, d = i64 5, e := d, d = i64 6, e
 d := mut dyad, d = 1/3, d
 d := dyad (rational_number 1/3), d
 d := mut dyad, d = i64 0, while d < 3 ( d = d + 1 ), d
-d := mut dyad, d = i32, mk := fn () -> d ( 7 ), mk() + 1
 d := mut dyad, d = i32, y := mut d, y = 4, y + 1
-pt := type ( t := pub type ), d := mut dyad, d = i32, p := pt (d), p.t == i32
 d := dyad (i32 7), d
 t := mut type, t = i32, d := dyad (t 7), d
-m := mut hashmap type -> type, m.set(i32, i64), x := mut type m[i32], x = f64, x
-x := mut type i32, x = f64, x
-t := mut type, t = i32, x := mut t, x = 7, x
-d := mut dyad, d = i64 5, p := &d, e := dyad p
-
-! a gate word takes the nearest value to its right, and a word built after it, such as
-a := pub i32, pub i32
-
-! the parse needs a value here (a box's, a call's for a type, the node a call that gives a
-x := i32 5, y := i32 6, b := array i32 [x, y, 3], b[0] + b[1] + b[2]
-
-! `p` is not `mut`: a name is written after its declaration only when declared `p := mut …`
-p := try alloc 1 of mut i32 0, g := fn (r := @ mut i32) -> i32 ( q := dyad (i32 1), q.free(), r@ ), g(p) = 5, p@
-
-! this identity's constructor failed while parsing: error.operands: `+` needs a value on
-f := fn () -> i32 ( p := static (alloc 1 of i32 7).value, p@ ), f() + f()
-
-! unknown name `type`
-t := type i32, u := type i64, t.:start.rhs.:type == u.:start.rhs.:type
-
-! this gives nothing, and a value is needed here
-f := fn () -> i32 ( n := static mut i32 0, n = n + 1, n ), f().free(), f()
+x := array i32 [1, 2, 3], d := mut dyad (i32 2), d
+d := mut dyad, d = i64 5, p := &d, e := dyad p, e
 
 ! error.not_a_position: reading has started already, or it was given no position
 t := type scope, t == scope
-
-! this value's type has no field `size`
-a := array array i32 [[1, 2], [3, 4, 5]], a[1].size
 
 ! expected a `(` here
 fn () -> bool ( x := mut direction right, x = left, x == left )

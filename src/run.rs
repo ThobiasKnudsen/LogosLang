@@ -725,7 +725,7 @@ pub(crate) struct Host {
     /// parse decides a name there.
     pub(crate) reaches: unsafe fn(*mut (), DyadPtr) -> bool,
     /// Does what identities/scope.logos asks of Rust.
-    pub(crate) logos_step: unsafe fn(*mut (), crate::parse::LogosStep) -> Result<(), RunError>,
+    pub(crate) logos_step: unsafe fn(*mut (), crate::parse::LogosStep) -> Result<i64, RunError>,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -1205,7 +1205,7 @@ impl<'a> Runtime<'a> {
     pub(crate) unsafe fn logos_step(
         &mut self,
         step: crate::parse::LogosStep,
-    ) -> Result<(), RunError> {
+    ) -> Result<i64, RunError> {
         let host = self.lexer.and_then(|l| l.host).ok_or(RunError::NoParser)?;
         // SAFETY: as `reach`.
         (host.logos_step)(host.parser, step)

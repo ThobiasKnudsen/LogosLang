@@ -1100,7 +1100,7 @@ impl<'a> Parser<'a> {
     }
 
     /// [`Self::takes_spelling`] for the spelling just lexed after `prev`; the cursor stays.
-    fn declares_next(&mut self, prev: Option<DyadPtr>) -> bool {
+    pub(super) fn declares_next(&mut self, prev: Option<DyadPtr>) -> bool {
         let pos = self.cx.pos;
         let next = self.peek_token().map(|(next, _)| next);
         self.cx.pos = pos;
@@ -1109,7 +1109,7 @@ impl<'a> Parser<'a> {
 
     /// The name `cell` lexed to, after `prev`, is noted in every open scope inside the one that
     /// declares it ([`ScopeStack::note_read`]): stand-in for #356.
-    fn note_read(&mut self, cell: &Cell, prev: Option<DyadPtr>) {
+    pub(super) fn note_read(&mut self, cell: &Cell, prev: Option<DyadPtr>) {
         let binding = cell.binding(self.types);
         if binding.is_null() {
             return;

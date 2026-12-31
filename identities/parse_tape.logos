@@ -35,6 +35,15 @@ scope_opens := pub extern «logos_scope_opens» fn (scope := @dyad, text := u32,
 scope_line := pub extern «logos_scope_line» fn (line := @dyad) -> void,
 scope_ends := pub extern «logos_scope_ends» fn (scope := @dyad) -> void,
 scope_leaves := pub extern «logos_scope_leaves» fn (scope := @dyad) -> void,
+# Whether `d` is anything but a place for a type or a dyad that holds nothing yet, once the lines before it have run.
+# Stand-in for #1270.
+_holds := extern «logos_holds» fn (d := @dyad) -> bool,
+# Whether `d`, no type, is a value whose type fills `parse`: `d@:type.parse` gives a dyad where nothing fills it too.
+# Stand-in for #602.
+_wakes := extern «logos_wakes» fn (d := @dyad) -> bool,
+# What the bracket `d` gives where that has a `parse`, else `&void`: `d@` is that value, and never the bracket.
+# Stand-in for #1273.
+bracket_wakes := pub extern «logos_bracket_wakes» fn (d := @dyad) -> @dyad,
 
 # The brackets round a call such as `(_tape[idx].is_parsed())` in a condition or a `return`: stand-in for #500.
 
@@ -524,20 +533,38 @@ parse_tape_view := pub type (
     tape := pub @mut parse_tape,
     origin := pub i32,
 
-    # Only a type has a `parse`. Any other value stands as it is from the start.
+    # A type has a `parse`, and a value has its type's, where that fills one. Any other value stands as it is from the
+    # start, and so does a place that holds nothing yet.
     has_parse := static pub fn (d := @dyad) -> bool (
+        if not _holds(d) ( return false ),
+        if _wakes(d) ( return not _is_unread(d) ),
+        return _is_type(d)
+    ),
+    _is_type := static fn (d := @dyad) -> bool (
         # A word is a name or a type. A built word is neither, and its `:type` answers for its first value:
         # stand-in for #1273.
         kind := _kind_of(d),
         if (kind != _kind_of(OPENER)) and (kind != &type) ( return false ),
         return (d@:type == type)
     ),
+    # Whether `d` is a word that cannot be read, which holds its error. The name of an error is a word like any other.
+    _is_unread := static fn (d := @dyad) -> bool (
+        if (_kind_of(d) == _kind_of(OPENER)) or not (_wakes(d)) ( return false ),
+        return (d@:type == error)
+    ),
     _kind_of := static fn (d := @dyad) -> @dyad (
         address := mut _void_address,
         address.as_dyad = d,
         return address.row@.kind
     ),
-    rank := static pub fn (d := @dyad) -> f64 ( return f64 (d@.parse_rank) ),
+    rank := static pub fn (d := @dyad) -> f64 (
+        if _wakes(d) ( return f64 (d@:type.parse_rank) ),
+        return f64 (d@.parse_rank)
+    ),
+    is_right := static pub fn (d := @dyad) -> bool (
+        if _wakes(d) ( return d@:type.associativity == right ),
+        return d@.associativity == right
+    ),
     # Whether building `d` is lexing it: a bracket, or a word that takes raw text.
     _built_as_lexed := static fn (d := @dyad) -> bool (
         if not has_parse(d) ( return false ),
@@ -564,11 +591,17 @@ parse_tape_view := pub type (
             )
         )
     ),
-    _run := static fn (word := @dyad) -> void! ( try word@.parse_on(parse_tape_view (tape, origin)) ),
-    # Marks a value with no `parse`. A word that cannot be read holds its error.
+    _run := static fn (word := @dyad) -> void! (
+        if _wakes(word) (
+            try word@:type.parse_on(parse_tape_view (tape, origin))
+        ) else (
+            try word@.parse_on(parse_tape_view (tape, origin))
+        )
+    ),
+    # Marks a value with no `parse`.
     stand_alone := static pub fn () -> void! (
         d := tape@.get(origin, 0),
-        if (d@:type == error) (
+        if _is_unread(d) (
             unread := d@,
             error.unreadable_word «{unread[0].message}»
         ),

@@ -122,12 +122,29 @@ scope := pub type (
                         best = k,
                         best_rank = rank
                     ) else if rank == best_rank (
-                        if (d@.associativity == right) ( best = k )
+                        if (parse_tape_view.is_right(d)) ( best = k )
                     )
                 )
             ),
             k = tape.tape@.index_of(k, 1)
         ),
+        if best == parse_tape.VOID_INDEX ( return try _wake_bracket(tape.tape, start, end) ),
         return best
+    ),
+    # A bracket that no word took and that has a word after it stands for its value, whose `parse` has its turn: the
+    # first such one from `start` up to `end`, else `VOID_INDEX`.
+    _wake_bracket := static fn (tape := @mut parse_tape, start := i32, end := i32) -> i32! (
+        k := mut start,
+        while k != end (
+            next := tape@.index_of(k, 1),
+            value := if next == end ( &void ) else ( bracket_wakes(tape@.get(k, 0)) ),
+            if value != &void (
+                try tape@.set_dyad_at(k, value),
+                try tape@.set_parsed_at(k, false),
+                return k
+            ),
+            k = next
+        ),
+        return parse_tape.VOID_INDEX
     )
 )
