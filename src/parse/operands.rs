@@ -1811,7 +1811,8 @@ impl<'a> Parser<'a> {
             if crate::identities::type_identity_of(types, held).is_some() {
                 return Ok(held);
             }
-            let stood = dyad_place::stable(self.rt.store, types, held);
+            let by = dyad_place::given_by(types, node);
+            let stood = dyad_place::stable(self.rt.store, types, held, by);
             if stood != held {
                 self.kept.stands_for(stood, node);
             }
@@ -1824,7 +1825,12 @@ impl<'a> Parser<'a> {
             let ty = dyad::ty(stood);
             return match read::carry_of(types, ty) {
                 Some(carry) if teardown_of_type(types, ty) != Teardown::Nothing => {
-                    let word = dyad_place::value_in(self.rt.store, carry, stood);
+                    let word = dyad_place::value_in(
+                        self.rt.store,
+                        carry,
+                        stood,
+                        dyad_place::GivenBy::Place,
+                    );
                     Ok(self.stand_ran(word, ty))
                 }
                 _ => Ok(stood),
@@ -1841,7 +1847,10 @@ impl<'a> Parser<'a> {
                 let run = dyad_place::build_new_node(self.rt.store, types, node, out);
                 let held = self.run_on_pass(run).map_err(ParseError::Run)? as usize as DyadPtr;
                 let stood = dyad_place::take_over(&mut self.rt, held);
-                (Some(stood), dyad_place::value_in(self.rt.store, carry, stood))
+                (
+                    Some(stood),
+                    dyad_place::value_in(self.rt.store, carry, stood, dyad_place::GivenBy::Place),
+                )
             }
         };
         let stood = match stood {

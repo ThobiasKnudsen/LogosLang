@@ -1449,7 +1449,12 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             let value = taken as DyadPtr;
             // [`build_write`] gave a plain record's field its node; any other owner is itself
             // graph.
-            let value = if is_plain(owner) { value } else { super::dyad_place::keep(rt, value)? };
+            let value = if is_plain(owner) {
+                value
+            } else {
+                let by = super::dyad_place::given_by(rt.types(), *ops.add(2));
+                super::dyad_place::keep(rt, value, by)?
+            };
             let (slot, k) = if binding.is_null() {
                 let line = receiver(rt, *ops, owner)?;
                 rt.note_line_written(line);

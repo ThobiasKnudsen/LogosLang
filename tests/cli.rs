@@ -44245,3 +44245,77 @@ fn a_write_slot_that_raises_stops_the_run_where_another_words_parse_made_the_typ
         assert!(stderr.contains(says), "{src}: stderr: {stderr}");
     }
 }
+
+/// `made_row` gives a node of three words by its address, as one the parser written in Logos builds:
+/// a `word` runs a `parse` and has no end, a `plain` has no `parse`, and a `bag` has both a `parse`
+/// and an end, which prints.
+const NODES_BY_ADDRESS: &str = "\
+    row := type ( kind := pub @dyad, lhs := pub @dyad, rhs := pub @dyad ), \
+    address := type ( as_dyad := offset 0 pub mut @dyad, as_row := offset 0 pub mut @row ), \
+    made_row := fn (kind := @dyad, lhs := @dyad, rhs := @dyad) -> @dyad ( \
+        made := mut address, \
+        made.as_row = (alloc 1 of row (kind, lhs, rhs)).value, \
+        return made.as_dyad \
+    ), \
+    first := type ( parse_rank := static pub f64 72, a := pub i32 ), \
+    word := type ( parse_rank := static pub f64 94, lhs := pub mut dyad, rhs := pub mut dyad, \
+        parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
+    plain := type ( parse_rank := static pub f64 93, lhs := pub mut dyad, rhs := pub mut dyad ), \
+    bag := type ( parse_rank := static pub f64 92, lhs := pub mut dyad, rhs := pub mut dyad, \
+        parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ), \
+        free := static pub fn () -> void ( print «freed» ) )";
+
+/// The dyad an `@dyad` reaches says its own type, whatever that type is (›A `dyad ?` place is
+/// transparent: a placeholder for a new node of any type‹ [[R293]]), and a name holds a copy of it,
+/// which that name ends and the address does not.
+#[test]
+fn what_an_address_of_a_dyad_reaches_says_its_own_type() {
+    let asks = "type_of := fn (d := @dyad) -> type ( d@:type ), \
+                gives_of := fn (d := @dyad) -> type ( d@:gives ), \
+                held_type := fn (d := @dyad) -> type ( t := d@, t:type ), \
+                written_type := fn (d := @dyad) -> type ( t := mut dyad ?, t = d@, t:type ), \
+                rank_of := fn (d := @dyad) -> f64 ( d@.parse_rank ), \
+                held_rank := fn (d := @dyad) -> f64 ( t := d@, t.parse_rank ), \
+                left_is_first := fn (d := @dyad) -> bool ( d@.lhs == first ), \
+                either := fn (d := @dyad, q := bool) -> type ( (if q d@ else d@):type ), \
+                handed := fn (d := @dyad) -> dyad ( d@ )";
+    let defs = format!("{NODES_BY_ADDRESS}, {asks}");
+    let mut cases = Vec::new();
+    for (kind, rank, ended) in
+        [("word", "94.0", ""), ("plain", "93.0", ""), ("bag", "92.0", "freed\n")]
+    {
+        let made = format!("{defs}, a := made_row(&{kind}, &first, &void)");
+        for (body, want) in [
+            (format!("print «{{type_of(a) == {kind}}} {{gives_of(a) == {kind}}}»"), "true true\n"),
+            (format!("print «{{a@:type == {kind}}} {{either(a, true) == {kind}}}»"), "true true\n"),
+            ("print «{left_is_first(a)}»".to_string(), "true\n"),
+        ] {
+            cases.push((format!("{made}, {body}"), want.to_string()));
+        }
+        let ranks = format!("{made}, print «{{rank_of(a)}} {{a@.parse_rank}}»");
+        cases.push((ranks, format!("{rank} {rank}\n")));
+        cases.push((format!("{made}, print «{{held_rank(a)}}»"), format!("{ended}{rank}\n")));
+        for held in ["held_type", "written_type"] {
+            let body = format!("{made}, print «{{{held}(a) == {kind}}}»");
+            cases.push((body, format!("{ended}true\n")));
+        }
+        for compiled in ["", "handed.compile(), "] {
+            let body = format!("{made}, {compiled}t := handed(a), print «{{t:type == {kind}}}»");
+            cases.push((body, format!("true\n{ended}")));
+        }
+    }
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+
+    // A type is its own dyad too, and each copy of a `bag` has one end.
+    let bag = "a := made_row(&bag, &first, &void)";
+    assert_bodies_run_on_any_heap(
+        &defs,
+        &[
+            (false, "print «{type_of(&i32) == type} {held_type(&i32) == type}»", "true true\n"),
+            (true, &format!("{bag}, t := a@, print «held»"), "held\nfreed\n"),
+            (false, &format!("{bag}, t := mut a@, t = a@, print «held»"), "freed\nheld\nfreed\n"),
+            (false, &format!("{bag}, handed(a).free(), print «end»"), "freed\nend\n"),
+        ],
+    );
+}

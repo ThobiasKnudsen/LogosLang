@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use super::*;
 use crate::binding::{Denoted, Frame, Storage};
+use crate::identities::dyad_place::{self, GivenBy};
 use crate::regex_trie::Change;
 use crate::report::{line_col_from, Mark, Origin};
 use crate::run::{RunError, Runtime};
@@ -828,7 +829,7 @@ impl<'a> Parser<'a> {
             return Ok(Some(self.stood_on(held, place)));
         }
         // SAFETY: `held` is the live node the place holds now.
-        let kept = unsafe { crate::identities::dyad_place::keep(&mut self.rt, held) }
+        let kept = unsafe { dyad_place::keep(&mut self.rt, held, GivenBy::Place) }
             .map_err(ParseError::Run)?;
         if kept != held {
             self.kept.stands_for(kept, place);
@@ -839,8 +840,7 @@ impl<'a> Parser<'a> {
     /// `held`, the live node the `dyad` place `place` holds, as a line stands on it.
     pub(super) fn stood_on(&mut self, held: DyadPtr, place: DyadPtr) -> DyadPtr {
         // SAFETY: `held` is a live node.
-        let stood =
-            unsafe { crate::identities::dyad_place::stable(self.rt.store, self.types, held) };
+        let stood = unsafe { dyad_place::stable(self.rt.store, self.types, held, GivenBy::Place) };
         if stood != held {
             self.kept.stands_for(stood, place);
         }
