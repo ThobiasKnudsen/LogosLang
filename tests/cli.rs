@@ -16934,14 +16934,21 @@ fn an_owning_place_refuses_a_plain_address_however_it_comes() {
             "x := mut own @i64 ?, x = &y",
             "x := mut made(), x = &y",
             "x := mut made(), c := mut bool true, x = if c ( &y ) else ( made() )",
-            "s := type ( q := pub mut r (&y), free := static pub fn () -> void ( q.free() ) )",
-            "s := type ( q := pub mut r (dyad (&y)), free := static pub fn () -> void ( q.free() ) )",
         ],
     );
     let waits = "t := mut type i32, q := try alloc 1 of i32 4, po := fn (b := @i32, i := i32) -> @i32 ( b )";
     for (src, says) in [
         (format!("{defs}, d := mut dyad ?, d = &y, o := r (d)"), place),
         (format!("{defs}, z := made(), f := fn (q := @i64) -> void ( o := r (q) ), f(z)"), place),
+        (format!("{defs}, s := type ( q := pub mut r (&y), free := static pub fn () -> void ( q.free() ) )"), place),
+        (format!("{defs}, s := type ( q := pub mut r (dyad (&y)), free := static pub fn () -> void ( q.free() ) )"), place),
+        (
+            format!(
+                "{defs}, f := fn () -> void ( \
+                 s := type ( q := pub mut r (&y), free := static pub fn () -> void ( q.free() ) ) ), f()"
+            ),
+            place,
+        ),
         (
             format!(
                 "{defs}, d := mut dyad ?, d = &y, \
