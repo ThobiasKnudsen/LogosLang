@@ -811,9 +811,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if !self.declares_next(prev) {
-            self.check_unwritten(&cell)?;
-        }
+        self.check_unwritten(&cell)?;
         if self.cell_identity(&cell) == types.try_.try_ {
             self.open_try(start);
         }

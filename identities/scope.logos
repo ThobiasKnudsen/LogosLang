@@ -69,17 +69,20 @@ scope := pub type (
                 if lines@.size > finished + 1
                     error.unconstructed «expected one expression, found more»,
                 if open ( i = lines@.first() )
-            ) else if _has_turn(lines, i) (
-                word := parse_tape_view (lines, i),
-                lines@.changed = i,
-                try word.parse_word(),
-                # Another word may have its turn now wherever the `parse` wrote, its own place included. The search
-                # starts there, since from the line's start each word would cost the whole line.
-                i = if (lines@.is_dyad_at(lines@.changed)) ( lines@.changed ) else ( lines@.first() )
             ) else (
-                word := parse_tape_view (lines, i),
-                if not (lines@.is_parsed_at(i)) ( try word.stand_alone() ),
-                i = lines@.index_of(i, 1)
+                turn := _turn_at(lines, i),
+                if turn != parse_tape.VOID_INDEX (
+                    word := parse_tape_view (lines, turn),
+                    lines@.changed = turn,
+                    try word.parse_word(),
+                    # Another word may have its turn now wherever the `parse` wrote, its own place included. The search
+                    # starts there, since from the line's start each word would cost the whole line.
+                    i = if (lines@.is_dyad_at(lines@.changed)) ( lines@.changed ) else ( lines@.first() )
+                ) else (
+                    word := parse_tape_view (lines, i),
+                    if not (lines@.is_parsed_at(i)) ( try word.stand_alone() ),
+                    i = lines@.index_of(i, 1)
+                )
             )
         ),
         scope_ends(address.as_dyad),
@@ -87,13 +90,24 @@ scope := pub type (
         try tape.tape@.read_on(tape.origin, try lines@.stop())
     ),
 
-    # A word that ranks as high as `(` is built as soon as the driver meets it, and every other one waits for the
-    # line's end, `&` too, which takes the node on its right once the reads after that, as in `&p.x`, are built.
-    _has_turn := static fn (lines := @mut parse_tape, i := i32) -> bool (
-        if (lines@.is_parsed_at(i)) ( return false ),
+    # The word whose turn it is as the driver meets the word `i`, else `VOID_INDEX`: `i` where that ranks as high as
+    # `(`, or the `&` before it, which waits for the node on its right and the reads after that, as in `&p.x`. Every
+    # other word waits for the line's end.
+    _turn_at := static fn (lines := @mut parse_tape, i := i32) -> i32 (
         d := lines@.get(i, 0),
-        if d == ADDRESS or not (parse_tape_view.has_parse(d)) ( return false ),
-        return parse_tape_view.rank(d) >= parse_tape_view.rank(OPENER)
+        has_turn := mut false,
+        if not (lines@.is_parsed_at(i)) and (d != ADDRESS) and (parse_tape_view.has_parse(d)) (
+            rank := parse_tape_view.rank(d),
+            has_turn = rank >= parse_tape_view.rank(OPENER),
+            if has_turn and (rank < parse_tape_view.rank(DECLARE)) ( return i )
+        ),
+        near := lines@.index_of(i, -1),
+        if (lines@.is_parsed_at(near)) and (lines@.get(near, -1) == ADDRESS) (
+            address := lines@.index_of(near, -1),
+            if not (lines@.is_parsed_at(address)) ( return address )
+        ),
+        if has_turn ( return i ),
+        return parse_tape.VOID_INDEX
     ),
     # The word from `start` up to `end` whose turn it is: the highest `parse_rank`, and of several with that rank the
     # last one that groups `right`, or else the first. `VOID_INDEX` when every word is parsed.

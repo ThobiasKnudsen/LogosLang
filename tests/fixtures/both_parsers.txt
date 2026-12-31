@@ -412,6 +412,15 @@ d := dyad (i32 7), d
 t := mut type, t = i32, d := dyad (t 7), d
 x := array i32 [1, 2, 3], d := mut dyad (i32 2), d
 x := array i32 [1, 2], (x)[1]
+x := mut i32 ?, f := fn () -> i32 ( x := i32 5, x ), f()
+x := mut i32 ?, ( x := i32 5, x )
+a := array i32 [1, 2, 3], &a[1] == &a[1]
+a := array i32 [1, 2, 3], &a[1] == &a[2]
+a := mut array i32 [1, 2, 3], c := mut i32 0, f := fn () -> i32 ( c = c + 1, print «f», 1 ), &a[f()] == &a[f()]
+a := array i32 [1, 2, 3], g := fn () -> type ( i32 ), &a[1] == &a[g() 1]
+x := i32 5, & & x == & & x
+x := i32 5, f := fn (p := @i32) -> i32 ( p@ ), f(&x) + f(&x)
+r := type ( x := pub i32, y := pub i32 ), q := r (5, 6), q.x.free(), q.y
 
 ~
 x := mut pub i32 5, a := x:attributes, a
