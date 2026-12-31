@@ -554,22 +554,27 @@ impl<'a> Parser<'a> {
         let cells: Vec<Cell> = tape.iter().map(|(_, c)| *c).collect();
         let mut items = Vec::with_capacity(cells.len());
         for cell in cells {
-            // The cell leaves the tape as the operand it reduces to, its facts with it.
-            let mut reduced = cell;
-            let (operand, held_name) = self.as_operand_named(cell)?;
-            match self.under_try(operand, cell.start)? {
-                read if read == operand => {
-                    reduced.set_node(operand);
-                    if let Some(name) = held_name {
-                        reduced.read_name = (operand, name);
-                    }
-                }
-                read => reduced.over(read),
-            }
-            reduced.constructed = true;
+            let reduced = self.reduced(cell)?;
             items.push((reduced, cell.start));
         }
         Ok(Built { items, before, after })
+    }
+
+    /// `cell`, built, as the operand it leaves the tape as, its facts with it.
+    pub(super) fn reduced(&mut self, cell: Cell) -> Result<Cell, ParseError> {
+        let mut reduced = cell;
+        let (operand, held_name) = self.as_operand_named(cell)?;
+        match self.under_try(operand, cell.start)? {
+            read if read == operand => {
+                reduced.set_node(operand);
+                if let Some(name) = held_name {
+                    reduced.read_name = (operand, name);
+                }
+            }
+            read => reduced.over(read),
+        }
+        reduced.constructed = true;
+        Ok(reduced)
     }
 
     /// A segment built inside a line hands its comments to that line: lines of the scope the
