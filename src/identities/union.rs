@@ -199,7 +199,7 @@ pub(crate) unsafe fn filled(
         return Ok(value);
     }
     let t = hole::type_in(member);
-    let value = super::land_held(store, types, value, t, super::dyad_place::Holder::Owner)?;
+    let value = super::land_given(store, types, value, t)?;
     Ok(build_fill(store, types, value, ty, member))
 }
 

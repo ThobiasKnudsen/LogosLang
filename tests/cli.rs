@@ -16909,6 +16909,137 @@ fn an_owning_place_refuses_a_plain_address_a_dyad_gives() {
     ]);
 }
 
+/// An owning place refuses a plain address by every way into it, where the parse knows its type and
+/// where only the line's run does, so no owner frees what it never owned (›A filled `free` is the
+/// value's teardown; one name owns each value‹ [[R65]]). A result asks it as a result: it says how to
+/// write one that lends.
+#[test]
+fn an_owning_place_refuses_a_plain_address_however_it_comes() {
+    let place = "this place owns what it holds";
+    let result = "this function hands on a borrow";
+    let differ = "these types do not match";
+    let record =
+        "r := type ( p := pub mut own @i64 ?, free := static pub fn () -> void ( p.free() ) )";
+    let defs =
+        format!("y := mut i64 4, {record}, made := fn () -> own @i64 ( (alloc 1 of i64 5).value )");
+    assert_refused_on_both_tiers(
+        &defs,
+        place,
+        &[
+            "o := r (&y), print «{o.p@}»",
+            "w := &y, o := r (w), print «{o.p@}»",
+            "o := r (dyad (&y)), print «{o.p@}»",
+            "c := mut bool true, o := r (if c ( &y ) else ( &y )), print «{o.p@}»",
+            "x := mut own @i64 ?, x = &y",
+            "x := mut made(), x = &y",
+            "x := mut made(), c := mut bool true, x = if c ( &y ) else ( made() )",
+        ],
+    );
+    let waits = "t := mut type i32, q := try alloc 1 of i32 4, po := fn (b := @i32, i := i32) -> @i32 ( b )";
+    for (src, says) in [
+        (format!("{defs}, d := mut dyad ?, d = &y, o := r (d)"), place),
+        (format!("{defs}, z := made(), f := fn (q := @i64) -> void ( o := r (q) ), f(z)"), place),
+        (format!("{defs}, g := fn () -> own @i64 ( dyad (&y) ), w := g()"), result),
+        (format!("{defs}, g := fn () -> own @i64 ( return dyad (&y) ), w := g()"), result),
+        (format!("{defs}, g := fn () -> (own @i64)! ( dyad (&y) ), w := try g()"), result),
+        (
+            format!(
+                "{defs}, c := mut bool true, \
+                 g := fn () -> own @i64 ( if c ( dyad (&y) ) else ( made() ) ), w := g()"
+            ),
+            result,
+        ),
+        (format!("{waits}, h := fn (i := i32) -> own @i32 ( po(q, t i) ), z := h(1)"), place),
+        (
+            format!("{waits}, h := fn (i := i32) -> (own @i32)! ( po(q, t i) ), z := try h(1)"),
+            place,
+        ),
+        (
+            format!(
+                "{waits}, h := fn (i := i32) -> own @i32 \
+                 ( if i == 1 ( po(q, t i) ) else ( (alloc 1 of i32 6).value ) ), z := h(1)"
+            ),
+            place,
+        ),
+        (format!("{defs}, g := fn () -> own @i64 ( &y ), w := g()"), result),
+        (format!("{defs}, g := fn () -> own @i64 ( return &y ), w := g()"), result),
+        (format!("{defs}, g := fn () -> (own @i64)! ( &y ), w := try g()"), result),
+        (format!("{defs}, z := made(), g := fn () -> own @i64 ( z ), w := g()"), result),
+        (format!("{defs}, c := mut bool true, g := fn () -> own @i64 ( if c ( return dyad (&y) ), made() ), w := g()"), result),
+        // A result of another type is told so first: `own` alone would not make it fit.
+        (format!("{defs}, x := mut i32 4, g := fn () -> own @i64 ( &x )"), differ),
+        (format!("{defs}, g := fn () -> @i32 ( made() )"), differ),
+        (format!("{defs}, g := fn () -> @i32 ( return made() )"), differ),
+        (format!("{defs}, l := fn () -> (own @i64)! ( made() ), g := fn () -> (@i32)! ( l() )"), differ),
+    ] {
+        assert_refused(&[(&src, says)]);
+    }
+    // What owns still goes in, and where a `catch` only lends, its arm may lend a plain address.
+    let lent = "error.big := «big», \
+                l := fn (n := i64) -> (own @i64)! ( if n > 1 ( error.big «x» ), (alloc 1 of i64 n).value ), \
+                k := fn (p := @i64) -> i64 ( p@ )";
+    assert_runs_on_any_heap(&[
+        (format!("{defs}, z := made(), o := r (z), print «{{o.p@}} {{z@}}»"), "5 5\n"),
+        (format!("{defs}, z := made(), x := mut z, x = made(), x = z, print «{{x@}} {{z@}}»"), "5 5\n"),
+        (format!("{defs}, {lent}, e := l(2), print «{{k(e catch ( &y ))}}»"), "4\n"),
+        (format!("{defs}, {lent}, e := l(1), print «{{k(e catch ( &y ))}}»"), "1\n"),
+        (
+            format!("{waits}, h := fn (i := i32) -> own @i32 ( (alloc 1 of t 6).value ), z := h(1), print «{{z@}}»"),
+            "6\n",
+        ),
+    ]);
+}
+
+/// A `T!` result hands back a copy of what a `dyad` holds and only lends, as a `T` result does, so
+/// each value is freed once (›A last value moves out‹ [[R66]]).
+#[test]
+fn a_fallible_result_copies_what_a_dyad_only_lends() {
+    let taken = |result: &str, call: &str| match result {
+        "bag" => format!("w := {call}"),
+        _ => format!("w := {call} catch ( bag(9) )"),
+    };
+    let mut rows = Vec::new();
+    for result in ["bag", "bag!"] {
+        let lent = "b := bag(4)";
+        let print = "print «{w.n} {b.n}»";
+        for body in ["q", "return q", "if c ( q ) else ( bag(5) )"] {
+            let w = taken(result, "h(b)");
+            rows.push((
+                format!(
+                    "{RECORD}, c := mut bool true, {lent}, h := fn (q := dyad) -> {result} ( {body} ), {w}, {print}"
+                ),
+                "4 4\nfreed 4\nfreed 4\n",
+            ));
+        }
+        let w = taken(result, "h()");
+        rows.push((
+            format!("{RECORD}, {lent}, d := mut dyad ?, d = move b, h := fn () -> {result} ( d ), {w}, print «{{w.n}} {{d.n}}»"),
+            "4 4\nfreed 4\nfreed 4\n",
+        ));
+        rows.push((
+            format!(
+                "{RECORD}, h := fn (q := dyad) -> {result} ( q ), {}, print «{{w.n}}»",
+                taken(result, "h(bag(4))")
+            ),
+            "freed 4\n4\nfreed 4\n",
+        ));
+        // What the function made moves out, with no copy.
+        for body in ["dyad (bag(4))", "d := mut dyad ?, d = bag(4), move d"] {
+            rows.push((
+                format!("{RECORD}, h := fn () -> {result} ( {body} ), {w}, print «{{w.n}}»"),
+                "4\nfreed 4\n",
+            ));
+        }
+    }
+    rows.push((
+        "import file «./identities/vec.logos», l := vec i32 [4], \
+         h := fn (q := dyad) -> (vec i32)! ( q ), w := h(l) catch ( vec i32 [9] ), print «{w[0]} {l[0]}»"
+            .into(),
+        "4 4\n",
+    ));
+    assert_runs_on_any_heap(&rows);
+}
+
 /// An element of a list and a union's member take a copy of the list a `dyad` holds, however the
 /// `dyad` is written, so each list is freed once (›A filled `free` is the value's teardown; one name
 /// owns each value‹ [[R65]]).

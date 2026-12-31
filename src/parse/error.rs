@@ -71,8 +71,7 @@ pub enum ParseError {
     /// (`Parser::run_ctor`). With the place an `=` writes, read where it is written. Reported as
     /// [`Self::TypeKnownOnlyAtRun`] where nothing takes it up.
     WaitsForRun(Option<Box<Cell>>),
-    /// `=` into an owning place of what owns nothing there: a `&` or a plain
-    /// `@T`, or, through a pointer's cell, which takes no copy, a borrowed owner.
+    /// A value that owns nothing, a `&` or a plain `@T`, landing in an owning place.
     NonOwningIntoOwning,
     /// `dyad (v)` for a `v` whose type's value does not move whole into a new node.
     BadDyadType,
