@@ -1251,9 +1251,8 @@ pub(crate) fn mark(
     let word_at = word_at.unwrap_or(right.start);
     let inner = p.as_operand(right)?;
     let types = p.types();
-    // A value that ends in a line held for the run gives a `dyad`, as a landing does (`land`).
     // SAFETY: `inner` is a reduced dyad just parsed.
-    unsafe { super::waiting::lands_in(types, inner, types.dyad_) };
+    let given = unsafe { super::land_untyped(p.store(), types, inner) };
     // SAFETY: as above.
     let (declares, gives_nothing) =
         unsafe { (dyad::ty(inner) == types.declare_, super::read::returns_nothing(types, inner)) };
@@ -1266,7 +1265,7 @@ pub(crate) fn mark(
     // as the line it holds, as `T ( ? )` takes it, and the place it lands in says its type, or
     // refuses it where nothing does.
     // SAFETY: as above.
-    if unsafe { super::read::value_type(types, inner) } == Err(ParseError::UnwrittenValue) {
+    if given == Err(ParseError::UnwrittenValue) {
         // SAFETY: as above.
         value.set_node(unsafe { super::unwritten::line_of(types, inner) }.unwrap_or(inner));
         tape.remove(1);

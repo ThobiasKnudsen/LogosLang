@@ -33,10 +33,11 @@ pub struct DyadPlaceIds {
     /// `borrows` is non-null where a name holds `value`, which the node then ends without.
     pub new_node: DyadPtr,
     pub new_node_leaf: DyadPtr,
-    /// `[value, into, own, lossy, op, output_type]`: the value of type `into` read out of the
+    /// `[value, into, own, lossy, exact, op, output_type]`: the value of type `into` read out of the
     /// node `value` gives; `own` is non-null where `value` is made there, and the read moves the
     /// value out and frees that node unless the line holds it; `lossy` is non-null where the node
-    /// lands in `into` as in `into lossy (…)`.
+    /// lands in `into` as in `into lossy (…)`; `exact` is non-null where a node of another type is
+    /// refused, not converted ([`read_exactly`]).
     pub read: DyadPtr,
     pub read_leaf: DyadPtr,
     /// `[place, type, op, output_type]`: the record of `type` the `dyad` place `place` holds,
@@ -85,7 +86,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
-        &["value", "into", "own", "lossy", "op", "output_type"],
+        &["value", "into", "own", "lossy", "exact", "op", "output_type"],
         &["value", "into"],
     );
     let read = cx.store.alloc_head(cx.type_, record);
@@ -961,18 +962,71 @@ pub(crate) unsafe fn read_through(
     {
         return None;
     }
-    let boxed = |t: DyadPtr| t == types.dyad_ || t == types.type_;
-    if !into.is_null()
-        && matches!(place_layout(types, into), Some((Read::Container(t), _)) if boxed(t))
-    {
+    if !into.is_null() && is_box(types, into) {
         return None;
     }
     let read_as = made_type(types, value).or((!into.is_null()).then_some(into))?;
-    let mark = |set: bool, word: DyadPtr| if set { word } else { std::ptr::null_mut() };
-    let own = mark(teardown_of(types, value) == Teardown::Dyad, types.own_);
-    let lossy = mark(lossy, types.lossy);
+    let none = std::ptr::null_mut();
+    let lossy = if lossy { types.lossy } else { none };
+    Some(build_read(store, types, value, read_as, lossy, none))
+}
+
+/// The value of `into` the node `value` gives holds, `lossy` and `exact` as
+/// [`DyadPlaceIds::read`] says.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store that gives a `dyad`; `into` a type node.
+unsafe fn build_read(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+    into: DyadPtr,
+    lossy: DyadPtr,
+    exact: DyadPtr,
+) -> DyadPtr {
     let ids = types.dyad_place;
-    Some(store.alloc_words(ids.read, &[value, read_as, own, lossy, ids.read_leaf, read_as]))
+    let made = teardown_of(types, value) == Teardown::Dyad;
+    let own = if made { types.own_ } else { std::ptr::null_mut() };
+    store.alloc_words(ids.read, &[value, into, own, lossy, exact, ids.read_leaf, into])
+}
+
+/// `part`, one of the parts a value is given by, another of which gives a `ty`: where it gives a
+/// `dyad`, the `ty` the node it gives holds, a node of another type refused as two parts of two
+/// known types are, where it is written if its type is known there and else when it runs (›`if`
+/// reads its own right side‹ [[R264]]). Any other part stands as it is.
+///
+/// # Safety
+/// `part` must be a reduced dyad from the store; `ty` a type [`holds_values_of`] accepts.
+pub(super) unsafe fn read_exactly(
+    store: &mut Store,
+    types: &Core,
+    part: DyadPtr,
+    ty: DyadPtr,
+) -> Result<DyadPtr, ParseError> {
+    if super::read::output_type(types, part) != types.dyad_ {
+        return Ok(part);
+    }
+    match made_type(types, part) {
+        Some(made) if !super::same_type(made, ty) => Err(ParseError::ArmsDiffer),
+        _ => Ok(build_read(store, types, part, ty, std::ptr::null_mut(), ty)),
+    }
+}
+
+/// Whether a place of type `t` takes the node a `dyad` holds, not the value read out of it.
+///
+/// # Safety
+/// `t` must be a valid dyad from the store.
+unsafe fn is_box(types: &Core, t: DyadPtr) -> bool {
+    matches!(place_layout(types, t), Some((Read::Container(of), _)) if of == types.dyad_ || of == types.type_)
+}
+
+/// Whether a value of `t` is read out of the node a `dyad` holds, as a place of `t` takes it.
+///
+/// # Safety
+/// `t` must be a valid dyad from the store.
+pub(super) unsafe fn holds_values_of(types: &Core, t: DyadPtr) -> bool {
+    let node_held = matches!(place_layout(types, t), Some((Read::Container(_), _)));
+    (is_data(types, t) || node_held) && !is_box(types, t)
 }
 
 /// # Safety
@@ -982,14 +1036,23 @@ unsafe fn parts(node: DyadPtr) -> (DyadPtr, DyadPtr) {
     (*p, *p.add(1))
 }
 
-/// The read `node`'s two marks: whether it moves the value out of the node its value gives, one
-/// made there, which it frees unless the line holds that node, and whether the node lands `lossy`.
-///
+/// How a read takes the value out of the node its value gives.
+#[derive(Debug, Clone, Copy)]
+struct ReadMarks {
+    /// The node is made there: the value moves out of it, and the read frees it unless the line
+    /// holds it.
+    own: bool,
+    lossy: bool,
+    /// A node of another type is refused.
+    exact: bool,
+}
+
 /// # Safety
-/// `node` must be a node from [`read_through`].
-unsafe fn read_marks(node: DyadPtr) -> (bool, bool) {
+/// `node` must be a node from [`build_read`].
+unsafe fn read_marks(node: DyadPtr) -> ReadMarks {
     let p = dyad::value(node) as *const DyadPtr;
-    (!(*p.add(2)).is_null(), !(*p.add(3)).is_null())
+    let marked = |slot: usize| !(*p.add(slot)).is_null();
+    ReadMarks { own: marked(2), lossy: marked(3), exact: marked(4) }
 }
 
 /// Whether `node` reads a `dyad` whose node only the run knows. That node may be a name that
@@ -1242,13 +1305,13 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `read_through`; a `dyad` value is a node's address or 0.
     unsafe {
         let (value, into) = parts(node);
-        let (own, lossy) = read_marks(node);
-        let own = own && !rt.planned(value);
+        let marks = read_marks(node);
+        let own = marks.own && !rt.planned(value);
         let held = rt.run(value)? as usize as DyadPtr;
         if held.is_null() {
             return Err(RunError::NullPointer);
         }
-        let read = read_held(rt, held, into, lossy, own);
+        let read = read_held(rt, held, into, ReadMarks { own, ..marks });
         if !own {
             return read;
         }
@@ -1279,8 +1342,7 @@ unsafe fn read_held(
     rt: &mut Runtime,
     held: DyadPtr,
     into: DyadPtr,
-    lossy: bool,
-    own: bool,
+    marks: ReadMarks,
 ) -> Result<i64, RunError> {
     let types: *const Core = rt.types();
     let carry = carry_of(&*types, into);
@@ -1293,10 +1355,15 @@ unsafe fn read_held(
             if super::read::runs_when_read(&*types, node) {
                 return Err(RunError::Parse(Box::new(ParseError::TypeMismatch)));
             }
-            let landed = super::land_read(rt.store(), &*types, node, into, lossy)
+            let given = super::read::output_type(&*types, node);
+            if marks.exact && !super::same_type(given, into) {
+                let named = [given, into].map(|t| super::message_name(&*types, t));
+                return Err(RunError::PartsDiffer(Box::new(named)));
+            }
+            let landed = super::land_read(rt.store(), &*types, node, into, marks.lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;
             // Only this run knows the node, so no line's plan names what it makes.
-            let made = super::drop_model::makes(&*types, landed, own);
+            let made = super::drop_model::makes(&*types, landed, marks.own);
             rt.push_plan(&made);
             let value = match carry {
                 Some(bytes @ Carry::Bytes(_)) => take(rt, bytes, landed),
@@ -1326,7 +1393,7 @@ fn lower_read(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             return Err(CompileError::NotLowerable(node));
         }
         let carry = carry_of(lw.types(), into).ok_or(CompileError::NotLowerable(node))?;
-        let own = read_marks(node).0 && !lw.planned(value);
+        let own = read_marks(node).own && !lw.planned(value);
         let held = lw.lower(value)?;
         lw.guard_non_null(held, handed_type(carry), |lw| {
             let mut read = lower_load(lw, carry, held, PAYLOAD_OFFSET);

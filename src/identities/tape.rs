@@ -1205,7 +1205,7 @@ pub(crate) fn run_line_type(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunE
         };
         let types: *const Core = rt.types();
         let parse_error = |e| RunError::Parse(Box::new(e));
-        let known = super::read::known_type(&*types, line, None, root, which);
+        let known = super::read::known_type(rt.store(), &*types, line, None, root, which);
         let ty = match which {
             TypeRead::Own => {
                 let own = match known {
@@ -1216,7 +1216,7 @@ pub(crate) fn run_line_type(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunE
             }
             TypeRead::Gives => match known {
                 Some(t) => t,
-                None => super::read::gives(&*types, line),
+                None => super::read::gives(rt.store(), &*types, line),
             }
             .map_err(parse_error)?,
         };

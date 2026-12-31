@@ -653,7 +653,8 @@ pub(crate) fn free_operand(
         Taken::Value(value, at) => {
             let types = p.types();
             // SAFETY: `value` is a reduced dyad from the store.
-            unsafe { super::read::value_type(types, value) }.map_err(|e| p.fail_at(at, e))?;
+            unsafe { super::land_untyped(p.store(), types, value) }
+                .map_err(|e| p.fail_at(at, e))?;
             // SAFETY: as above.
             if unsafe { super::flow::dropped(types, value) }.is_err() {
                 return Err(p.fail_at(at, ParseError::FreeOfFallible));
@@ -2463,56 +2464,164 @@ pub(crate) unsafe fn walk_end<A: EndAt, E>(
     }
 }
 
-/// Whether the value `node` hands on is made there (`Some(true)`) or borrowed (`Some(false)`),
-/// the same on every path that hands one on: an `if` whose arms make a value in one and borrow
-/// one in another is refused, since who owns it would show only when it runs. `None` where no
-/// path hands on a value with an end, as a copied number; a `return` hands on its operand. It
-/// compares paths as they are written, so a copy [`settle`] put on one that borrows is that borrow,
-/// and a line held for the run, whose copy or own value its taker gets, is neither; who owns the
-/// value is [`moves_out`]'s to say. ›`move` and `free` are static: the parse marks the name dead‹
-/// [[R70]].
+/// Who owns the value the paths of a node hand on: whoever takes it, where each path makes it, or
+/// who holds it already, where each borrows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ends {
+    /// No path hands on a value with an end, as a copied number.
+    Neither,
+    Borrowed,
+    Made,
+    /// One path makes its value and another borrows one.
+    Differ,
+}
+
+impl Ends {
+    /// What two paths hand on together.
+    pub(crate) fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (Ends::Neither, ends) | (ends, Ends::Neither) => ends,
+            (a, b) if a == b => a,
+            _ => Ends::Differ,
+        }
+    }
+}
+
+/// [`Ends`] of the paths of one value, apart by what each gives. A path that gives a `dyad` beside
+/// one of a known type is read at that type, a copy where it must be ([`settle`]), so it says
+/// nothing of who owns the value.
+struct PathEnds {
+    /// Whether a path gives a value of a known type, and how those end.
+    typed: bool,
+    known: Ends,
+    /// The paths that give a `dyad` whose node's type is known, and those where only the run
+    /// knows it.
+    boxed: Ends,
+    at_run: Ends,
+}
+
+impl PathEnds {
+    const NONE: Self = PathEnds {
+        typed: false,
+        known: Ends::Neither,
+        boxed: Ends::Neither,
+        at_run: Ends::Neither,
+    };
+
+    fn all(&self) -> Ends {
+        if self.typed {
+            self.known
+        } else {
+            self.boxed.with(self.at_run)
+        }
+    }
+
+    /// Adds the paths of `node`; with `held`, a part of its line held for the run too, which makes
+    /// the node it gives where a reader lands it in a `dyad`.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    unsafe fn add(&mut self, types: &Core, node: DyadPtr, held: bool) {
+        let d = types.through(node);
+        if dyad::ty(d) == types.return_ {
+            // A `return` hands its operand to the caller, not to its line, so no record says it.
+            if !held {
+                self.add(types, *(dyad::value(d) as *const DyadPtr), held);
+            }
+            return;
+        }
+        if dyad::ty(d) == types.waiting.line {
+            if held {
+                self.at_run = self.at_run.with(Ends::Made);
+                return;
+            }
+            // A `dyad` has no copy to hand on, so a line that lands in one makes it.
+            if marked_own(d)
+                && super::gate::under(super::read::output_type(types, d)) != types.dyad_
+            {
+                self.typed = true;
+                return;
+            }
+        }
+        if super::dyad_place::read_at_run(types, d) {
+            self.typed = true;
+            return;
+        }
+        if let Some(copied) = super::copy::copied(types, d) {
+            return self.add(types, copied, held);
+        }
+        if let Some(mut operands) = handed_operands(types, d) {
+            // A block's last line held for the run gives no value until a reader lands it.
+            if held && dyad::ty(d) == types.scope {
+                let landed = super::waiting::last_line(types, d).filter(|l| {
+                    dyad::ty(types.through(*l)) == types.waiting.line && !operands.contains(l)
+                });
+                operands.extend(landed);
+            }
+            for operand in operands {
+                self.add(types, operand, held);
+            }
+            return;
+        }
+        let t = super::read::output_type(types, node);
+        // An error is no value of the result's: a `T!` hands on its `value`, made or borrowed as a
+        // `T` is.
+        if t.is_null() || t == types.void_ || super::error::is_value(types, t) {
+            return;
+        }
+        let of = super::union::fallible_members(types, t)
+            .map_or(t, |(value, _)| super::hole::type_in(value));
+        let ends = if !has_end(types, of) {
+            Ends::Neither
+        } else if moves_out(types, node) && teardown_of_type(types, of) != Teardown::Nothing {
+            Ends::Made
+        } else {
+            Ends::Borrowed
+        };
+        if t != types.dyad_ {
+            self.typed = true;
+            self.known = self.known.with(ends);
+        } else if super::dyad_place::known_only_at_run(types, node) {
+            self.at_run = self.at_run.with(ends);
+        } else {
+            self.boxed = self.boxed.with(ends);
+        }
+    }
+}
+
+/// How the value `node` hands on ends, over every path that hands one on; a `return` hands on its
+/// operand. It compares paths as they are written, so a copy [`settle`] put on one that borrows is
+/// that borrow, and a line held for the run or a read of a `dyad` whose node's type is known only
+/// then, whose copy or own value its taker gets, is neither; who owns the value is [`moves_out`]'s
+/// to say. ›`move` and `free` are static: the parse marks the name dead‹ [[R70]].
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn ends_of(types: &Core, node: DyadPtr) -> Ends {
+    let mut ends = PathEnds::NONE;
+    ends.add(types, node, false);
+    ends.all()
+}
+
+/// Whether the value `node` hands on is made there (`Some(true)`) or borrowed (`Some(false)`), as
+/// [`ends_of`] reads it, refused where its paths differ, since who owns it would show only when it
+/// runs. `None` where no path hands on a value with an end.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<bool>, ParseError> {
-    let d = types.through(node);
-    // A `return` hands its operand to the caller, not to its line, so no record says it.
-    if dyad::ty(d) == types.return_ {
-        return handed_ends(types, *(dyad::value(d) as *const DyadPtr));
+    match ends_of(types, node) {
+        Ends::Neither => Ok(None),
+        Ends::Borrowed => Ok(Some(false)),
+        Ends::Made => Ok(Some(true)),
+        Ends::Differ => Err(ParseError::ArmsMakeAndBorrow),
     }
-    // A `dyad` has no copy to hand on, so a line that lands in one makes it.
-    if dyad::ty(d) == types.waiting.line
-        && marked_own(d)
-        && super::gate::under(super::read::output_type(types, d)) != types.dyad_
-    {
-        return Ok(None);
-    }
-    if let Some(copied) = super::copy::copied(types, d) {
-        return handed_ends(types, copied);
-    }
-    if let Some(operands) = handed_operands(types, d) {
-        let mut ends = None;
-        for operand in operands {
-            ends = arms_end_alike(ends, handed_ends(types, operand)?)?;
-        }
-        return Ok(ends);
-    }
-    let t = super::read::output_type(types, node);
-    // An error is no value of the result's: a `T!` hands on its `value`, made or borrowed as a
-    // `T` is.
-    if t == types.void_ || super::error::is_value(types, t) {
-        return Ok(None);
-    }
-    let t = super::union::fallible_members(types, t)
-        .map_or(t, |(value, _)| super::hole::type_in(value));
-    Ok(has_end(types, t)
-        .then(|| moves_out(types, node) && teardown_of_type(types, t) != Teardown::Nothing))
 }
 
 /// Where a path of the value the node in `slot` gives makes it for whoever takes it, every path
 /// does: one that lends hands on its copy, as a function's last value is handed back (›A last value
-/// moves out‹ [[R66]]). Written paths that differ are refused ([`handed_ends`]), so the ones that
-/// make it here are lines held for the run.
+/// moves out‹ [[R66]]). Written paths that differ are refused ([`handed_ends`]), so one of two that
+/// differ here is a line held for the run or a read of a `dyad`.
 ///
 /// # Safety
 /// `slot` must hold a reduced dyad from the store that nothing has run.
@@ -2613,46 +2722,15 @@ pub(crate) unsafe fn hands_on_held(types: &Core, node: DyadPtr) -> bool {
 /// of its line held for the run, which makes the node it gives where a reader lands it in a
 /// `dyad`, or a `dyad` that stands for a node of such a type. Whether they agree is then known
 /// only when that type is (›A type known only when the program runs still works; what needs it is
-/// parsed when its line runs‹ [[R377]]). An arm that leaves gives no value there.
+/// parsed when its line runs‹ [[R377]]). An arm that leaves gives no value there. Where another
+/// path's type is known, the ones known only at run are read at that type, and nothing waits.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn ends_differ_at_run(types: &Core, node: DyadPtr) -> bool {
-    /// `node`'s ends as [`handed_ends`] reads them, but a value of a type known only at run ends
-    /// nothing where `known_now`, and a held part is made where not.
-    unsafe fn ends(
-        types: &Core,
-        node: DyadPtr,
-        known_now: bool,
-    ) -> Result<Option<bool>, ParseError> {
-        let d = types.through(node);
-        if dyad::ty(d) == types.return_ {
-            return Ok(None);
-        }
-        if let Some(mut operands) = handed_operands(types, d) {
-            // A block's last line held for the run gives no value until a reader lands it.
-            if dyad::ty(d) == types.scope {
-                let landed = super::waiting::last_line(types, d).filter(|l| {
-                    dyad::ty(types.through(*l)) == types.waiting.line && !operands.contains(l)
-                });
-                operands.extend(landed);
-            }
-            let mut ends_alike = None;
-            for operand in operands {
-                ends_alike = arms_end_alike(ends_alike, ends(types, operand, known_now)?)?;
-            }
-            return Ok(ends_alike);
-        }
-        let held = dyad::ty(d) == types.waiting.line;
-        if known_now && (held || super::dyad_place::known_only_at_run(types, node)) {
-            return Ok(None);
-        }
-        if held {
-            return Ok(Some(true));
-        }
-        handed_ends(types, node)
-    }
-    ends(types, node, true).is_ok() && ends(types, node, false).is_err()
+    let mut ends = PathEnds::NONE;
+    ends.add(types, node, true);
+    !ends.typed && ends.boxed != Ends::Differ && ends.all() == Ends::Differ
 }
 
 /// Whether a value of type `t` has an end beyond its bytes, as [`teardown_of_type`] reads the
@@ -2663,18 +2741,6 @@ pub(crate) unsafe fn ends_differ_at_run(types: &Core, node: DyadPtr) -> bool {
 /// `t` must be null or a valid dyad from the store.
 pub(crate) unsafe fn has_end(types: &Core, t: DyadPtr) -> bool {
     numtype::is_pointer_type(t) || teardown_of_type(types, t) != Teardown::Nothing
-}
-
-/// What two arms hand on together, each as [`handed_ends`] reads it: refused where one makes
-/// its value and the other borrows one.
-pub(crate) fn arms_end_alike(
-    then: Option<bool>,
-    els: Option<bool>,
-) -> Result<Option<bool>, ParseError> {
-    match (then, els) {
-        (Some(a), Some(b)) if a != b => Err(ParseError::ArmsMakeAndBorrow),
-        (a, b) => Ok(a.or(b)),
-    }
 }
 
 /// The runtime notes the live allocation so leaks and double frees are observable.

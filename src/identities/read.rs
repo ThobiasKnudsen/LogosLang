@@ -300,15 +300,17 @@ pub(crate) unsafe fn returns_nothing(types: &Core, node: DyadPtr) -> bool {
 
 /// What `node` gives when it runs, as `:gives` finds it (›`:gives` finds the type a node gives
 /// when it runs, on any node; `:type` stays the node's own type‹ [[R387]]): the type
-/// [`value_type`] works out, `void` where it gives nothing; a value refused anywhere is refused.
+/// [`super::land_untyped`] works out, `void` where it gives nothing; a value refused anywhere is
+/// refused.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn gives(
+    store: &mut Store,
     types: &Core,
     node: DyadPtr,
 ) -> Result<DyadPtr, crate::parse::ParseError> {
-    match value_type(types, node) {
+    match super::land_untyped(store, types, node) {
         Err(e) if gives_nothing(&e) => Ok(types.void_),
         given => given,
     }
@@ -342,6 +344,7 @@ pub(crate) unsafe fn own_type(types: &Core, node: DyadPtr) -> DyadPtr {
 /// `value` must be a reduced dyad from the store, `reached` a node from the store, and `root`
 /// null or a binding dyad.
 pub(crate) unsafe fn known_type(
+    store: &mut Store,
     types: &Core,
     value: DyadPtr,
     reached: Option<DyadPtr>,
@@ -351,7 +354,7 @@ pub(crate) unsafe fn known_type(
     let node = reached.or_else(|| super::dyad_place::known_node(types, value, root))?;
     Some(match which {
         super::tape::TypeRead::Own => Ok(types.type_of(node)),
-        super::tape::TypeRead::Gives => gives(types, node),
+        super::tape::TypeRead::Gives => gives(store, types, node),
     })
 }
 

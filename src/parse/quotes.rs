@@ -745,10 +745,9 @@ impl<'a> Parser<'a> {
                         self.check_end_reads(part).map_err(|e| self.fail_at(inner.start, e))?;
                     }
                     // SAFETY: as above.
-                    if let Err(e) = unsafe { crate::identities::read::value_type(self.types, part) }
-                    {
-                        return Err(self.fail_at(inner.start, e));
-                    }
+                    let landed =
+                        unsafe { crate::identities::land_untyped(self.rt.store, self.types, part) };
+                    landed.map_err(|e| self.fail_at(inner.start, e))?;
                     if self.cx.runtime_depth == 0 && !self.cx.each_pass {
                         let open = self.cx.open.last_mut().expect("the quote's scope is open");
                         open.unrun.push(UnrunLine::new(part, open.lines));

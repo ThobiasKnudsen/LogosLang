@@ -948,12 +948,9 @@ impl<'a> Parser<'a> {
                 known.push(Some(stands));
                 continue;
             }
-            // A side whose last line waits for the run gives what that line gives then, in a
-            // `dyad`, as a landing does (`identities::land`).
             // SAFETY: `name` is a reduced dyad from the store.
-            unsafe { crate::identities::waiting::lands_in(types, name, types.dyad_) };
-            // SAFETY: as above.
-            known.push(match unsafe { crate::identities::read::value_type(types, name) } {
+            let given = unsafe { crate::identities::land_untyped(self.rt.store, types, name) };
+            known.push(match given {
                 Ok(t)
                     if facing_unknown[i]
                         // SAFETY: `t` is the type node a reduced dyad gives.

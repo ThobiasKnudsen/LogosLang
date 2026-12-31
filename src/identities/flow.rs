@@ -9,12 +9,14 @@
 
 use cranelift_codegen::ir::Value;
 
-use super::{numtype, read, scope};
+use super::drop_model::Ends;
+use super::{dyad_place, numtype, read, scope};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::ParseError;
 use crate::run::{RunError, Runtime};
+use crate::store::Store;
 use crate::Core;
 
 /// How a line ends.
@@ -310,18 +312,73 @@ pub(crate) unsafe fn giving_lines(types: &Core, node: DyadPtr) -> Vec<(usize, Dy
 /// # Safety
 /// `node` must be a scope, `if` or `unwritten` node from the store.
 pub(crate) unsafe fn value_type(types: &Core, node: DyadPtr) -> Result<DyadPtr, ParseError> {
-    value_read(types, node).map(|v| v.ty)
+    value_read(types, node)?.settled()
+}
+
+/// Each part of what `value` gives that gives a `dyad`, beside one of a known type, read at that
+/// type and refused when it runs where the node it gives is of another (›A type known only when
+/// the program runs still works; what needs it is parsed when its line runs‹ [[R377]], ›`if` reads
+/// its own right side‹ [[R264]]). Any other value stands as it is.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store that nothing has run.
+pub(crate) unsafe fn land_parts(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+) -> Result<(), ParseError> {
+    if !passes_value(types, value) {
+        return Ok(());
+    }
+    let (_, Some(ValueRead { ty, unlanded: true, .. })) = given_read(types, value)? else {
+        return Ok(());
+    };
+    let mut at = value;
+    rewrite_given(types, &mut at, &mut |part| dyad_place::read_exactly(store, types, part, ty))?;
+    super::drop_model::settle(store, types, &mut at)
 }
 
 /// A value as one walk reads it, each node it passes through read once, so a chain of `else if`
 /// arms reads in time in step with its length (›Reading a program takes time in step with its
 /// size; no walk runs once per path‹).
-#[derive(Clone, Copy)]
-struct ValueRead {
-    ty: DyadPtr,
-    /// Whether it is made (`Some(true)`) or borrowed, as
-    /// [`super::drop_model::handed_ends`] reads it.
-    made: Option<bool>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ValueRead {
+    pub ty: DyadPtr,
+    /// Who owns it, as [`super::drop_model::ends_of`] reads it.
+    pub ends: Ends,
+    /// Some part gives a `dyad` where another gives a `ty`, so until [`land_parts`] lands it what
+    /// runs may give a node's address.
+    pub unlanded: bool,
+}
+
+impl ValueRead {
+    /// Its type, where every part gives that type and every one makes it or every one borrows it.
+    fn settled(self) -> Result<DyadPtr, ParseError> {
+        match self {
+            ValueRead { unlanded: true, .. } => Err(ParseError::ArmsDiffer),
+            ValueRead { ends: Ends::Differ, .. } => Err(ParseError::ArmsMakeAndBorrow),
+            ValueRead { ty, .. } => Ok(ty),
+        }
+    }
+
+    /// What two parts of one value, an `if`'s arms or a block's lines, give together: `None` where
+    /// they are of two known types.
+    ///
+    /// # Safety
+    /// Both must have been read from nodes of the store.
+    unsafe fn joined(self, types: &Core, other: Self) -> Option<Self> {
+        let unlanded = self.unlanded || other.unlanded;
+        if super::same_type(self.ty, other.ty) {
+            return Some(ValueRead { ends: self.ends.with(other.ends), unlanded, ..self });
+        }
+        let known = match (self.ty == types.dyad_, other.ty == types.dyad_) {
+            (true, false) => other,
+            (false, true) => self,
+            _ => return None,
+        };
+        dyad_place::holds_values_of(types, known.ty)
+            .then_some(ValueRead { unlanded: true, ..known })
+    }
 }
 
 /// # Safety
@@ -346,10 +403,7 @@ unsafe fn value_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseErro
             }
         }
         return match (&arms[..], unwritten) {
-            ([a, b], _) if super::same_type(a.ty, b.ty) => {
-                let made = super::drop_model::arms_end_alike(a.made, b.made)?;
-                Ok(ValueRead { made, ..*a })
-            }
+            ([a, b], _) => a.joined(types, *b).ok_or(ParseError::ArmsDiffer),
             ([a], 1) => Ok(*a),
             ([], 2) => Err(ParseError::UnwrittenValue),
             _ => Err(ParseError::ArmsDiffer),
@@ -366,8 +420,15 @@ unsafe fn value_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseErro
 ///
 /// # Safety
 /// `line` must be a reduced dyad from the store.
-pub(crate) unsafe fn check_line_value(types: &Core, line: DyadPtr) -> Result<(), ParseError> {
-    given_read(types, line)?;
+pub(crate) unsafe fn check_line_value(
+    store: &mut Store,
+    types: &Core,
+    line: DyadPtr,
+) -> Result<(), ParseError> {
+    land_parts(store, types, line)?;
+    if let (_, Some(value)) = given_read(types, line)? {
+        value.settled()?;
+    }
     dropped(types, line)
 }
 
@@ -399,7 +460,7 @@ unsafe fn given_read(types: &Core, node: DyadPtr) -> Result<(Flow, Option<ValueR
     let block = dyad::ty(node) == types.scope;
     if block {
         if let (Some(flow), Some(kept)) = (scope::kept_flow(node), scope::kept_value(node)) {
-            return Ok((flow, kept.map(|(ty, made)| ValueRead { ty, made })));
+            return Ok((flow, kept));
         }
     }
     let mut reads = Reads { types, of: node, seen: None, differ: false };
@@ -409,7 +470,7 @@ unsafe fn given_read(types: &Core, node: DyadPtr) -> Result<(Flow, Option<ValueR
         return Err(ParseError::ArmsDiffer);
     }
     if block && scope::kept_flow(node).is_some() {
-        scope::keep_value(node, reads.seen.map(|v| (v.ty, v.made)));
+        scope::keep_value(node, reads.seen);
     }
     Ok((flow, reads.seen))
 }
@@ -424,19 +485,16 @@ struct Reads<'a> {
 }
 
 impl Reads<'_> {
-    fn add(&mut self, leaf: ValueRead) -> Result<(), ParseError> {
-        self.seen = Some(match self.seen {
-            // SAFETY: what a read gives is typed by a type node from the store.
-            Some(v) if !unsafe { super::same_type(v.ty, leaf.ty) } => {
-                self.differ = true;
-                v
-            }
-            Some(v) => {
-                ValueRead { made: super::drop_model::arms_end_alike(v.made, leaf.made)?, ..v }
-            }
-            None => leaf,
-        });
-        Ok(())
+    fn add(&mut self, leaf: ValueRead) {
+        let Some(seen) = self.seen else {
+            self.seen = Some(leaf);
+            return;
+        };
+        // SAFETY: what a read gives is typed by a type node from the store.
+        match unsafe { seen.joined(self.types, leaf) } {
+            Some(both) => self.seen = Some(both),
+            None => self.differ = true,
+        }
     }
 }
 
@@ -444,7 +502,8 @@ impl Given for Reads<'_> {
     fn value(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
         // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
         let leaf = unsafe { arm_read(self.types, *slot) }?;
-        self.add(leaf)
+        self.add(leaf);
+        Ok(())
     }
 
     /// A block read alone gives one value of one type, which then stands for its nodes, read in
@@ -455,7 +514,10 @@ impl Given for Reads<'_> {
         }
         // SAFETY: the walk hands on only a closed block from the store.
         match unsafe { given_read(self.types, block) } {
-            Ok((_, Some(v))) => self.add(v).map(|()| true),
+            Ok((_, Some(v))) => {
+                self.add(v);
+                Ok(true)
+            }
             Ok((_, None)) => Ok(true),
             Err(_) => Ok(false),
         }
@@ -479,11 +541,11 @@ unsafe fn arm_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseError>
         if ty == types.unwritten.unwritten {
             let ty =
                 super::unwritten::landed_type(types, node).ok_or(ParseError::UnwrittenValue)?;
-            return Ok(ValueRead { ty, made: None });
+            return Ok(ValueRead { ty, ends: Ends::Neither, unlanded: false });
         }
     }
     let ty = read::value_type(types, node)?;
-    Ok(ValueRead { ty, made: super::drop_model::handed_ends(types, node)? })
+    Ok(ValueRead { ty, ends: super::drop_model::ends_of(types, node), unlanded: false })
 }
 
 /// The value of the node in `slot` lands in a place of type `ty`: each `?` written in place of
@@ -569,7 +631,7 @@ pub(crate) unsafe fn line_type(types: &Core, node: DyadPtr) -> DyadPtr {
         return read::output_type(types, node);
     }
     match given_read(types, node) {
-        Ok((_, Some(value))) => super::gate::under(value.ty),
+        Ok((_, Some(value))) => value.settled().map_or(types.void_, |t| super::gate::under(t)),
         _ => types.void_,
     }
 }

@@ -9403,9 +9403,16 @@ fn a_list_handed_down_a_chain_of_calls_is_looked_up_once_in_each() {
 /// `p@ = tape[1].dyads[0]` copies a bracket at run, a kept "none" included.
 #[test]
 fn what_a_block_keeps_reads_the_same_off_a_copy_of_its_node() {
+    use super::{drop_model::Ends, flow::ValueRead};
     let (mut store, _trie, core) = new_core();
     let empty = [std::ptr::null_mut(); scope::SLOTS];
-    for (moved, value) in [(None, None), (Some(core.bool_), Some((core.i32_, Some(true))))] {
+    let mut rows = vec![(None, None)];
+    for ends in [Ends::Neither, Ends::Borrowed, Ends::Made, Ends::Differ] {
+        for unlanded in [false, true] {
+            rows.push((Some(core.bool_), Some(ValueRead { ty: core.i32_, ends, unlanded })));
+        }
+    }
+    for (moved, value) in rows {
         let block = store.alloc_words(core.scope, &empty);
         // SAFETY: `block` is a scope node just made with all its slots; nothing reads what
         // the kept slots point at.

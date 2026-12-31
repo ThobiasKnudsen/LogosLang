@@ -3438,8 +3438,9 @@ impl<'a> Parser<'a> {
         }
         let open = self.cx.open.last().expect("checked above");
         if flow.gives && open.top {
+            let value = line.value(self.types);
             // SAFETY: as above.
-            if let Err(e) = unsafe { flow::check_line_value(self.types, line.value(self.types)) } {
+            if let Err(e) = unsafe { flow::check_line_value(self.rt.store, self.types, value) } {
                 return Err(self.fail_at(line.start, e));
             }
         }

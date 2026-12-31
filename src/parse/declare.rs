@@ -1851,8 +1851,7 @@ impl<'a> Parser<'a> {
         let value = if hole {
             value
         } else {
-            crate::identities::waiting::lands_in(self.types, value, self.types.dyad_);
-            crate::identities::read::value_type(self.types, value)?;
+            crate::identities::land_untyped(self.rt.store, self.types, value)?;
             crate::identities::copy::taken(self.rt.store, self.types, value)
                 .map_err(ParseError::Run)?
         };

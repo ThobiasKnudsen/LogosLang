@@ -43225,6 +43225,198 @@ fn a_dyad_place_is_written_and_ended_only_through_what_owns_its_node() {
     ]);
 }
 
+/// ›A type known only when the program runs still works; what needs it is parsed when its line
+/// runs‹ [[R377]], ›`if` reads its own right side‹ [[R264]]: beside a part of a known type, a part
+/// that gives a `dyad` is read at that type, whichever comes first, for every reader that says no
+/// type of its own, and the value is of that type.
+#[test]
+fn a_part_known_only_at_run_gives_the_known_parts_type() {
+    let f = |body: &str, calls: &str| {
+        format!("f := fn (n := i32, d := dyad, e := dyad) -> void ( {body} ), {calls}")
+    };
+    let calls = "f(0, i64 4, i64 5), f(1, i64 4, i64 5)";
+    let mut cases = Vec::new();
+    for (parts, want) in [
+        ("if n == 0 ( d + 1 ) else ( i64 0 )", "5 i64\n0 i64\n"),
+        ("if n == 0 ( i64 0 ) else ( d + 1 )", "0 i64\n5 i64\n"),
+        ("if n == 0 ( d ) else ( i64 0 )", "4 i64\n0 i64\n"),
+        ("if n == 0 ( dyad (i64 1) ) else ( i64 0 )", "1 i64\n0 i64\n"),
+        ("if n == 0 ( mk(1) ) else ( i64 0 )", "7 i64\n0 i64\n"),
+        ("if n == 0 ( d ) else if n == 1 ( e + 1 ) else ( i64 0 )", "4 i64\n6 i64\n"),
+        ("if n == 0 ( i64 0 ) else if n == 1 ( e + 1 ) else ( d )", "0 i64\n6 i64\n"),
+        ("if n == 0 ( i64 0 ) else ( if n == 1 ( e + 1 ) else ( d ) )", "0 i64\n6 i64\n"),
+        ("( for k in 0..n ( i64 0 ), d )", "4 i64\n0 i64\n"),
+        ("( for k in 0..n ( i64 0 ), d + 1 )", "5 i64\n0 i64\n"),
+    ] {
+        for before in ["", "mut ", "lossy "] {
+            let body = format!("x := {before}{parts}, print «{{x}} {{x:type}}»");
+            let mk = "mk := fn (k := i64) -> dyad ( dyad (k + 6) )";
+            cases.push((format!("{mk}, {}", f(&body, calls)), want.to_owned()));
+        }
+    }
+    for (body, want) in [
+        ("print «{if n == 0 ( d + 1 ) else ( i64 0 )}»", "5\n0\n"),
+        ("print «{(if n == 0 ( d + 1 ) else ( i64 0 )):gives}»", "i64\ni64\n"),
+        ("x := (if n == 0 ( d + 1 ) else ( i64 0 )) + i64 1, print «{x}»", "6\n1\n"),
+        ("x := d + (if n == 0 ( e ) else ( i64 0 )), print «{x} {x:type}»", "9 i64\n4 i64\n"),
+        ("(if n == 0 ( d + 1 ) else ( i64 0 )).free(), print «{n}»", "0\n1\n"),
+        ("print «{-(if n == 0 ( d + 1 ) else ( i64 0 ))}»", "-5\n0\n"),
+        ("print «{(if n == 0 ( d + 1 ) else ( i64 0 )) == i64 5}»", "true\nfalse\n"),
+        ("x := & (if n == 0 ( d + 1 ) else ( i64 0 )), print «{x@}»", "5\n0\n"),
+        ("x := { a := pub if n == 0 ( d + 1 ) else ( i64 0 ) }, print «{x.a}»", "5\n0\n"),
+        ("x := vec i64 [(if n == 0 ( d + 1 ) else ( i64 0 ))], print «{x.at(0)}»", "5\n0\n"),
+        ("x := array i64 [(if n == 0 ( d + 1 ) else ( i64 0 ))], print «{x[0]}»", "5\n0\n"),
+        ("for i in (i64 3)..(if n == 0 ( d + 1 ) else ( i64 4 )) ( print «{i}» )", "3\n4\n3\n"),
+        // The `if` stands inside a line that itself waits for the run.
+        ("y := d + 0, x := y + (if n == 0 ( d + 1 ) else ( i64 0 )), print «{x}»", "9\n4\n"),
+        // A reader that says a type converts each part into it, as before.
+        ("x := i32 lossy (if n == 0 ( d + 1 ) else ( i64 0 )), print «{x:type}»", "i32\ni32\n"),
+        ("x := if n == 0 ( dyad true ) else ( false ), print «{x}»", "true\nfalse\n"),
+        ("y := i64 3, x := if n == 0 ( &y ) else ( dyad (&y) ), print «{x@}»", "3\n3\n"),
+        // Where no part's type is known the value stays a `dyad`.
+        ("x := if n == 0 ( d + 1 ) else ( e ), print «{x} {x:type}»", "5 i64\n5 i64\n"),
+    ] {
+        cases.push((f(body, calls), want.to_owned()));
+    }
+    for (src, want) in [
+        ("c := true, if c ( dyad (i64 1) ) else ( i64 0 )", "1\n"),
+        (
+            "f := fn (d := dyad, n := i32) -> void ( x := if n > 0 ( d ) else ( «b» ), \
+             print «{x}» ), f(«a», 1), f(«a», 0)",
+            "a\nb\n",
+        ),
+        ("c := true, a := dyad i64 1, if c ( a ) else ( i64 0 )", "1\n"),
+        (
+            "f := fn (a := dyad, n := i32) -> i64 ( x := if n > 0 ( a + 1 ) else ( i64 0 ), x ), \
+             print «{f(i64 1, 2)} {f(i64 1, 0)}»",
+            "2 0\n",
+        ),
+        (
+            "g := fn (t := bool, d := dyad) -> i32 ( v := if t ( d + 1 ) else ( i32 7 ), \
+             return v ), print «{g(true, i32 5)} {g(false, i32 5)}»",
+            "6 7\n",
+        ),
+    ] {
+        cases.push((src.to_owned(), want.to_owned()));
+    }
+    for (src, want) in &cases {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, &stdout), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// Such a part of another type is refused when it runs, never converted or read as the known one's
+/// bytes, and only where it runs; two parts of two known types are refused where they are written.
+#[test]
+fn a_part_known_only_at_run_of_another_type_is_refused_when_it_runs() {
+    let differ = |named: &str| {
+        format!(
+            "the arms of this `if`, or the lines that give this block its value, give different \
+             types{named}: convert them to one type"
+        )
+    };
+    let numbers = differ(", `i32` here and `i64` in another");
+    for (parts, runs) in [
+        ("if n == 0 ( d + 1 ) else ( i64 0 )", "f(1, i32 4, i32 5)"),
+        ("if n == 0 ( d ) else ( i64 0 )", "f(1, i32 4, i32 5)"),
+        ("if n == 1 ( i64 0 ) else ( d )", "f(1, i32 4, i32 5)"),
+        ("if n == 0 ( d ) else if n == 1 ( i64 0 ) else ( e + 1 )", "f(1, i32 4, i32 5)"),
+        ("if n == 1 ( i64 0 ) else if n == 0 ( e + 1 ) else ( d )", "f(1, i32 4, i32 5)"),
+        ("if n == 1 ( d ) else if n == 0 ( e + 1 ) else ( i64 0 )", "f(1, i64 0, i32 5)"),
+        ("( for k in 0..n ( i64 0 ), d )", "f(1, i32 4, i32 5)"),
+    ] {
+        for reader in
+            ["x := PARTS, print «{x}»", "print «{PARTS}»", "x := PARTS + i64 0, print «{x}»"]
+        {
+            let body = reader.replace("PARTS", &format!("({parts})"));
+            let src = format!(
+                "f := fn (n := i32, d := dyad, e := dyad) -> void ( {body} ), {runs}, \
+                 f(0, i32 4, i32 5)"
+            );
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, &*stdout), (Some(1), "0\n"), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(&format!("run error: {numbers}")), "{src}: {stderr}");
+        }
+    }
+    let list = "f := fn (d := dyad, c := bool) -> void ( x := if c ( d ) else ( vec i32 [1] ), \
+                print «{x.at(0)}» ), f(i32 4, false), f(i32 4, true)";
+    let (code, stdout, stderr) = run_line(list);
+    assert_eq!((code, &*stdout), (Some(1), "1\n"), "{stderr}");
+    assert!(stderr.contains(&differ(", `i32` here")), "{stderr}");
+
+    let written = differ("");
+    assert_refused(&[
+        ("c := true, x := if c ( i32 1 ) else ( i64 0 ), x", &*written),
+        ("c := true, x := if c ( dyad (i32 1) ) else ( i64 0 ), x", &*written),
+        ("f := fn (a := dyad, c := bool) -> void ( x := if c ( a ) else ( i32 ) )", &*written),
+    ]);
+    let (_, _, stderr) = run_line(
+        "f := fn (a := dyad, n := i32) -> i64 ( x := if n > 0 ( a ) else ( i64 0 ), x ), \
+         f.compile()",
+    );
+    assert!(stderr.contains("compile() failed"), "{stderr}");
+}
+
+/// The value of such parts has one owner: a part that only borrows is copied where another makes
+/// its value, and each owner is freed once (›Holding is decided at the binding site, parameters
+/// included‹ [[R61]]).
+#[test]
+fn a_part_known_only_at_run_that_owns_memory_is_freed_once() {
+    let bag = "bag := type ( n := pub i64 ?, \
+               free := static pub fn () -> void ( print «free {n}» ) ), \
+               mk := fn (k := i64) -> dyad ( dyad (bag(k)) )";
+    let mut cases = Vec::new();
+    for (parts, want) in [
+        ("if n == 0 ( a ) else ( bag(3) )", "1|free 1|free 1|3|free 3|free 1"),
+        ("if n == 1 ( bag(3) ) else ( a )", "1|free 1|free 1|3|free 3|free 1"),
+        ("if n == 0 ( mk(5) ) else ( bag(3) )", "5|free 5|free 1|3|free 3|free 1"),
+        (
+            "if n == 0 ( a ) else if n == 1 ( mk(5) ) else ( bag(3) )",
+            "1|free 1|free 1|5|free 5|free 1",
+        ),
+        (
+            "if n == 0 ( bag(3) ) else if n == 2 ( mk(5) ) else ( a )",
+            "3|free 3|free 1|1|free 1|free 1",
+        ),
+        ("( for k in 0..n ( bag(3) ), a )", "1|free 1|free 1|3|free 3|free 1"),
+    ] {
+        let src = format!(
+            "{bag}, f := fn (a := dyad, n := i32) -> void ( x := {parts}, print «{{x.n}}» ), \
+             f(bag(1), 0), f(bag(1), 1)"
+        );
+        cases.push((src, printed(want)));
+    }
+    for result in ["bag", "dyad"] {
+        for body in ["if n == 0 ( a ) else ( bag(3) )", "return if n == 0 ( a ) else ( bag(3) )"] {
+            cases.push((
+                format!(
+                    "{bag}, f := fn (a := dyad, n := i32) -> {result} ( {body} ), \
+                     x := f(bag(1), 0), y := f(bag(1), 1), print «{{x.n}} {{y.n}}»"
+                ),
+                printed("free 1|free 1|1 3|free 3|free 1"),
+            ));
+        }
+    }
+    cases.push((
+        "f := fn (d := dyad, c := bool) -> void ( x := if c ( d ) else ( vec i32 [1] ), \
+         print «{x.at(0)}» ), f(vec i32 [4, 5], true), f(vec i32 [4, 5], false)"
+            .to_owned(),
+        printed("4|1"),
+    ));
+    let cases: Vec<(String, &str)> = cases.iter().map(|(s, w)| (s.clone(), &**w)).collect();
+    assert_runs_on_any_heap(&cases);
+
+    // The value an arm made is freed where it is refused.
+    let (code, stdout, stderr) = run_line(&format!(
+        "{bag}, bog := type ( n := pub i64 ?, \
+         free := static pub fn () -> void ( print «free bog {{n}}» ) ), \
+         other := fn () -> dyad ( dyad (bog(2)) ), \
+         f := fn (c := bool) -> void ( x := if c ( other() ) else ( bag(3) ), print «{{x.n}}» ), \
+         f(false), f(true)"
+    ));
+    assert_eq!((code, stdout), (Some(1), printed("3|free 3|free bog 2")), "{stderr}");
+}
+
 /// `dyad` over a binding a path reached holds a copy of the binding, whatever the name declares,
 /// and over an `if` whose arms each stand for a node, a copy of the node the taken arm stands for
 /// (›Reading a path runs nothing‹ [[R273]], ›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]);
