@@ -1896,7 +1896,7 @@ unsafe fn makes_past(
     taken: bool,
     past: &mut Past<'_>,
 ) -> Vec<DyadPtr> {
-    let known = std::cell::RefCell::default();
+    let known = Known::default();
     let taken = if taken { Fate::Moved } else { Fate::Not };
     let (mut made, mut moved) = (Vec::new(), std::collections::HashSet::new());
     let mut seen = std::collections::HashSet::new();
@@ -2117,9 +2117,13 @@ enum Reach<'k> {
     Every,
     /// Up to a closed block that keeps where its value moves out.
     Kept,
-    /// As `Kept`, and up to each node read before, whose answer is here, by its address.
-    Once(&'k std::cell::RefCell<std::collections::HashMap<DyadPtr, Handed>>),
+    /// As `Kept`, and up to each node read before, whose answer is here.
+    Once(&'k Known),
 }
+
+/// What each node read so far hands on, by its address.
+#[derive(Default)]
+pub(crate) struct Known(std::cell::RefCell<std::collections::HashMap<DyadPtr, Handed>>);
 
 #[cfg(test)]
 thread_local! {
@@ -2152,7 +2156,7 @@ unsafe fn moved_out_via(
             return moved.map_or_else(|| not_moved(types, node), Handed::Moved);
         }
     }
-    let Reach::Once(known) = reach else {
+    let Reach::Once(Known(known)) = reach else {
         return moved_out_at(types, node, reach, visit);
     };
     let found = known.borrow().get(&node).copied();
@@ -2347,10 +2351,29 @@ pub(crate) unsafe fn teardown_of(types: &Core, value: DyadPtr) -> Teardown {
 /// # Safety
 /// `value` must be a reduced dyad from the store.
 pub(crate) unsafe fn made_end(types: &Core, value: DyadPtr) -> Teardown {
+    made_end_via(types, value, Reach::Kept)
+}
+
+/// [`made_end`] asked of the nodes of one value, each read once (›Reading a program takes time in
+/// step with its size; no walk runs once per path‹ [[R170]]).
+///
+/// # Safety
+/// As [`made_end`]; `known` must hold only what this gave it of nodes nothing wrote since.
+pub(crate) unsafe fn made_end_once(types: &Core, value: DyadPtr, known: &Known) -> Teardown {
+    made_end_via(types, value, Reach::Once(known))
+}
+
+/// # Safety
+/// As [`made_end`].
+unsafe fn made_end_via(types: &Core, value: DyadPtr, reach: Reach<'_>) -> Teardown {
     if dyad::ty(crate::binding::maker(types, value)) == types.scope {
         return Teardown::Nothing;
     }
-    teardown_of(types, value)
+    match moved_out_via(types, value, reach, &mut |_, _| {}) {
+        // Its maker is of its type, which an `if` would read off its arms.
+        Handed::Moved(by) => teardown_of_type(types, super::read::output_type(types, by)),
+        Handed::Nothing | Handed::Lent => Teardown::Nothing,
+    }
 }
 
 /// What ends a value of type `t`, read off the type alone: the one answer every identity that

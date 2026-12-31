@@ -92,6 +92,8 @@ impl Noted {
     /// # Safety
     /// `used` must hold reduced dyads from the store.
     unsafe fn note(&mut self, starts: &Starts, types: &Core, used: Use) {
+        #[cfg(test)]
+        DEFAULT_STEPS.with(|n| n.set(n.get() + 1));
         if self.seen.insert(self.like(starts, types, used)) {
             self.outside.uses.push(used);
         }
@@ -189,8 +191,8 @@ enum PlaceLike {
 
 #[cfg(test)]
 thread_local! {
-    /// How many nodes of defaults this thread asked what they do, and how many things they do it
-    /// noted where a value is made or read.
+    /// How many nodes of defaults this thread asked what they do, and how many times it noted a
+    /// thing they do, with the others or where a value is made or read.
     pub(crate) static DEFAULT_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -206,6 +208,7 @@ struct Asked<'a> {
     /// Each node asked (›Reading a program takes time in step with its size; no walk runs once per
     /// path‹ [[R170]]).
     seen: HashSet<DyadPtr>,
+    known: drop_model::Known,
     found: Vec<Found>,
     /// Each name a line or a loop in it declares.
     own: HashSet<DyadPtr>,
@@ -255,8 +258,8 @@ impl<'a> Asked<'a> {
     /// # Safety
     /// As [`outside`].
     unsafe fn of(starts: &'a Starts, types: &'a Core, value: DyadPtr) -> Result<Self, Unfit> {
-        let (seen, own) = (HashSet::new(), HashSet::new());
-        let mut asked = Asked { starts, types, seen, found: Vec::new(), own };
+        let (seen, known, own) = (HashSet::new(), drop_model::Known::default(), HashSet::new());
+        let mut asked = Asked { starts, types, seen, known, found: Vec::new(), own };
         asked.ask(value)?;
         Ok(asked)
     }
@@ -320,11 +323,9 @@ impl<'a> Asked<'a> {
         } else if ty == types.declare_ {
             self.own.insert(declare::binding_of(node));
         } else if let Some((place, ended)) = drop_model::memory_ended(types, node) {
-            let owns = teardown_of_type(types, gate::under(ended)) != Teardown::Nothing;
-            self.note(match owns {
-                true => Use::Ends(place, ended, this::field_written(types, node)),
-                false => Use::Line,
-            });
+            if teardown_of_type(types, gate::under(ended)) != Teardown::Nothing {
+                self.note(Use::Ends(place, ended, this::field_written(types, node)));
+            }
             if mint::origin(ty) == types.assign {
                 self.ask_written(place, *(dyad::value(node) as *const DyadPtr).add(1));
             }
@@ -335,7 +336,7 @@ impl<'a> Asked<'a> {
         if let Some(union) = union::selected_in(types, node) {
             self.note(Use::Ends(union, read::output_type(types, union), None));
         }
-        self.ask_made(drop_model::made_end(types, node));
+        self.ask_made(drop_model::made_end_once(types, node, &self.known));
         if let Some(slot) = slots::run_by(types, node) {
             self.note(Use::Call(slot, Hands::Unknown));
         }

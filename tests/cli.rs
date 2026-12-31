@@ -40241,7 +40241,17 @@ fn a_default_that_waits_is_refused_where_it_ends_what_a_call_around_it_uses() {
          ut := type ( n := pub i32 0, z := pub uw ), \
          mw := fn () -> i32 ( w := uw, w.z ), mg := fn () -> i32 ( w := ug, w.z ), \
          kw := fn (q := bag) -> i32 ( w := uw, w.z + q.x ), \
-         kg := fn (q := bag) -> i32 ( w := ug, w.z + q.x )";
+         kg := fn (q := bag) -> i32 ( w := ug, w.z + q.x ), \
+         e := fn (q := mut bag) -> i32 ( q = bag (7), 1 ), \
+         ue := type ( z := pub i32 (( c = bag (7), b = bag (7), 1 )) ), \
+         uc := type ( z := pub i32 (e(c) + e(b)) ), \
+         un := type union ( a := mut bag, n := mut i32 ), \
+         h := type ( p := pub mut un, q := pub mut un, \
+             free := static pub fn () -> void ( p.free(), q.free() ) ), \
+         b1 := bag (1), n1 := mut un, n1.a = b1, n2 := mut un, n2.a = b1, o := mut h (n1, n2), \
+         ku := fn (q := un, n := i32) -> i32 ( n ), \
+         up := type ( z := pub i32 (( o.p.n = 3, 1 )) ), \
+         uq := type ( z := pub i32 (( o.p.n = 3, o.q.n = 3, 1 )) )";
     let compiled = "kn.compile(), kf.compile(), mg.compile(), kg.compile()";
     for (body, says) in [
         ("print «{kn(b, ( w := uw, w.z ))}»", "`i32 v.end()` may replace or free `b` while `kn`"),
@@ -40258,6 +40268,13 @@ fn a_default_that_waits_is_refused_where_it_ends_what_a_call_around_it_uses() {
         ("print «{kf(b, mg)}»", "`x.end()` may replace or free `b` while `kf`"),
         ("print «{kw(b)}»", "`i32 v.end()` may replace or free `b` while `kw`"),
         ("print «{kg(b)}»", "`x.end()` may replace or free `b` while `kg`"),
+        // Two uses that differ only in the place they end, or hand on.
+        ("print «{kn(b, ( w := ue, w.z ))}»", "`( w := ue, w.z )` may replace or free `b` while"),
+        ("print «{kn(b, ( w := uc, w.z ))}»", "`( w := uc, w.z )` may replace or free `b` while"),
+        (
+            "print «{ku(o.q, ( w := uq, w.z ))}»",
+            "`( w := uq, w.z )` may replace or free `o.q` while `ku`",
+        ),
     ] {
         let held = format!("f := fn () -> void ( {body} )");
         for src in [
@@ -40279,6 +40296,7 @@ fn a_default_that_waits_is_refused_where_it_ends_what_a_call_around_it_uses() {
         // The value is taken once the default has run.
         ("print «{kl(( w := uw, w.z ), b)} {b.x}»", "8 7\n"),
         ("w := uw, print «{kn(b, w.z)}»", "8\n"),
+        ("print «{ku(o.q, ( w := up, w.z ))} {o.p.n}»", "1 3\n"),
     ] {
         cases.push((format!("{defs}, {body}"), want));
         cases.push((format!("{defs}, {compiled}, {body}"), want));

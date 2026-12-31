@@ -9167,25 +9167,28 @@ fn a_default_that_waits_is_asked_against_the_calls_around_its_place() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
-/// default is asked once what it does, and lines of it that do the same are one thing it does, so a
-/// place that makes a value with it or reads its field costs the same whatever number it has. Each
-/// run on a thread of its own.
+/// default is asked once what it does, and lines of it that do the same are one thing it does, as
+/// are defaults of one type that do the same, so a place that makes a value with them or reads a
+/// field of it costs the same whatever number there is. Each run on a thread of its own.
 #[test]
 fn a_default_is_asked_once_what_it_does() {
-    let program = |lines: usize, places: usize| {
+    let program = |lines: usize, fields: usize, places: usize| {
         let lines = "m = m + k, m = g(o.s), m = g(a[0]), m = g(p@), \
                      q = bag (7), o.s = bag (7), a[0] = bag (7), "
             .repeat(lines);
-        let bare = " + z".repeat(places);
-        let made = "s = ( w := t 3, 1 ), s = ( w := t, 1 ), s = v.z, ".repeat(places);
+        let default = format!("pub i32 (( m := mut i32 0, q := mut bag (0), {lines}1 ))");
+        let defaults: String = (0..fields).map(|i| format!("z{i} := {default}, ")).collect();
+        let bare = " + z0".repeat(places);
+        let made: String = (0..places)
+            .map(|i| format!("x{i} := t 3, s = ( w := t 3, 1 ), s = ( w := t, 1 ), s = v.z0, "))
+            .collect();
         format!(
             "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ) ), \
              pt := type ( s := pub mut bag, free := static pub fn () -> void ( s.free() ) ), \
              o := mut pt, o.s = bag (2), a := mut vec mut bag [bag (3)], k := mut i32 1, \
              b := mut bag (4), p := &b, g := fn (q := bag) -> i32 ( q.x ), \
-             t := type ( n := pub i32, \
-             z := pub i32 (( m := mut i32 0, q := mut bag (0), {lines}1 )), \
-             get := static pub fn () -> i32 ( z{bare} ), parse_rank := static pub 60, \
+             t := type ( n := pub i32, {defaults}\
+             get := static pub fn () -> i32 ( z0{bare} ), parse_rank := static pub 60, \
              parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = t, \
              tape[0].n = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
              v := t 3, s := mut i32 0, {made}i32 1"
@@ -9197,12 +9200,32 @@ fn a_default_is_asked_once_what_it_does() {
             super::default::DEFAULT_STEPS.with(|n| n.get())
         })
     };
-    let [few, many] = [2, 12].map(|lines| {
-        let [once, often] = [1, 11].map(|places| steps(program(lines, places)));
+    let [few, lines, fields] = [(2, 1), (12, 1), (2, 6)].map(|(lines, fields)| {
+        let [once, often] = [1, 11].map(|places| steps(program(lines, fields, places)));
         often - once
     });
     assert!(few > 0);
-    assert_eq!(few, many, "ten more places, of a default of 14 lines and of one of 84");
+    assert_eq!(few, lines, "ten more places, of a default of 14 lines and of one of 84");
+    assert_eq!(few, fields, "ten more places, of a type of one such default and of one of six");
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a chain of `else if` does is asked of each arm once, where a name at the top level takes its
+/// value and where a field starts as it. Each run on a thread of its own.
+#[test]
+fn what_a_chain_of_else_if_does_is_asked_of_each_arm_once() {
+    for place in ["w := {}, w", "t := type ( z := pub i32 ( {} ) ), w := t, w.z"] {
+        let [few, many] = [50, 400].map(|arms| {
+            let chain = format!("{}( i32 1 )", "if k == 0 ( i32 1 ) else ".repeat(arms));
+            let src = format!("k := mut i32 1, {}", place.replace("{}", &chain));
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                super::drop_model::MOVED_OUT_VISITS.with(|n| n.get())
+            })
+        });
+        let shown = format!("{place}: {few} visits at 50 arms, {many} at 400");
+        assert!(many - few <= 128 * (400 - 50), "{shown}");
+    }
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
