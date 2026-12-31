@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use cranelift_codegen::ir::Value;
 
-use super::super::{array, dyad_place, flow, fn_mod, hashmap, hole, meta, mint, read, this};
+use super::super::{array, copy, dyad_place, flow, fn_mod, hashmap, hole, meta, mint, read, this};
 use super::kinds::{self, Given};
 use super::open::{self, cannot, Writes};
 use crate::binding::Binding;
@@ -166,7 +166,12 @@ pub(crate) unsafe fn translate(rt: &mut Runtime, args: &[i64]) -> Result<i64, Ru
     };
     // The machine code holds addresses in `part`, and a node the translation made ends with it.
     let types: *const Core = rt.types();
-    let part = dyad_place::stable(rt.store(), &*types, part as DyadPtr);
+    let mut part = part as DyadPtr;
+    if dyad_place::made(rt.store(), part) {
+        part = dyad_place::keep(rt, part)?;
+        // Each run gives a value of its own.
+        part = copy::taken(rt.store(), &*types, part)?;
+    }
     // SAFETY: the compiler waits in `by_entry` until the translation has run.
     let lw = &mut *lowerer;
     match lw.lower_under(rt, part) {

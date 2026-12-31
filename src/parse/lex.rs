@@ -876,6 +876,33 @@ impl<'a> Parser<'a> {
     /// it, the name staying the box (›A block settles its boxes as the top level does‹
     /// [[R295]]), and for any other operand.
     pub(super) fn held_now(&mut self, place: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
+        let Some(held) = self.held_in(place)? else { return Ok(None) };
+        // What is placed runs when the place may be gone, so it stands on a node of its own.
+        if self.cx.placed_side.is_none() {
+            return Ok(Some(self.stood_on(held, place)));
+        }
+        // SAFETY: `held` is the live node the place holds now.
+        let kept = unsafe { crate::identities::dyad_place::keep(&mut self.rt, held) }
+            .map_err(ParseError::Run)?;
+        if kept != held {
+            self.kept.stands_for(kept, place);
+        }
+        Ok(Some(kept))
+    }
+
+    /// `held`, the live node the `dyad` place `place` holds, as a line stands on it.
+    pub(super) fn stood_on(&mut self, held: DyadPtr, place: DyadPtr) -> DyadPtr {
+        // SAFETY: `held` is a live node.
+        let stood =
+            unsafe { crate::identities::dyad_place::stable(self.rt.store, self.types, held) };
+        if stood != held {
+            self.kept.stands_for(stood, place);
+        }
+        stood
+    }
+
+    /// The node `place` holds, as [`Self::held_now`] says, itself: a line may outlive it.
+    pub(super) fn held_in(&mut self, place: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
         let types = self.types;
         // SAFETY: `place` is a reduced dyad from the store.
         if !self.in_pass_order() || !unsafe { self.is_dyad_place(place) } {
@@ -894,19 +921,7 @@ impl<'a> Parser<'a> {
         if held == place || unsafe { crate::identities::type_identity_of(types, held) }.is_some() {
             return Ok(None);
         }
-        // What is placed runs when the place may be gone, so it stands on a node of its own.
-        // SAFETY: `held` is the live node the place holds now.
-        let stood = unsafe {
-            match self.cx.placed_side {
-                Some(_) => crate::identities::dyad_place::keep(&mut self.rt, held)
-                    .map_err(ParseError::Run)?,
-                None => crate::identities::dyad_place::stable(self.rt.store, types, held),
-            }
-        };
-        if stood != held {
-            self.kept.stands_for(stood, place);
-        }
-        Ok(Some(stood))
+        Ok(Some(held))
     }
 
     /// [`Self::held_now`] as one value: a node whose reading would run code is the node itself, in

@@ -14647,10 +14647,14 @@ fn a_dyad_of_a_type_whose_nodes_hold_nothing_is_a_new_node_of_it() {
             cases.push((src.replace("NIL", nil), "true false false true true\n"));
         }
     }
+    // A value whose node a type's own `parse` makes goes into the new one.
+    let node =
+        "k := type ( a := pub i32, parse := static pub fn (tape := parsing_tape) -> void! ( \
+                tape[0].type = k, tape[0].a = i32 3, tape.is_constructed[0] = true ) )";
+    for v in ["d := dyad (k)", "x := k, d := dyad (x)"] {
+        cases.push((format!("{node}, {v}, print «{{d.a}}»"), "3\n"));
+    }
     assert_runs(&cases);
-    let node = "k := type ( a := i32, parse := static pub fn (tape := parsing_tape) -> void! ( \
-                tape[0].type = k, tape[0].a = tape[1], tape.remove(1), \
-                tape.is_constructed[0] = true ) )";
     let frees = "e := type ( free := static pub fn () -> void ( print «end» ) )";
     let no_node = "cannot make a node of this value's type yet";
     let nothing = "this gives nothing, and a value is needed here";
@@ -14661,7 +14665,6 @@ fn a_dyad_of_a_type_whose_nodes_hold_nothing_is_a_new_node_of_it() {
         ("d := dyad if".to_string(), no_node),
         ("V := dyad own, W := V, print «ok»".to_string(), no_node),
         ("d := dyad (dyad void)".to_string(), no_node),
-        (format!("{node}, d := dyad (k)"), no_node),
         (format!("{frees}, d := dyad e"), no_node),
         ("f := fn () -> void ( print «f» ), d := dyad f()".to_string(), nothing),
         ("f := fn () -> void ( print «f» ), x := f()".to_string(), nothing),
@@ -16511,6 +16514,640 @@ fn dyad_over_a_node_reached_by_path_holds_a_copy_of_the_node() {
             "3.0\n",
         ),
     ]);
+}
+
+/// What a `dyad` place takes of a value reached through `s@` or by path is a new copy, which the
+/// place ends and whose writes the value never sees (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn a_value_reached_through_an_address_or_a_path_is_copied_into_the_place() {
+    let defs = "bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «freed {n}» ) ), \
+                bl := ( b := static dyad (bag (7)), b ), l := bl.:start.rhs.dyads, \
+                g := fn (k := u64) -> @dyad ( l[k] ), s := g(1), \
+                r := fn (p := dyad) -> i32 ( p.n )";
+    // The bag of the line and the one `bl` holds end last.
+    let ends = "freed 7\nfreed 7\n";
+    let mut cases = Vec::new();
+    for z in ["z := mut dyad s@", "z := mut dyad ?, z = s@", "z := mut s@"] {
+        cases.push((
+            format!("{defs}, {z}, z.n = i32 9, y := s@, print «{{z.n}} {{y.n}}»"),
+            "9 7\nfreed 7\nfreed 9\n",
+        ));
+    }
+    for (body, want) in [
+        ("e := mut dyad ?, e = l[k], e.n = i32 9, 6", "freed 9\n6 7\n"),
+        ("e := dyad l[k], 6", "freed 7\n6 7\n"),
+        ("e := mut dyad ?, e = l[k], e = i32 4, 6", "freed 7\n6 7\n"),
+        ("r(l[k])", "freed 7\n7 7\n"),
+        ("for i in 0..2 ( z := dyad s@, print «{z.n}» ), 6", "7\nfreed 7\n7\nfreed 7\n6 7\n"),
+    ] {
+        let w = format!("{defs}, w := fn (k := u64) -> i32 ( {body} )");
+        // A field of a `dyad` is parsed only when its line runs, which compiled code cannot do.
+        if !body.contains(".n") {
+            cases.push((format!("{w}, w.compile(), print «{{w(1)}} {{bl.n}}»"), want));
+        }
+        cases.push((format!("{w}, print «{{w(1)}} {{bl.n}}»"), want));
+    }
+    let cases: Vec<(String, String)> =
+        cases.into_iter().map(|(src, want)| (src, format!("{want}{ends}"))).collect();
+    let cases: Vec<(String, &str)> =
+        cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+}
+
+/// The definitions the tests of a list in a `dyad` place share.
+const LISTS: &str =
+    "import file «./identities/vec.logos», import file «./identities/array.logos», \
+                     bag := type ( n := pub mut i32, \
+                     free := static pub fn () -> void ( print «freed {n}» ) )";
+
+/// A `dyad` place ends the list it takes, or the value of a type with its own `parse`, when a write
+/// replaces it and when its life ends, as a name of that type does (›A `dyad ?` place is
+/// transparent: a placeholder for a new node of any type‹ [[R293]], ›A value owns what its elements
+/// hold and frees it‹ [[R226]]).
+#[test]
+fn a_dyad_place_ends_the_list_it_takes() {
+    for list in ["array", "vec"] {
+        let rows = [
+            ("l := mut dyad ?, l = LIST bag [bag(9)], print «end»", "end|freed 9"),
+            ("a := LIST bag [bag(9)], l := mut dyad ?, l = a, print «end»", "end|freed 9|freed 9"),
+            (
+                "l := mut dyad ?, l = LIST bag [bag(9)], l = LIST bag [bag(7)], print «end»",
+                "freed 9|end|freed 7",
+            ),
+            (
+                "l := mut dyad (i32 0), ( a := LIST bag [bag(9)], l = a ), print «mid», \
+                 l = i32 4, print «end»",
+                "freed 9|mid|freed 9|end",
+            ),
+            (
+                "a := mut LIST bag [bag(9)], l := mut dyad ?, l = a, a = LIST bag [bag(7)], \
+                 print «end»",
+                "freed 9|end|freed 9|freed 7",
+            ),
+            (
+                "for i in 0..3 ( l := mut dyad ?, l = LIST bag [bag (i32 i)] ), print «end»",
+                "freed 0|freed 1|freed 2|end",
+            ),
+        ];
+        let rows = rows.map(|(body, want)| (body.replace("LIST", list), want));
+        assert_runs_in_every_scope(LISTS, &rows);
+    }
+    let own = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( \
+               print «freed {n}» ), parse := static pub fn (tape := parsing_tape) -> void! ( \
+               tape.is_constructed[0] = true ) ), \
+               mk := fn (k := i32) -> bag ( v := mut bag, v.n = k, move v )";
+    let rows = [
+        ("l := mut dyad ?, l = mk(9), print «end»", "end|freed 9"),
+        ("l := mut dyad ?, l = mk(9), m := mut dyad ?, m = l, print «end»", "end|freed 9|freed 9"),
+        ("l := mut dyad ?, l = mk(4), l = mk(9), print «end»", "freed 4|end|freed 9"),
+    ];
+    assert_runs_in_every_scope(own, &rows);
+    // An element whose `free` ends a block of its own.
+    let block = "own9 := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( \
+                 print «freed {p@}», p.free() ) ), mk := fn (k := i32) -> own9! ( \
+                 x := mut own9, a := try alloc 1 of k, x.p = move a, move x )";
+    let mut cases = Vec::new();
+    for list in ["array", "vec"] {
+        for (body, want) in [
+            ("l = LIST own9 [try mk(9)], print «{l[0].p@}», print «end»", "9\nend\nfreed 9\n"),
+            (
+                "l = LIST own9 [try mk(9)], l = LIST own9 [try mk(7)], print «end»",
+                "freed 9\nend\nfreed 7\n",
+            ),
+        ] {
+            let body = body.replace("LIST", list);
+            cases.push((format!("{LISTS}, {block}, l := mut dyad ?, {body}"), want));
+        }
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
+/// Two `dyad` names hold two lists, so a write into one is not seen through the other, and each
+/// ends its own (›`:=` decides nothing about copy or reference; the type's reading rule does‹
+/// [[R107]]).
+#[test]
+fn a_copy_of_a_dyad_name_shares_no_memory_with_it() {
+    let one = "a := mut dyad ?, a = vec mut i32 [1]";
+    let mut cases = Vec::new();
+    for (body, want) in [
+        ("m := mut dyad ?, m = a, a[0] = i32 9, print «{a[0]} {m[0]}»", "9 1\n"),
+        ("m := mut dyad ?, m = a, m[0] = i32 9, print «{a[0]} {m[0]}»", "1 9\n"),
+        (
+            "g := fn (q := dyad) -> dyad ( q ), m := g(a), a[0] = i32 9, print «{a[0]} {m[0]}»",
+            "9 1\n",
+        ),
+    ] {
+        cases.push((format!("{LISTS}, {one}, {body}"), want));
+        cases.push((format!("{LISTS}, f := fn () -> void ( {one}, {body} ), f()"), want));
+    }
+    // A function's body knows no type to read a `dyad (a)` through.
+    cases.push((
+        format!("{LISTS}, {one}, m := dyad (a), a[0] = i32 9, print «{{a[0]}} {{m[0]}}»"),
+        "9 1\n",
+    ));
+    // A field's copy lives until the program ends: stand-in for #256.
+    cases.push((
+        format!(
+            "{LISTS}, {one}, r := type ( v := pub mut dyad ), w := mut r (?), w.v = a, \
+             a[0] = i32 9, g := fn (q := vec mut i32) -> i32 ( q[0] ), print «{{g(w.v)}} {{a[0]}}»"
+        ),
+        "1 9\n",
+    ));
+    assert_runs_on_any_heap(&cases);
+}
+
+/// A list that goes from one `dyad` place to another with no copy, or that a place only borrows,
+/// ends once, with the one that holds it (›A filled `free` is the value's teardown; one name owns
+/// each value‹ [[R65]]).
+#[test]
+fn a_list_ends_once_with_the_place_that_holds_it() {
+    let bags = "d := mut dyad ?, d = vec bag [bag (1)]";
+    let every = [
+        ("BAGS, e := move d, print «{e.size}», print «end»", "1|end|freed 1"),
+        ("BAGS, p := &d, p@ = vec bag [bag (2)], print «end»", "freed 1|end|freed 2"),
+        (
+            "g := fn () -> dyad ( BAGS, print «in», return d ), e := g(), print «end»",
+            "in|end|freed 1",
+        ),
+        ("g := fn () -> dyad ( vec bag [bag (1)] ), g().free(), print «end»", "freed 1|end"),
+        ("BAGS, d.free(), print «end»", "freed 1|end"),
+        ("BAGS, g := fn (q := dyad) -> i32 ( 3 ), print «{g(d)}», print «end»", "3|end|freed 1"),
+        (
+            "g := fn (q := dyad) -> i32 ( 3 ), print «{g(vec bag [bag (1)])}», print «end»",
+            "freed 1|3|end",
+        ),
+        ("e := dyad (vec bag [bag (1)]), print «end»", "end|freed 1"),
+    ];
+    for (body, want) in every {
+        let src = format!("{LISTS}, {}", body.replace("BAGS", bags));
+        let block = format!("{LISTS}, ( {} )", body.replace("BAGS", bags));
+        let want = printed(want);
+        assert_runs_on_any_heap(&[(src, want.as_str()), (block, want.as_str())]);
+    }
+    let cases = [
+        ("BAGS, d = d, print «{d[0].n}», print «end»", "freed 1|1|end|freed 1"),
+        // Handed to a `mut` parameter, the list stays the caller's, whatever is written there. The
+        // parameter does not end the list written into it: stand-in for #256.
+        (
+            "f := fn (d := mut dyad) -> void ( d.append(bag (2)), d = vec bag [bag (3)] ), \
+             BAGS, f(d), print «end {d.size}»",
+            "freed 2|end 2|freed 1|freed 2",
+        ),
+        (
+            "BAGS, g := fn (q := dyad) -> vec bag ( q ), e := g(d), print «{e[0].n}», print «end»",
+            "1|end|freed 1|freed 1",
+        ),
+        (
+            "d := mut dyad ?, d = bag (1), g := fn (q := dyad) -> bag ( q ), e := g(d), \
+             print «{e.n}», print «end»",
+            "1|end|freed 1|freed 1",
+        ),
+        // A cell of an `alloc`, of a list and of a map.
+        (
+            "p := (alloc 1 of mut dyad (i32 0)).value, p@ = vec bag [bag (1)], print «mid», \
+             p@ = i32 5, print «end», free p",
+            "mid|freed 1|end",
+        ),
+        ("BAGS, v := mut vec dyad [], v.append(d), print «end»", "end|freed 1|freed 1"),
+        (
+            "m := mut hashmap i32 -> mut dyad, m.set(1, vec bag [bag (1)]), print «set», \
+             m[1] = vec bag [bag (2)], print «mid», m[1] = i32 4, print «end»",
+            "freed 1|set|freed 1|mid|freed 2|end",
+        ),
+        (
+            "m := mut hashmap i32 -> mut dyad, m.set(1, vec bag [bag (1)]), e := m[1], \
+             m[1] = i32 3, print «{e.size}», print «end»",
+            "freed 1|freed 1|1|end|freed 1",
+        ),
+        // A node read off the tape and one a parse hands on.
+        (
+            "BAGS, s := type ( parse_rank := static pub fn.parse_rank, \
+             associativity := static pub right, parse := static pub fn (tape := parsing_tape) \
+             -> void! ( tape[0] = d, tape.is_constructed[0] = true, tape.remove(1) ) ), x := s 1, \
+             print «{x[0].n}», print «end»",
+            "1|end|freed 1|freed 1",
+        ),
+    ];
+    let cases = cases
+        .map(|(body, want)| (format!("{LISTS}, {}", body.replace("BAGS", bags)), printed(want)));
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+}
+
+/// A list made in one arm, beside an arm that waits for a type known only at run, ends once with
+/// the `dyad` place that takes it (›A last value moves out‹ [[R66]]).
+#[test]
+fn a_dyad_place_ends_the_list_an_arm_that_waits_gives() {
+    let defs = format!(
+        "{LISTS}, t := mut type i32, error.big := «big», \
+         lv := fn (i := i32) -> (vec bag)! ( if i == 1 ( error.big «no» ), vec bag [bag (i)] )"
+    );
+    let cases = [
+        (
+            "h := fn (i := i32) -> dyad ( if i == 1 ( vec bag [bag (i)] ) else ( vec bag [bag (t i)] ) ), \
+             x := h(1), y := h(2), print «end»",
+            "end|freed 2|freed 1",
+        ),
+        (
+            "g := fn (q := dyad, i := i32) -> bag ( if i == 1 ( q ) else ( bag (t i) ) ), \
+             d := mut dyad ?, d = bag (9), x := g(d, 1), y := g(d, 2), print «{x.n} {y.n}»",
+            "9 2|freed 2|freed 9|freed 9",
+        ),
+        (
+            "h := fn (i := i32) -> void ( d := mut dyad ?, \
+             d = if i == 1 ( vec bag [bag (i)] ) else ( vec bag [bag (t i)] ), print «in», \
+             d = i32 4, print «out» ), h(1), h(2)",
+            "in|freed 1|out|in|freed 2|out",
+        ),
+        (
+            "h := fn (i := i32) -> void ( d := mut dyad ?, d = lv(i) catch ( vec bag [bag (t 7)] ), \
+             print «in», d = i32 3, print «out» ), h(1), h(2)",
+            "in|freed 7|out|in|freed 2|out",
+        ),
+    ]
+    .map(|(body, want)| (format!("{defs}, {body}"), printed(want)));
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+}
+
+/// A list a `dyad` place holds is that list wherever it is read (›A `dyad ?` place is transparent:
+/// a placeholder for a new node of any type‹ [[R293]]).
+#[test]
+fn a_list_in_a_dyad_place_reads_as_the_list() {
+    let two = "d := mut dyad ?, d = vec i32 [4, 5]";
+    let size = "count := fn (l := vec i32) -> u64 ( l.size )";
+    let cases = [
+        "print «{d:type == vec i32} {d.size} {d}», print «{d[1]}»|true 2 dyad|5",
+        "e := mut dyad ?, e = vec i32 [4, 5], print «{d == e} {d == d}»|false true",
+        "s := &d, e := s@, print «{e[1]} {s@.size} {s@ == d} {s@:type == vec i32}»|5 2 true true",
+        "print «{count(d)} {count(dyad (d))}»|2 2",
+        "e := d, print «{e[0]}»|4",
+    ];
+    let cases = cases.map(|row| {
+        let (body, want) = row.split_once('|').expect("a row holds what it prints");
+        (body, printed(want))
+    });
+    let mut all = Vec::new();
+    for (body, want) in &cases {
+        all.push((format!("{LISTS}, {size}, {two}, {body}"), want.as_str()));
+        all.push((format!("{LISTS}, {size}, f := fn () -> void ( {two}, {body} ), f()"), want));
+    }
+    assert_runs_on_any_heap(&all);
+}
+
+/// The list a write through a `dyad` place goes into is found once its right side has run, so what
+/// the right side put there takes the write, and the list it freed never does (›`=` sits beside
+/// `:=`, and returns nothing‹ [[R277]]).
+#[test]
+fn a_write_through_a_dyad_place_finds_its_list_after_the_right_side_has_run() {
+    let cases = [
+        (
+            "d = vec mut i32 [1], w := fn () -> i32 ( d = vec mut i32 [5], 7 ), d[0] = w(), \
+             print «{d[0]}»",
+            "7\n",
+        ),
+        (
+            "d = vec mut bag [mut bag (1)], w := fn () -> i32 ( d = vec mut bag [mut bag (5)], 8 ), \
+             d[0].n = w(), print «end»",
+            "freed 1\nend\nfreed 8\n",
+        ),
+        (
+            "m := mut hashmap i32 -> mut dyad, m.set(1, vec bag [bag (1)]), print «set», \
+             w := fn () -> i32 ( m[1] = vec bag [bag (4)], 7 ), m[1] = w(), print «{m[1]}»",
+            "freed 1\nset\nfreed 1\nfreed 4\n7\n",
+        ),
+    ];
+    let cases = cases.map(|(body, want)| (format!("{LISTS}, d := mut dyad ?, {body}"), want));
+    assert_runs_on_any_heap(&cases);
+    let gone = "it held a node of another type";
+    for body in [
+        "d = vec mut i32 [1], w := fn () -> i32 ( d = dyad (i32 7), 1 ), d[0] = w()",
+        "d = vec mut bag [mut bag (1)], w := fn () -> i32 ( d = dyad (i32 7), 1 ), d[0].n = w()",
+    ] {
+        let (code, _, stderr) = run_line(&format!("{LISTS}, d := mut dyad ?, {body}"));
+        assert_eq!(code, Some(1), "{body}: stderr: {stderr}");
+        assert!(stderr.contains(gone), "{body}: stderr: {stderr}");
+    }
+}
+
+/// A write over an element of the list a `dyad` place holds ends the value it displaces and gives
+/// the list one of its own, which ends with the list (›`:=` decides nothing about copy or
+/// reference; the type's reading rule does‹ [[R107]], ›A value owns what its elements hold and
+/// frees it‹ [[R226]]).
+#[test]
+fn a_write_over_an_element_through_a_dyad_place_ends_each_value_once() {
+    let defs = format!("{LISTS}, put := fn (l := mut dyad, v := bag) -> void ( l[0] = v )");
+    let start = "b2 := bag (2), d := mut dyad ?, d = LIST mut bag [mut bag (1), mut bag (5)]";
+    for list in ["array", "vec"] {
+        let bodies = [
+            ("d[0] = b2", "freed 1\n2 2\nfreed 2\nfreed 5\nfreed 2\n"),
+            ("put(d, b2)", "freed 1\n2 2\nfreed 2\nfreed 5\nfreed 2\n"),
+            ("d[0] = bag (2)", "freed 1\n2 2\nfreed 2\nfreed 5\nfreed 2\n"),
+            ("d[0] = d[1]", "freed 1\n5 2\nfreed 5\nfreed 5\nfreed 2\n"),
+        ]
+        .map(|(write, want)| {
+            (format!("{start}, {write}, print «{{d[0].n}} {{b2.n}}»").replace("LIST", list), want)
+        });
+        let rows: Vec<_> = bodies.iter().map(|(body, want)| (false, &**body, *want)).collect();
+        assert_bodies_run_on_any_heap(&defs, &rows);
+        let top: Vec<_> =
+            bodies.iter().map(|(body, want)| (format!("{defs}, {body}"), *want)).collect();
+        assert_runs_on_any_heap(&top);
+    }
+}
+
+/// An owning place, however it is written, takes out of a `dyad` a pointer that owns its block, by a
+/// copy or a move, and refuses a plain address, which owns none (›A filled `free` is the value's
+/// teardown; one name owns each value‹ [[R65]]).
+#[test]
+fn an_owning_place_refuses_a_plain_address_a_dyad_gives() {
+    let x = "y := mut i64 4, x := mut (alloc 1 of i64 (7)).value";
+    let call = "y := mut i64 4, h := fn () -> dyad ( &y )";
+    let record =
+        "r := type ( p := pub mut own @i64 ?, free := static pub fn () -> void ( p.free() ) )";
+    let union = "u := type union ( p := mut own @i64 ?, i := mut i32 ), o := mut u ?";
+    let made = "h := fn () -> dyad ( (alloc 1 of i64 (4)).value )";
+    let field =
+        format!("{made}, {record}, o := mut r (h()), f := fn (q := dyad) -> void ( o.p = q )");
+    let item = "v := mut vec i64 [100000000, 100000000, 100000000, 100000000, 5], \
+                x := mut (alloc 1 of i64 (7)).value, f := fn (q := dyad) -> void ( x = q ), f(&v[4])";
+    for src in [
+        format!("{x}, f := fn (q := dyad) -> void ( x = q ), f(&y)"),
+        format!("{x}, p := &x, f := fn (q := dyad) -> void ( p@ = q ), f(&y)"),
+        format!("{x}, g := fn () -> void ( d := mut dyad ?, d = &y, x = d ), g()"),
+        format!("{x}, d := mut dyad ?, d = &y, x = d"),
+        format!("{LISTS}, {item}"),
+        format!("{call}, x := mut (alloc 1 of i64 (7)).value, x = h()"),
+        format!("{call}, x := mut own @i64 ?, x = h()"),
+        format!("{call}, k := fn () -> own @i64 ( h() ), x := k()"),
+        format!("{call}, {record}, o := mut r (h())"),
+        format!("{field}, y := mut i64 4, g := fn () -> dyad ( &y ), o.p = g()"),
+        format!("{field}, y := mut i64 4, f(&y)"),
+        format!("{call}, {union}, o.p = h()"),
+        format!("{call}, {union}, f := fn (q := dyad) -> void ( o.p = q ), f(&y)"),
+    ] {
+        assert_refused(&[(&src, "this place owns what it holds")]);
+    }
+    let z = "z := (alloc 1 of i64 (4)).value, x := mut (alloc 1 of i64 (7)).value";
+    // A `catch` over a name that owns only lends, so its arm may lend a plain address.
+    let lent = "error.big := «big», y := mut i64 4, \
+                l := fn (n := i64) -> (own @i64)! ( if n > 1 ( error.big «x» ), (alloc 1 of i64 n).value ), \
+                k := fn (p := @i64) -> i64 ( p@ ), \
+                h := fn (n := i64, q := dyad) -> i64 ( e := l(n), k(e catch ( q )) )";
+    assert_runs_on_any_heap(&[
+        (
+            format!("{z}, f := fn (q := dyad) -> void ( x = q ), f(z), print «{{x@}} {{z@}}»"),
+            "4 4\n",
+        ),
+        (format!("{z}, d := mut dyad ?, d = move z, x = d, print «{{x@}}»"), "4\n"),
+        (format!("{made}, x := mut (alloc 1 of i64 (7)).value, x = h(), print «{{x@}}»"), "4\n"),
+        (format!("{made}, k := fn () -> own @i64 ( h() ), x := k(), print «{{x@}}»"), "4\n"),
+        (format!("{made}, {record}, o := mut r (h()), print «{{o.p@}}»"), "4\n"),
+        (format!("{lent}, print «{{h(2, &y)}} {{h(1, &y)}}»"), "4 1\n"),
+        (format!("{z}, {field}, f(z), print «{{o.p@}} {{z@}}»"), "4 4\n"),
+    ]);
+}
+
+/// An element of a list and a union's member take a copy of the list a `dyad` holds, however the
+/// `dyad` is written, so each list is freed once (›A filled `free` is the value's teardown; one name
+/// owns each value‹ [[R65]]).
+#[test]
+fn an_element_and_a_union_member_take_a_copy_of_a_dyads_list() {
+    let bags = "a := mut LIST mut LIST bag [LIST bag [bag (5)]]";
+    let once = "freed 5\n1\nfreed 1\nfreed 1\n";
+    for list in ["array", "vec"] {
+        let rows = [
+            ("a[0] = d, print «{a[0][0].n}»", once),
+            ("a[0] = ( d ), print «{a[0][0].n}»", once),
+            ("z := d, a[0] = z, print «{a[0][0].n}»", "freed 5\n1\nfreed 1\nfreed 1\nfreed 1\n"),
+            ("c := mut bool true, a[0] = if c ( d ) else ( d ), print «{a[0][0].n}»", once),
+            (
+                "b := LIST bag [bag (2)], c := mut bool true, a[0] = if c ( d ) else ( b ), \
+                 print «{a[0][0].n}»",
+                "freed 5\n1\nfreed 2\nfreed 1\nfreed 1\n",
+            ),
+            ("a[0] = d, d = i32 3, print «{a[0][0].n} {d}»", "freed 5\nfreed 1\n1 3\nfreed 1\n"),
+            ("a[0] = move d, print «{a[0][0].n}»", "freed 5\n1\nfreed 1\n"),
+        ];
+        let bodies = rows.map(|(write, want)| {
+            let start = format!("d := mut dyad ?, d = LIST bag [bag (1)], {bags}");
+            (format!("{start}, {write}").replace("LIST", list), want)
+        });
+        let top: Vec<_> =
+            bodies.iter().map(|(body, want)| (format!("{LISTS}, {body}"), *want)).collect();
+        assert_runs_on_any_heap(&top);
+        let in_body: Vec<_> = bodies.iter().map(|(body, want)| (false, &**body, *want)).collect();
+        assert_bodies_run_on_any_heap(LISTS, &in_body);
+        let put = format!("{bags}, put := fn (q := dyad) -> void ( a[0] = q )");
+        assert_runs_on_any_heap(
+            &["b := LIST bag [bag (1)]", "b := mut dyad ?, b = LIST bag [bag (1)]"].map(|held| {
+                let run = "put(b), print «{a[0][0].n}»";
+                (format!("{LISTS}, {put}, {held}, {run}").replace("LIST", list), once)
+            }),
+        );
+        let union = "u := type union ( l := mut LIST bag, i := mut i32 ), o := mut u ?, \
+                     o.l = LIST bag [bag (5)]";
+        let name = "x := mut LIST bag [bag (5)]";
+        assert_runs_on_any_heap(&[(union, "o.l"), (name, "x")].map(|(made, place)| {
+            let write = format!("{place} = d, print «{{{place}[0].n}}»");
+            let held = "d := mut dyad ?, d = LIST bag [bag (1)]";
+            (format!("{LISTS}, {made}, {held}, {write}").replace("LIST", list), once)
+        }));
+    }
+}
+
+/// A call that uses an element of the list a `dyad` place holds is refused where a function it runs
+/// may end that element, however the list is reached (›A `static` function writes the value it is
+/// called on, and respects `mut`‹ [[R239]]).
+#[test]
+fn a_call_on_an_element_through_a_dyad_place_is_refused_where_it_may_end_the_element() {
+    let defs = "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ), \
+                ask := static pub fn (w := fn () -> i32) -> i32 ( n := w(), n + x ) ), \
+                h := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+                mh := fn (n := i32) -> h ( t := mut h, t.b = bag (n), t ), \
+                r := type ( l := pub mut dyad ? ), c := mut bag (7), \
+                put := fn (l := mut dyad) -> void ( l[0] = c )";
+    let held = "d := mut dyad ?, d = LIST mut bag [mut bag (4)]";
+    let through = "g := fn (l := mut dyad) -> void ( print «{l[0].ask(w)}» )";
+    for list in ["array", "vec"] {
+        for (made, ends, calls, says) in [
+            (held, "d[0] = c", "print «{d[0].ask(w)}»", "while `d[0]` is in use"),
+            (held, "d[0] = bag (9)", "print «{d[0].ask(w)}»", "while `d[0]` is in use"),
+            (held, "put(d)", "print «{d[0].ask(w)}»", "while `d[0]` is in use"),
+            (held, "d[0] = c", "g(d)", "while `l[0]` is in use"),
+            (
+                "d := mut dyad ?, d = LIST mut h [mh(4)]",
+                "d[0].b = c",
+                "print «{d[0].b.ask(w)}»",
+                "while `d[0].b` is in use",
+            ),
+            (
+                "o := mut r, o.l = LIST mut bag [mut bag (4)]",
+                "put(o.l)",
+                "g(o.l)",
+                "while `l[0]` is in use",
+            ),
+            (
+                "m := mut hashmap i32 -> mut dyad, m.set(1, LIST mut bag [mut bag (4)])",
+                "put(m[1])",
+                "g(m[1])",
+                "while `l[0]` is in use",
+            ),
+        ] {
+            let made = made.replace("LIST", list);
+            let start = format!("{defs}, {made}, w := fn () -> i32 ( {ends}, 1 ), {through}");
+            for call in [calls.to_string(), format!("f := fn () -> void ( {calls} ), f()")] {
+                assert_refused(&[(&format!("{start}, {call}"), says)]);
+            }
+        }
+    }
+}
+
+/// As [`a_call_on_an_element_through_a_dyad_place_is_refused_where_it_may_end_the_element`], for a
+/// field of a record that a `dyad` place holds with no list between.
+#[test]
+fn a_call_on_a_field_through_a_dyad_place_is_refused_where_it_ends_the_field() {
+    let defs = "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ), \
+                ask := static pub fn (w := fn () -> i32) -> i32 ( n := w(), n + x ) ), \
+                k := fn (q := bag, n := i32) -> i32 ( q.x + n ), \
+                h := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+                mh := fn (n := i32) -> h ( t := mut h, t.b = bag (n), t ), \
+                hh := type ( a := pub mut h, free := static pub fn () -> void ( a.free() ) ), \
+                mhh := fn (n := i32) -> hh ( t := mut hh, t.a = mh(n), t ), \
+                c := mut bag (7), d := mut dyad ?";
+    for (made, field) in [("mh(4)", "d.b"), ("mhh(4)", "d.a.b")] {
+        for value in ["c", "bag (9)"] {
+            let write = format!("{field} = {value}");
+            let start = format!("{defs}, d = {made}, w := fn () -> i32 ( {write}, 1 )");
+            for (call, by) in [
+                (format!("print «{{{field}.ask(w)}}»"), "ask"),
+                (format!("print «{{k({field}, w())}}»"), "k"),
+            ] {
+                let says = format!("`{write}` may replace or free `{field}` while `{by}` uses it");
+                for call in [call.clone(), format!("f := fn () -> void ( {call} ), f()")] {
+                    assert_refused(&[(&format!("{start}, {call}"), &says)]);
+                }
+            }
+        }
+    }
+}
+
+/// A write into a list or a map that a `dyad` place holds goes on from what the place holds once the
+/// `free` it ran is over, where that `free` gave the place another (›`=` sits beside `:=`, and
+/// returns nothing‹ [[R277]]).
+#[test]
+fn a_write_through_a_dyad_place_finds_the_list_the_free_it_runs_put_there() {
+    let defs = |does: &str| {
+        format!(
+            "import file «./identities/vec.logos», armed := mut false, \
+             nop := fn () -> void ( print «nop» ), act := mut nop, \
+             bag := type ( n := pub mut i32, free := static pub fn () -> void ( \
+                 print «freed {{n}}», if armed ( armed = false, act() ) ) ), \
+             w := type ( b := pub mut bag, free := static pub fn () -> void ( b.free() ) ), \
+             mw := fn (n := i32) -> w ( t := mut w, t.b = bag (n), t ), \
+             h := type hashmap i32 -> mut dyad, d := mut dyad ?, m := mut h, e := mut h, \
+             ac := fn () -> void ( {does} ), act = ac"
+        )
+    };
+    let list = "d = vec mut w [mw(1)], armed = true";
+    let map = "e.set(1, dyad (i32 4)), m.set(1, dyad (bag (1))), d = vec mut h [m], armed = true";
+    let entry = "m.set(1, vec bag [bag (1)]), print «set», armed = true";
+    let another = "d = vec mut w [mw(5)]";
+    let rows = [
+        (
+            another,
+            list,
+            "d[0].b = bag (2), print «{d[0].b.n} {d.size}»",
+            "freed 1\nfreed 5\n2 1\nfreed 2\n",
+        ),
+        (another, list, "d = i32 0, print «{d}»", "freed 1\nfreed 5\n0\n"),
+        (
+            another,
+            list,
+            "d = vec mut w [mw(2)], print «{d[0].b.n}»",
+            "freed 1\nfreed 5\n2\nfreed 2\n",
+        ),
+        (
+            "d = vec mut h [e]",
+            map,
+            "d[0][1] = dyad (i32 5), print «{d[0][1]}»",
+            "freed 1\nfreed 1\n5\n",
+        ),
+        (
+            "d = vec mut h [e]",
+            map,
+            "d[0].set(1, dyad (i32 5)), print «{d[0][1]}»",
+            "freed 1\nfreed 1\n5\n",
+        ),
+        (
+            "for i in 10..200 ( m.set(i, i32 4) )",
+            entry,
+            "m[1] = i32 3, print «{m[1]} {m[199]}»",
+            "freed 1\nset\nfreed 1\n3 4\n",
+        ),
+    ];
+    let cases =
+        rows.map(|(does, start, write, want)| (format!("{}, {start}, {write}", defs(does)), want));
+    assert_runs_on_any_heap(&cases);
+    let (code, stdout, stderr) =
+        run_line(&format!("{}, {list}, d[0].b = bag (2)", defs("d = dyad (i32 7)")));
+    assert_eq!((code, stdout.as_str()), (Some(1), "freed 1\nfreed 2\n"), "stderr: {stderr}");
+    assert!(stderr.contains("it held a node of another type"), "stderr: {stderr}");
+}
+
+/// A value of a type with its own `parse` in a `dyad` place: naming the place runs that `parse` over
+/// the value, and what it places is read through the place each time its line runs.
+#[test]
+fn a_dyad_name_runs_the_parse_of_the_value_it_holds() {
+    let defs =
+        "k := type ( a := pub mut i32, parse := static pub fn (tape := parsing_tape) -> void! ( \
+                tape[0].type = k, tape[0].a = i32 3, tape.is_constructed[0] = true ) ), \
+                x := mut k, d := mut dyad ?, d = x";
+    let cases = [
+        ("print «{d.a}»", "3\n"),
+        ("d.a = i32 8, print «{d.a} {x.a}»", "3 3\n"),
+        ("y := d, print «{y.a}»", "3\n"),
+        ("y := d, z := y, print «{z.a}»", "3\n"),
+        ("d = i32 5, print «{d}»", "5\n"),
+        ("f := fn () -> i32 ( d.a ), print «{f()} {f()}»", "3 3\n"),
+        ("h := fn (q := dyad) -> i32 ( w := q, w.a ), print «{h(x)}»", "3\n"),
+    ];
+    let cases = cases.map(|(body, want)| (format!("{defs}, {body}"), want));
+    assert_runs_on_any_heap(&cases);
+}
+
+/// A node that holds no value is held as it is by the `dyad` place that reaches it, whichever of
+/// the place and the node's owner ends first (›Reading a path runs nothing‹ [[R273]]): a type, a
+/// binding, a call, a field read, and the unevaluated `array i32 [1, 2]` and `bag (3)`.
+#[test]
+fn a_reached_node_that_holds_no_value_is_not_ended_by_the_place_that_holds_it() {
+    let defs = "import file «./identities/array.logos», \
+                bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «freed {n}» ) )";
+    let rows = [
+        ("x := i32 2", "dyad type i32", "{z} {x}", "i32 2", ""),
+        ("x := i32 2, b := x + 3", "dyad b.:start.rhs.lhs", "{b} {x}", "5 2", ""),
+        ("h := fn () -> i32 ( 4 ), b := h() + 1", "dyad b.:start.rhs.lhs", "{b} {h()}", "5 4", ""),
+        ("x := bag (2), b := x.n + 1", "dyad b.:start.rhs.lhs", "{b} {x.n}", "3 2", "freed 2\n"),
+        ("a := array i32 [1, 2]", "dyad a.:start.rhs", "{a[0]} {a[1]}", "1 2", ""),
+        ("a := bag (3)", "dyad a.:start.rhs", "{a.n}", "3", "freed 3\n"),
+    ];
+    let mut cases = Vec::new();
+    for (owner, reached, read, want, end) in rows {
+        let inner = read.replace("{z}", "i32");
+        cases.push((
+            format!("{defs}, {owner}, ( z := {reached}, print «in» ), print «{inner}»"),
+            format!("in\n{want}\n{end}"),
+        ));
+        cases.push((
+            format!("{defs}, z := mut dyad (i32 0), ( {owner}, z = {reached}, print «{read}» ), print «out»"),
+            format!("{want}\n{end}out\n"),
+        ));
+    }
+    let cases: Vec<(String, &str)> =
+        cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
 }
 
 /// ›Reading a path runs nothing‹ [[R273]]: a read of a `dyad` that holds a copied operator node
@@ -23704,13 +24341,16 @@ fn a_line_read_off_the_tape_ends_its_value_however_it_stands_there() {
     }
     // A `dyad` read as the parameter's type runs a node only that read knows.
     let read = "a := mk(), y := a.:start.rhs, print «{s ( y )}», print «end»";
-    for cell in
-        ["tape[0] = kb(dyad tape[1].dyads[0])", "p := dyad tape[1].dyads[0], tape[0] = kb(p)"]
-    {
+    // The copy made in the bracket ends with its call, as any value a call holds does.
+    let in_call = "made 1|made 2|kb 2|freed 2|6|end|freed 1";
+    for (cell, want) in [
+        ("tape[0] = kb(dyad tape[1].dyads[0])", in_call),
+        ("p := dyad tape[1].dyads[0], tape[0] = kb(p)", named),
+    ] {
         let defs = format!("{NUMBERED}, {}", placer(cell));
         for body in [read.into(), format!("f := fn () -> void ( {read} ), f()")] {
             let (code, stdout, stderr) = run_line(&format!("{defs}, {body}"));
-            assert_eq!((code, stdout), (Some(0), printed(named)), "{cell}: {body}: {stderr}");
+            assert_eq!((code, stdout), (Some(0), printed(want)), "{cell}: {body}: {stderr}");
         }
     }
 }
@@ -23766,12 +24406,13 @@ fn a_run_that_takes_the_lines_of_its_bracket_owns_each_value() {
     );
     let row = [("print «{pk ( mk() )}», print «end»", "made 1|in|6|freed 1|end")];
     assert_runs_in_every_scope(&keeps, &row);
-    // `tt 9` has the lists inside the list run before the line does, where no function holds it.
+    // `tt 9` has the lists inside the list run before the line does.
     let defs = format!("{defs}, tt := mut type, tt = i32");
     let (early, want) = (nest("tt 9"), printed(ends));
     assert_runs(&[
         (format!("{defs}, {early}"), want.as_str()),
         (format!("{defs}, ( {early} )"), want.as_str()),
+        (format!("{defs}, f := fn () -> void ( {early} ), f()"), want.as_str()),
     ]);
 }
 
@@ -26174,6 +26815,14 @@ fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
             ),
             "`g()` may replace or free `a` while `k` uses it",
         ),
+        (
+            format!(
+                "{arr}, {bag}, d := mut dyad ?, d = array bag [bag(4)], \
+                 g := fn () -> i32 ( d = array bag [bag(7)], 0 ), \
+                 k := fn (r := dyad, n := i32) -> i32 ( r[0].n ), y := k(d, g())"
+            ),
+            "`g()` may replace or free `d` while `k` uses it",
+        ),
     ] {
         let (code, _, stderr) = run_line(&format!("{POWER}, {tt}, {tail}"));
         assert_eq!(code, Some(1), "{tail}");
@@ -26192,7 +26841,7 @@ fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
                 "{arr}, {items}, f := fn () -> i32 ( a := array array bag [[v, g()], [bag(tt 9)]], \
                  a[0][0].n ), c := fn () -> i32 ( f() ), c.compile(), print «{{c()}}», print «after»"
             ),
-            "freed 4\n7\nafter\nfreed 7\n",
+            "freed 4\nfreed 7\nfreed 8\nfreed 9\n7\nafter\nfreed 7\n",
         ),
         (
             format!(
@@ -35678,7 +36327,7 @@ fn the_address_of_a_dyad_and_of_a_place_that_holds_one_are_two_types() {
             "d := dyad (i32 5), p := &d, print «{p:type == @ own @dyad} {p:type == @dyad}»",
             "true false\n",
         ),
-        // What an `@dyad` reaches is copied, so the copy ends and the dyad stays.
+        // A scope an `@dyad` reaches is held as it is, and no place that holds it ends it.
         (false, "s := here.scope, x := dyad s@, print «{x:type == scope} {is_scope(s)}»", "true true\n"),
         (
             false,

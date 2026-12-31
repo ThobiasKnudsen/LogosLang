@@ -622,14 +622,18 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
 }
 
 /// Whether the value `node` gives, held by its address, is still there when the placed node runs:
-/// nothing ends it, a `dyad`'s node is the store's to keep ([`super::dyad_place::keep`]), or the
-/// whole right side made it for the cell or field that takes the node. A field also takes one moved
-/// out of a name (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]).
+/// nothing ends it, a `dyad`'s node is the store's to keep ([`super::dyad_place::keep`]) unless
+/// it borrows its value, or the whole right side made it for the cell or field that takes the node.
+/// A field also takes one moved out of a name (›A filled `free` is the value's teardown; one name
+/// owns each value‹ [[R65]]).
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 unsafe fn outlives(types: &Core, node: DyadPtr, at: At) -> bool {
     use super::drop_model::{teardown_of, teardown_of_type, Teardown};
+    if super::dyad_place::borrows(types, node) {
+        return false;
+    }
     matches!(teardown_of_type(types, output_type(types, node)), Teardown::Nothing | Teardown::Dyad)
         || at.is_whole()
             && teardown_of(types, node) != Teardown::Nothing

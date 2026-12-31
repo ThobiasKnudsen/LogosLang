@@ -1483,7 +1483,9 @@ unsafe fn walk(
                         if let Some(place) = super::dyad_place::reached_place(types, at) {
                             // The end of a `dyad` ends the node it holds, whatever that owns.
                             todo.push((body, always(Step::Node(place)), Unheld::Within));
-                        } else if let Some(place) = lies_in {
+                        } else if let Some(place) =
+                            super::dyad_place::led_to_from(types, at).or(lies_in)
+                        {
                             todo.push((body, out(Step::Node(place)), Unheld::Within));
                         } else if super::drop_model::only_borrows(types, at) {
                             bodies.meet(body, Met::Root(std::ptr::null_mut()));

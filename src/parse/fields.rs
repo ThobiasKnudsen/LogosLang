@@ -2119,7 +2119,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `place` must be a reduced dyad off the tape and `held` a node from the store.
-    unsafe fn through_place(&mut self, place: DyadPtr, held: DyadPtr) -> DyadPtr {
+    pub(super) unsafe fn through_place(&mut self, place: DyadPtr, held: DyadPtr) -> DyadPtr {
         if !self.is_dyad_place(place) {
             return held;
         }
@@ -2155,7 +2155,8 @@ impl<'a> Parser<'a> {
     /// the node itself, even one whose reading would run, which a read gives in a `dyad`; `None`
     /// where the place was read through to nothing and stands.
     fn held_node(&mut self, place: DyadPtr, read: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
-        Ok(self.held_now(place)?.or((read != place).then_some(read)))
+        let held = self.held_in(place)?.map(|held| self.stood_on(held, place));
+        Ok(held.or((read != place).then_some(read)))
     }
 
     /// The comptime index a `[…]` cell carries when its interior is a
