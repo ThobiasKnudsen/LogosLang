@@ -814,10 +814,12 @@ pub fn parse_message(e: &ParseError) -> String {
              the arm yet: write this arm in brackets, as in `if c (a.free()) else ( … )`"
                 .into()
         }
-        ParseError::DefaultFreeRead => {
-            "the default `free` of a type that declares none is not a value in the seed yet; \
-             `x.free()` runs it"
-                .into()
+        ParseError::DefaultSlotRead(kind) => {
+            let runs = if *kind == SlotKind::Free { "; `x.free()` runs it" } else { "" };
+            format!(
+                "the default `{}` of a type that declares none is not a value in the seed yet{runs}",
+                kind.spelling()
+            )
         }
         ParseError::OwnNeedsPointer => {
             "`own` stands only before a pointer, `own @T ?`, `-> own @T` or `@ own @T`; a value of \

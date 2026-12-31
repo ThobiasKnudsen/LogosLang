@@ -1563,7 +1563,7 @@ impl<'a> Parser<'a> {
         // SAFETY: a definition's type is null or a type node from the store, which carries a record
         // once it is built.
         let inert = |t: DyadPtr| unsafe {
-            t.is_null() || !crate::identities::read::is_built(t) || {
+            t.is_null() || !crate::identities::meta::built(t) || {
                 let parse = crate::identities::meta::written_parse_of(t);
                 !parse.is_null() && !self.parse_runs(parse)
             }

@@ -93,24 +93,16 @@ unsafe fn parts(node: DyadPtr) -> (DyadPtr, DyadPtr, DyadPtr, DyadPtr) {
 fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `build`.
     unsafe {
-        let owner = parts(node).0;
-        let held = if super::tape::node_read(rt.types(), owner, || false).is_some() {
-            super::tape::held_now(rt, owner)?
-        } else {
-            rt.run(owner)? as DyadPtr
-        };
-        member_of(rt, node, held)
+        let held = rt.run(parts(node).0)?;
+        member_of(rt, node, held as DyadPtr)
     }
 }
 
 /// What `node` reads out of `held`, the type or the node its owner gave.
 ///
 /// # Safety
-/// `node` must be a node from [`build`] and `held` null or a live node.
+/// `node` must be a node from [`build`] and `held` a live node.
 unsafe fn member_of(rt: &mut Runtime, node: DyadPtr, held: DyadPtr) -> Result<i64, RunError> {
-    if held.is_null() {
-        return Err(RunError::NullPointer);
-    }
     let (_, name, scope, output) = parts(node);
     let name = std::str::from_utf8(super::string::text(name)).expect("copied from the source text");
     if let Some((_, at)) = meta::type_field(name) {
@@ -120,16 +112,13 @@ unsafe fn member_of(rt: &mut Runtime, node: DyadPtr, held: DyadPtr) -> Result<i6
     }
     let member = match rt.type_member(held, name, scope)? {
         TypeMember::Recorded(Recorded::Rank(rank)) => return Ok(rank.to_bits() as i64),
-        TypeMember::Recorded(Recorded::Node(member)) | TypeMember::Declared(member, _) => member,
-        TypeMember::Recorded(Recorded::Leaf(_)) => return Err(other_form(name)),
+        TypeMember::Recorded(Recorded::Node(member) | Recorded::Leaf(member))
+        | TypeMember::Declared(member, _) => member,
     };
     if super::read::output_type(rt.types(), member) != output {
         return Err(other_form(name));
     }
-    match rt.through(member) {
-        f if meta::is_function(f) => Ok(f as i64),
-        _ => rt.run(member),
-    }
+    rt.run(member)
 }
 
 fn other_form(name: &str) -> RunError {

@@ -1309,7 +1309,7 @@ impl<'a> Runtime<'a> {
     /// nothing has written it.
     ///
     /// # Safety
-    /// `t` must carry a record; `at` must be an offset `identities::meta::type_field` gave.
+    /// As `identities::meta::settled`; `at` must be an offset `identities::meta::type_field` gave.
     pub(crate) unsafe fn type_word(&mut self, t: DyadPtr, at: usize) -> Option<u64> {
         let building = self.fresh_this.as_mut().filter(|fresh| dyad::shares_record(fresh.node, t));
         let written = building.and_then(|fresh| *fresh.written.word(at)?);

@@ -603,7 +603,7 @@ fn build_identity_compare(
             // SAFETY: as above.
             || unsafe {
                 let ty = super::read::output_type(types, n);
-                matches!(super::read::place_layout(types, ty), Some((Read::Container(_), _)))
+                ty == types.type_ || super::fn_mod::signature_under(types, ty).is_some()
             }
     };
     // SAFETY: as above.

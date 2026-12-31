@@ -2156,11 +2156,6 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         if args.len() != by_copy::slots(core, callee).count() {
             return Err(CompileError::ArityMismatch);
         }
-        // The interpreter finds the function a member read gives before it runs the arguments.
-        let read = match crate::identities::type_member::output_of(core, callee) {
-            Some(_) => Some(self.lower(callee)?),
-            None => None,
-        };
         let words = by_copy::words(core, callee);
         let dest = match by_copy::result_width(core, callee) {
             Some(_) => Some(dest.ok_or(CompileError::NotLowerable(node))?),
@@ -2230,8 +2225,8 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             self.leave_at_fault()?;
             r
         } else if !crate::identities::meta::is_function(callee) {
-            let fn_node = match read {
-                Some(read) => read,
+            let fn_node = match crate::identities::type_member::output_of(core, callee) {
+                Some(_) => self.lower(callee)?,
                 None => self.read_place(callee, types::I64)?,
             };
             self.guard_non_null(fn_node, types::I64, |s| {

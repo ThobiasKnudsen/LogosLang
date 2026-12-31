@@ -476,7 +476,6 @@ pub(crate) unsafe fn type_under(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     let t = type_under(types, t)?;
-    meta::kind_of(t)?;
     if !meta::built(t) {
         return None;
     }
@@ -552,18 +551,10 @@ unsafe fn node_read(types: &Core, t: DyadPtr) -> Option<Read> {
 pub(crate) unsafe fn record_extent(types: &Core, t: DyadPtr) -> (usize, usize) {
     // A bracket parameter's slot is typeless and holds any dyad by its address: stand-in for #208.
     let t = if t.is_null() { types.dyad_ } else { t };
-    match type_under(types, t).filter(|&t| is_built(t)) {
+    match type_under(types, t).filter(|&t| meta::built(t)) {
         Some(t) => (meta::size_bytes_of(t) as usize, meta::align_bytes_of(t) as usize),
         None => (0, 1),
     }
-}
-
-/// Whether the type `t` is built: it carries a record, and the `parse` that makes it has ended.
-///
-/// # Safety
-/// `t` must be a type identity from the store.
-pub(crate) unsafe fn is_built(t: DyadPtr) -> bool {
-    meta::kind_of(t).is_some() && meta::built(t)
 }
 
 /// Writes into `t`'s record the extent a place of `t` takes, once its slots are installed: a word,
