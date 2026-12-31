@@ -2648,6 +2648,21 @@ pub(crate) unsafe fn handed_leaves(types: &Core, node: DyadPtr, leaves: &mut Vec
     }
 }
 
+/// Each value `value` may hand on, a function where the parse knows it.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+pub(crate) unsafe fn functions_in(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
+    let (mut todo, mut leaves) = (vec![value], Vec::new());
+    while let Some(value) = todo.pop() {
+        match super::group::members(types, value) {
+            Some((_, a, b)) => todo.extend([b, a]),
+            None => handed_leaves(types, value, &mut leaves),
+        }
+    }
+    leaves.into_iter().map(|leaf| types.through(leaf)).collect()
+}
+
 /// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a
 /// part of its line held for the run: its parse there gives that part's type, so what needs it
 /// waits for the run (›A type known only when the program runs still works; what needs it is

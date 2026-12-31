@@ -38,8 +38,9 @@ pub struct StartIds {
     pub leaf: DyadPtr,
 }
 
-/// Some fields of a type, by their places among its fields.
-type FieldsOf = (DyadPtr, Vec<usize>);
+/// Some fields of a type that have a default, by their places in order among its fields; all of
+/// them where `None`.
+type FieldsOf = (DyadPtr, Option<Vec<usize>>);
 
 /// What a new place starts with and what waits in it, for each type asked of in a run (›Reading a
 /// program takes time in step with its size; no walk runs once per path‹ [[R170]]).
@@ -226,10 +227,7 @@ impl Start {
             First::Default(Default { outside, .. }) | First::Record { outside, .. } => {
                 outside.clone()
             }
-            &First::Node(t) => {
-                let given = defaults(t).enumerate().filter(|(_, default)| !default.is_null());
-                held_by(starts, types, t, given.map(|(at, _)| at).collect())
-            }
+            &First::Node(t) => held_by(starts, types, (t, None)),
         }
     }
 }
@@ -248,24 +246,21 @@ unsafe fn outside_of(starts: &Starts, types: &Core, value: DyadPtr) -> Rc<Outsid
     outside
 }
 
-/// What the defaults of the fields `at` of `t` use of the code around them, kept from the first
-/// time it is asked of a type that is defined.
+/// What the defaults of the fields `asked` use of the code around them, kept from the first time
+/// it is asked of a type that is defined.
 ///
 /// # Safety
-/// `t` must be a record type from the store, and `at` the places of fields that have a default.
-unsafe fn held_by(starts: &Starts, types: &Core, t: DyadPtr, at: Vec<usize>) -> Rc<Outside> {
-    if at.is_empty() {
-        return Rc::default();
-    }
-    let asked = (t, at);
+/// `asked` must be of a record type from the store.
+unsafe fn held_by(starts: &Starts, types: &Core, asked: FieldsOf) -> Rc<Outside> {
     if let Some(outside) = starts.held.borrow().get(&asked) {
         return outside.clone();
     }
-    let fields = array::items(meta::record_fields_of(t));
+    let (t, at) = &asked;
+    let held = given(*t).filter(|(k, _)| at.as_ref().is_none_or(|at| at.binary_search(k).is_ok()));
     // SAFETY: a field's default is a reduced dyad from the store.
-    let each = |&at: &usize| unsafe { outside_of(starts, types, hole::default_in(fields[at])) };
-    let outside = Outside::of_all(starts, types, asked.1.iter().map(each).collect());
-    if meta::defined(t) {
+    let outside =
+        Outside::of_all(held.map(|(_, value)| unsafe { outside_of(starts, types, value) }));
+    if meta::defined(*t) {
         starts.held.borrow_mut().insert(asked, outside.clone());
     }
     outside
@@ -277,10 +272,8 @@ unsafe fn held_by(starts: &Starts, types: &Core, t: DyadPtr, at: Vec<usize>) -> 
 /// `node` must be a node from the store of a record type that is not plain.
 pub(crate) unsafe fn held_in(node: DyadPtr) -> impl Iterator<Item = (usize, DyadPtr)> {
     let slots = dyad::value(node) as *const DyadPtr;
-    defaults(dyad::ty(node)).enumerate().filter(move |&(at, default)| {
-        // SAFETY: a node of a record type has a slot for each of its fields.
-        !default.is_null() && unsafe { *slots.add(at) } == default
-    })
+    // SAFETY: a node of a record type has a slot for each of its fields.
+    given(dyad::ty(node)).filter(move |&(at, default)| unsafe { *slots.add(at) } == default)
 }
 
 /// What the defaults [`held_in`] `node` use of the code around them: a read of such a field runs
@@ -289,7 +282,9 @@ pub(crate) unsafe fn held_in(node: DyadPtr) -> impl Iterator<Item = (usize, Dyad
 /// # Safety
 /// As [`held_in`].
 pub(crate) unsafe fn held_outside(starts: &Starts, types: &Core, node: DyadPtr) -> Rc<Outside> {
-    held_by(starts, types, dyad::ty(node), held_in(node).map(|(at, _)| at).collect())
+    let t = dyad::ty(node);
+    let all = held_in(node).count() == given(t).count();
+    held_by(starts, types, (t, (!all).then(|| held_in(node).map(|(at, _)| at).collect())))
 }
 
 /// What a read of the field `at` of `value`, a value of `t`, uses of the code around it: what the
@@ -319,13 +314,15 @@ pub(crate) unsafe fn read_outside(
     (!written).then(|| outside_of(starts, types, default))
 }
 
-/// The default each field of `t` declares, null for none.
+/// The defaults the fields of `t` declare, each with the place of its field.
 ///
 /// # Safety
 /// `t` must be a record type from the store.
-unsafe fn defaults(t: DyadPtr) -> impl Iterator<Item = DyadPtr> {
+unsafe fn given(t: DyadPtr) -> impl Iterator<Item = (usize, DyadPtr)> {
     // SAFETY: each field is a hole from the store.
-    array::items(meta::record_fields_of(t)).iter().map(|&field| unsafe { hole::default_in(field) })
+    let default = |&field: &DyadPtr| unsafe { hole::default_in(field) };
+    let fields = array::items(meta::record_fields_of(t)).iter();
+    fields.map(default).enumerate().filter(|(_, default)| !default.is_null())
 }
 
 /// What a new place of type `t` starts with, kept from the first time it is asked of a type that
@@ -374,7 +371,7 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
     } else {
         // SAFETY: each part is an answer of this read.
         let each = parts.iter().map(|p| unsafe { p.start.outside(starts, types) });
-        let outside = Outside::of_all(starts, types, each.collect());
+        let outside = Outside::of_all(each);
         let owns = parts.iter().any(|p| p.owns);
         First::Record { t, behind, parts, outside, owns }
     };
@@ -430,10 +427,10 @@ pub(crate) unsafe fn owned_by_a_node(types: &Core, t: DyadPtr) -> Option<DyadPtr
     if this::is_plain(t) {
         return None;
     }
-    let mut fields = defaults(t).zip(array::items(meta::record_field_bindings_of(t)));
+    let bindings = array::items(meta::record_field_bindings_of(t));
     // SAFETY: a record keeps a binding for each field.
-    let owns = |b| unsafe { copy::field_needs_owner(types, b) };
-    fields.find(|&(default, &b)| !default.is_null() && owns(b)).map(|(_, &b)| b)
+    let owns = |&b: &DyadPtr| unsafe { copy::field_needs_owner(types, b) };
+    given(t).map(|(at, _)| bindings[at]).find(owns)
 }
 
 /// The first field of the record type `t` that each new value writes over what an earlier line's
@@ -518,9 +515,7 @@ unsafe fn of_field(starts: &Starts, types: &Core, t: DyadPtr, field: DyadPtr) ->
     }
     let start = of_type(starts, types, own);
     match start.first {
-        First::Node(node) if defaults(node).all(|default| default.is_null()) => {
-            Rc::new(Start::nothing())
-        }
+        First::Node(node) if given(node).next().is_none() => Rc::new(Start::nothing()),
         _ => start,
     }
 }

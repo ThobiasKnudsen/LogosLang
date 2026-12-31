@@ -2399,16 +2399,23 @@ impl<'a> Parser<'a> {
     /// The code being read reads `binding`: a held build's recording hears it, and the innermost
     /// open function lists it where it is an outer name.
     pub(super) fn note_outer_read(&mut self, binding: DyadPtr) {
+        if let Some(read) = self.heard_read(binding) {
+            self.note_fact(read);
+        }
+    }
+
+    /// What [`Self::note_outer_read`] has yet to tell the innermost open function.
+    fn heard_read(&mut self, binding: DyadPtr) -> Option<Fact> {
         if binding.is_null() {
-            return;
+            return None;
         }
         // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
         unsafe { self.hear_read(binding) };
         let (outer, owner) = self.read_of(binding);
-        if outer {
+        outer.then(|| {
             self.note_own_name(owner, binding);
-            self.note_fact(Fact::Name(binding));
-        }
+            Fact::Name(binding)
+        })
     }
 
     /// Whether `binding` is an outer name of the innermost open function, its scope lying below
@@ -2872,40 +2879,50 @@ impl<'a> Parser<'a> {
         let around = std::mem::replace(&mut self.done_there, outside.clone());
         let deeds = self.cx.lists.deeds();
         // SAFETY: as this function's.
-        let used = outside.uses.iter().try_for_each(|&used| unsafe { self.use_here(used) });
+        let used = unsafe { self.use_each(&outside) };
         self.cx.lists.all_done_by(deeds, node);
         self.done_there = around;
         used
     }
 
     /// # Safety
-    /// As [`Self::use_outside`], of one of its uses.
-    unsafe fn use_here(&mut self, used: crate::identities::default::Use) -> Result<(), ParseError> {
-        use crate::identities::default::Use;
-        #[cfg(test)]
-        crate::identities::default::DEFAULT_STEPS.with(|n| n.set(n.get() + 1));
-        // SAFETY: as this function's.
-        unsafe {
-            match used {
-                Use::Name(name) => {
-                    self.check_live(name)?;
-                    self.check_made(name)?;
-                    self.note_outer_read(name);
+    /// As [`Self::use_outside`].
+    unsafe fn use_each(
+        &mut self,
+        outside: &crate::identities::default::Outside,
+    ) -> Result<(), ParseError> {
+        use crate::identities::default::{count_steps, Use};
+        // The names read since the last other use, told at once.
+        let mut read = Vec::new();
+        for used in outside.uses() {
+            count_steps(1);
+            if !matches!(used, Use::Name(_)) {
+                self.note_facts(read.drain(..));
+            }
+            // SAFETY: as this function's.
+            unsafe {
+                match used {
+                    Use::Name(name) => {
+                        self.check_live(name)?;
+                        self.check_made(name)?;
+                        read.extend(self.heard_read(name));
+                    }
+                    Use::Call(callee, hands) => {
+                        self.check_call_reads(callee)?;
+                        self.note_call_effect(callee, hands);
+                    }
+                    Use::Handed(value) => {
+                        self.check_call_reads(self.types.through(value))?;
+                        self.note_handed_moves(value);
+                    }
+                    Use::Makes(teardown) => self.check_end(teardown)?,
+                    Use::Ends(place, ty, field) => self.note_ended_in(place, ty, field),
+                    Use::Line => self.note_effect(),
+                    Use::Unseen => self.note_unseen(),
                 }
-                Use::Call(callee, hands) => {
-                    self.check_call_reads(callee)?;
-                    self.note_call_effect(callee, hands);
-                }
-                Use::Handed(value) => {
-                    self.check_call_reads(self.types.through(value))?;
-                    self.note_handed_moves(value);
-                }
-                Use::Makes(teardown) => self.check_end(teardown)?,
-                Use::Ends(place, ty, field) => self.note_ended_in(place, ty, field),
-                Use::Line => self.note_effect(),
-                Use::Unseen => self.note_unseen(),
             }
         }
+        self.note_facts(read);
         Ok(())
     }
 

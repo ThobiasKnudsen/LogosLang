@@ -9279,6 +9279,52 @@ fn what_a_types_defaults_do_is_noted_once_for_its_fields() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a type's default does is told once to a default that makes values of it, whatever number, and
+/// what stays inside a default is told to no code that runs it. Each run on a thread of its own.
+#[test]
+fn what_a_default_does_is_told_once_and_only_what_leaves_it() {
+    let own = "m{} := mut i32 1, ";
+    let ends = "b{} := mut bag (1), b{} = bag (2), ";
+    let function = "g{} := fn () -> i32 ( m + 1 ), m = g{}(), ";
+    let outside = "r{} := k{}, ";
+    let made = "x{} := t0, ";
+    let in_default = "u := type ( y := pub i32 (( {}1 )) ), w := u, w.y";
+    let in_function = "f := fn () -> i32 ( {}1 ), f()";
+    // A line that makes a value reads each name its default reads.
+    let read_by_each = 16;
+    let cases = [
+        (own, made, in_default, 9),
+        (own, made, in_function, 9),
+        (own, "t{next} := type ( y := pub i32 (( a := t{}, a.y )) ), ", "{}w := t{last}, w.y", 9),
+        (ends, made, in_default, 9),
+        (function, made, in_default, 9),
+        (function, made, in_function, 9),
+        (outside, made, in_default, read_by_each),
+    ];
+    for (line, made, place, times_few) in cases {
+        let [few, many] = [10, 80].map(|times| {
+            let each = |text: &str| -> String {
+                let nth = |i: usize| text.replace("{next}", &(i + 1).to_string());
+                (0..times).map(|i| nth(i).replace("{}", &i.to_string())).collect()
+            };
+            let src = format!(
+                "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 9 ) ), \
+                 {}t0 := type ( y := pub i32 (( m := mut i32 1, {}1 )) ), {}",
+                each("k{} := mut i32 1, "),
+                each(line),
+                place.replace("{}", &each(made)).replace("{last}", &times.to_string()),
+            );
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                super::default::DEFAULT_STEPS.with(|n| n.get())
+            })
+        });
+        let shown = format!("{line}{made}{place}: {few} steps at 10, {many} at 80");
+        assert!(few > 0 && many <= times_few * few, "{shown}");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
 /// a field owns is asked without going over the other fields of its record, where a value of it is
 /// made. Each run on a thread of its own.
 #[test]

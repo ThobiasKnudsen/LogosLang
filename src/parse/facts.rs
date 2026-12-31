@@ -414,6 +414,9 @@ impl<'a> Parser<'a> {
                 fact => vec![fact],
             })
             .collect();
+        if facts.is_empty() {
+            return false;
+        }
         let known = self.unfinished.moves(f).map_or(0, <[Moves]>::len);
         let learned = self.add_facts(f, facts);
         let Some(own) = self.unfinished.facts.get(&f) else { return learned };

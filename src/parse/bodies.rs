@@ -873,6 +873,21 @@ pub(super) unsafe fn fn_moves(types: &Core, f: DyadPtr) -> Vec<in_use::Moves> {
     unseen.then(|| Moves::of_foreign(types)).into_iter().collect()
 }
 
+/// Whether `f` is a built function that, as far as is known, does nothing its caller answers for
+/// but read the names of [`fn_outer`].
+///
+/// # Safety
+/// As [`fn_moves`].
+pub(crate) unsafe fn only_reads(types: &Core, f: DyadPtr) -> bool {
+    crate::identities::meta::is_function(f)
+        && fn_built(f)
+        && fn_effect(f) == 0
+        && fn_receiver(f) == 0
+        && fn_unknown(f).is_null()
+        && fn_statics(f).is_empty()
+        && fn_moves(types, f).is_empty()
+}
+
 /// Deliberately no scope unwrapping: a sequence-valued condition may carry
 /// effectful non-tail expressions a fold would silently drop.
 ///

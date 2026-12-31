@@ -864,7 +864,7 @@ impl<'a> Parser<'a> {
         if !self.is_heard() {
             return;
         }
-        for leaf in self.functions_in(value) {
+        for leaf in drop_model::functions_in(self.types, value) {
             if crate::identities::meta::is_function(leaf) {
                 self.note_call_moves(leaf, Hands::Unknown);
             } else if self.is_own_function_place(leaf) {
@@ -885,21 +885,6 @@ impl<'a> Parser<'a> {
         crate::identities::fn_mod::place_signature(self.types, place).is_some()
             && (self.done_there.own.contains(&place)
                 || self.hearing().is_some_and(|f| self.lies_in_frame(f, place)))
-    }
-
-    /// Each value `value` may hand on, a function where the parse knows it.
-    ///
-    /// # Safety
-    /// `value` must be a reduced dyad from the store.
-    unsafe fn functions_in(&self, value: DyadPtr) -> Vec<DyadPtr> {
-        let (mut todo, mut leaves) = (vec![value], Vec::new());
-        while let Some(value) = todo.pop() {
-            match crate::identities::group::members(self.types, value) {
-                Some((_, a, b)) => todo.extend([b, a]),
-                None => drop_model::handed_leaves(self.types, value, &mut leaves),
-            }
-        }
-        leaves.into_iter().map(|leaf| self.types.through(leaf)).collect()
     }
 
     /// The call `call` of `args` is refused where what it runs may end the memory of a value it
@@ -942,7 +927,7 @@ impl<'a> Parser<'a> {
                 }
                 let named = dyad::ty(arg) == types.binding_;
                 let spelled = if named { Binding::spelling(arg) } else { String::new() };
-                for leaf in self.functions_in(arg) {
+                for leaf in drop_model::functions_in(types, arg) {
                     let gives = fn_mod::call_parts(types, leaf);
                     let gives = gives.is_none_or(|(_, out)| out != types.void_);
                     asked.push((leaf, spelled.clone(), By::Handed, gives));

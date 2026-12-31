@@ -40724,6 +40724,34 @@ fn a_call_on_a_value_is_refused_where_a_default_it_runs_ends_the_value() {
     )]);
 }
 
+/// As [`a_call_on_a_value_is_refused_where_a_default_it_runs_ends_the_value`], for a default that
+/// runs a function still being read, itself or through functions of its own: the call answers for
+/// what that function ends on a later line.
+#[test]
+fn a_call_on_a_value_is_refused_where_a_default_runs_the_function_being_read() {
+    let says = "`( q := t, q.y )` may replace or free `v` while `k` uses it";
+    for default in [
+        "step(0)",
+        "h1 := fn () -> i32 ( step(0) ), h1()",
+        "h1 := fn () -> i32 ( step(0) ), h2 := fn () -> i32 ( h1() ), h2()",
+        "h1 := fn (o := s) -> i32 ( o.step(0) ), h1(s (1))",
+        "h1 := fn () -> s ( s (1) ), h2 := fn () -> i32 ( h1().step(0) ), h2()",
+        "h1 := fn (h := fn (n := i32) -> i32) -> i32 ( h(0) ), h1(s.step)",
+    ] {
+        let s = format!(
+            "s := type ( x := pub i32, step := static pub fn (n := i32) -> i32 ( \
+                 t := static type ( y := pub i32 (( {default} )) ), \
+                 if n == 1 ( return k(v, ( q := t, q.y )) ), \
+                 v = bag (7), 1 \
+             ) )"
+        );
+        assert_refused(&[
+            (&format!("{ENDED}, {s}, print «{{s.step(1)}}»"), says),
+            (&format!("{ENDED}, f := fn () -> i32 ( {s}, s.step(1) ), print «{{f()}}»"), says),
+        ]);
+    }
+}
+
 /// ›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]: an element handed on
 /// is the call's own copy, which nothing the call runs ends, read early for a later argument or not.
 #[test]
