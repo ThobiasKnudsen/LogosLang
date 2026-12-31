@@ -10458,7 +10458,11 @@ fn a_pointer_type_lies_inside_another_where_its_pointer_lands() {
     let types = "print «{(@ mut i32) ⊆ (@i32)} {(@i32) ⊆ (@ mut i32)} {(@i32) ⊆ (@i64)}»";
     let named =
         "a := mut i32 5, p := &a, b := i32 6, q := &b, print «{p:type ⊆ q:type} {q:type ⊆ p:type}»";
-    for (src, printed) in [(types, "true false false"), (named, "true true")] {
+    // An owner has a block of its own to free, which a plain address has not.
+    let owner = "b := i32 6, q := &b, o := (alloc 1 of i32 1).value, \
+                 print «{q:type ⊆ o:type} {o:type ⊆ q:type}»";
+    let rows = [(types, "true false false"), (named, "true true"), (owner, "false true")];
+    for (src, printed) in rows {
         assert_eq!(run_line(src), (Some(0), format!("{printed}\n"), String::new()), "{src}");
     }
     let arrays = "import file «./identities/array.logos», ";
@@ -16665,12 +16669,13 @@ fn a_list_of_owned_dyads_ends_what_they_hold() {
 #[test]
 fn an_owning_element_refuses_a_plain_address() {
     let owns = "this place owns what it holds, so what is assigned must own too";
+    let unfit = "this identity's constructor failed while parsing";
     let place = "`own` marks a hole";
     let defs = format!("{LISTS}, n := i32 5, p := &n, d := dyad (&n)");
     let mut cases = Vec::new();
-    for plain in ["&n", "p", "d"] {
+    for plain in ["&n", "p", "d", "dyad (&n)"] {
         for list in ["vec", "array"] {
-            cases.push((format!("{defs}, b := {list} (own @i32) [{plain}]"), owns));
+            cases.push((format!("{defs}, b := {list} (own @i32) [{plain}]"), unfit));
         }
         let some = "[(alloc 1 of i32 1).value]";
         cases.push((format!("{defs}, b := mut vec (own @i32) {some}, b.append({plain})"), owns));

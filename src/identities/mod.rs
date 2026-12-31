@@ -1382,9 +1382,8 @@ unsafe fn land_leaf(
         }
         read::Read::Pointer(_) => {
             let lands = subset::includes(types, from, ty) == Some(true);
-            // Landed, the value is known by the place's type, so only this sees that its own type
-            // owns no block an owner could copy or free.
-            if lands && drop_model::owns_too_little(types, from, ty) {
+            let (held, into) = (gate::under(from), gate::under(ty));
+            if !lands && numtype::is_pointer_type(held) && pointer::lands_in(types, held, into) {
                 return Err(ParseError::NonOwningIntoOwning);
             }
             lands

@@ -1469,10 +1469,6 @@ fn run_cell_into(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let ty = *ops.add(3);
         if !meta::is_node_valued(ty) {
             if let Some((from, carry)) = made_value(rt.types(), line, ty) {
-                if from != ty && super::drop_model::owns_too_little(rt.types(), from, ty) {
-                    let refused = crate::parse::ParseError::NonOwningIntoOwning;
-                    return Err(RunError::Parse(Box::new(refused)));
-                }
                 let v = super::assign::take(rt, carry, line)?;
                 // A value that is its node stays that node under any type it lies inside.
                 if from == ty || meta::value_is_node(ty) {
