@@ -432,6 +432,10 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::ImportFailed { path, rendered } => {
             format!("reading `{path}` as Logos failed:\n{rendered}")
         }
+        ParseError::MemberOfOtherForm(name) => format!(
+            "the `{name}` of this type is not declared as `type` declares its own, so it is read \
+             only where the type is known when the line is parsed"
+        ),
         ParseError::BadReflectRead => {
             "this read does not fit the node's type".into()
         }

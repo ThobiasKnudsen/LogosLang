@@ -4763,8 +4763,13 @@ fn many_points_after_a_group_walk_it_once() {
 fn a_long_list_asks_a_bounded_number_of_times_which_early_values_stand() {
     on_work_stack(|| {
         for items in [50, 400] {
-            let src =
-                format!("v := vec vec i64 [{}], v[0][0]", vec!["vec i64 [7]"; items].join(", "));
+            // `o`'s `parse` runs a line that is parsed then, and the end of that sub-parse asks.
+            let list = vec!["o vec i64 [7]"; items].join(", ");
+            let src = format!(
+                "w := fn (t := type) -> void ( y := t 1 ), \
+                 o := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 w(i64), tape.remove(0) ) ), v := vec vec i64 [{list}], v[0][0]"
+            );
             let asked = || crate::run::STANDS_ASKED.with(|n| n.get());
             let before = asked();
             assert_eq!(run_in_pass(&src), 7);

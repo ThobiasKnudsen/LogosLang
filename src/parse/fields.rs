@@ -7,6 +7,7 @@
 use super::*;
 use crate::dyad;
 use crate::identities::tape::{NodeMember, TypeRead};
+use crate::identities::type_member::Recorded;
 
 /// A word `:` finds with: `x:type` is `type.of(x)` (›`:` is the finder: `x:word` is
 /// `word.of(x)`, and the words `type`, `attributes`, `gives` and `value` are written in Logos over
@@ -135,7 +136,14 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `binding` must be a binding dyad from the store.
     pub(crate) unsafe fn read_gate(&self, binding: DyadPtr) -> Result<(), ParseError> {
-        let from = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
+        self.read_gate_from(binding, self.cx.scopes.current().unwrap_or(std::ptr::null_mut()))
+    }
+
+    /// [`Self::read_gate`] for a line in the scope `from`.
+    ///
+    /// # Safety
+    /// As [`Self::read_gate`]; `from` null or a scope node from the store.
+    unsafe fn read_gate_from(&self, binding: DyadPtr, from: DyadPtr) -> Result<(), ParseError> {
         if crate::identities::gate::grants_read(self.types, binding, from) {
             return Ok(());
         }
@@ -1841,12 +1849,24 @@ impl<'a> Parser<'a> {
                 return Err(e);
             }
         };
-        if !finds
-            && !writes
-            && index.is_none()
-            && key.is_none()
-            && &source[nstart..nstart + nlen] == "free"
-        {
+        let reads = !finds && !writes && index.is_none() && key.is_none();
+        let frees = &source[nstart..nstart + nlen] == "free";
+        if reads && !(frees && matches!(call.as_deref(), Some([]))) {
+            let operand = (lhs, place, named);
+            // SAFETY: `lhs` and `place` are reduced dyads off the tape, as each argument is.
+            let read = unsafe {
+                self.member_at_run(&left, operand, &source[nstart..nstart + nlen], call.as_deref())
+            }?;
+            if let Some(read) = read {
+                for _ in 0..(1 + usize::from(call.is_some())) {
+                    tape.remove(1);
+                }
+                tape.remove(-1);
+                tape.place(read);
+                return Ok(Constructed::Gave);
+            }
+        }
+        if reads && frees {
             // SAFETY: `lhs` is a reduced dyad off the tape.
             let ended = unsafe { self.teardown_member(tape, lhs, call.as_deref(), nstart) }?;
             if let Some(ended) = ended {
@@ -3229,6 +3249,7 @@ impl<'a> Parser<'a> {
         logos: DyadPtr,
         name: &str,
     ) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::type_member::TypeMember;
         use crate::identities::{meta, mint};
         if meta::kind_of(logos).is_some() && !meta::built(logos) {
             return Err(meta::why_unbuilt(logos));
@@ -3240,22 +3261,172 @@ impl<'a> Parser<'a> {
                 return Ok(Some(self.path_operand(output)));
             }
         }
+        let from = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
+        Ok(match self.member_of_type(logos, name, from)? {
+            None => None,
+            Some(TypeMember::Recorded(kept)) => Some(self.recorded_node(kept)),
+            Some(TypeMember::Declared(member, binding)) => {
+                self.cx.member_path = vec![binding];
+                self.note_outer_read(binding);
+                Some(member)
+            }
+        })
+    }
+
+    /// What `logos`, a type that is built, has for the `static` member `name`, as a line in the
+    /// scope `from` reads it; `None` where it has no such member.
+    ///
+    /// # Safety
+    /// As [`Self::static_member_read`]; `from` null or a scope node from the store.
+    unsafe fn member_of_type(
+        &mut self,
+        logos: DyadPtr,
+        name: &str,
+        from: DyadPtr,
+    ) -> Result<Option<crate::identities::type_member::TypeMember>, ParseError> {
+        use crate::identities::type_member::TypeMember;
         let mut found = self.static_member_of(logos, name)?;
-        if found.is_none() && SlotKind::named(name).is_some() {
+        if let Some(kind) = SlotKind::named(name).filter(|_| found.is_none()) {
             found = if self.fill_body(logos)? { self.static_member_of(logos, name)? } else { None };
             if found.is_none() {
-                return Ok(self.recorded_slot(logos, name));
+                return Ok(self.recorded_slot(logos, kind).map(TypeMember::Recorded));
             }
         }
         let Some((identity, binding)) = found else {
             return Ok(None);
         };
         self.build_named(identity)?;
-        self.read_gate(binding)?;
-        self.cx.member_path = vec![binding];
-        self.note_outer_read(binding);
+        self.read_gate_from(binding, from)?;
         // The name, as a bare name stands for its value, so what reads its marks finds them.
-        Ok(Some(if binding.is_null() { identity } else { binding }))
+        let member = if binding.is_null() { identity } else { binding };
+        Ok(Some(TypeMember::Declared(member, binding)))
+    }
+
+    /// The type of `type`'s own member `name`, where every type has that member in this one form,
+    /// so that a line reading it out of a type known only when it runs is parsed where it is
+    /// written: a `static` member whose value is one word, or a number each type has a value of its
+    /// own for, which only a type itself is asked, `of_type`, since a value answers with a field
+    /// of its own first. `None` for a member some types lack, whose read gives `?`, one that is a
+    /// place, and one `type` does not declare (›A type known only when the program runs still
+    /// works; what needs it is parsed when its line runs‹ [[R377]]).
+    pub(super) fn one_form(&self, name: &str, of_type: bool) -> Option<DyadPtr> {
+        use crate::identities::meta::{self, TypeField};
+        use crate::identities::numtype::NumType;
+        use crate::identities::read::{carry_of, output_type, Carry};
+        let types = self.types;
+        if let Some((holds, _)) = meta::type_field(name) {
+            let number = types.numtypes[NumType::U64 as usize];
+            return (of_type && holds == TypeField::U64).then_some(number);
+        }
+        // SAFETY: `type` is a dyad from the store, and so is each member of it.
+        unsafe {
+            let (member, _) = self.static_member_of(types.type_, name).ok()??;
+            let output = output_type(types, member);
+            matches!(carry_of(types, output), Some(Carry::Word(_))).then_some(output)
+        }
+    }
+
+    /// Whether the source at `at` is `.` and a member the line reads in its one form
+    /// ([`Self::one_form`]) and goes no further into, so it needs no particular type.
+    pub(super) fn reads_one_form(&self, at: usize, of_type: bool) -> bool {
+        let Some(rest) = self.cx.source.get(at..).and_then(|s| s.strip_prefix('.')) else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+        let (name, rest) = rest.split_at(end);
+        let Some(output) = self.one_form(name, of_type) else { return false };
+        let rest = rest.trim_start();
+        // SAFETY: `output` is a type node from the store.
+        let called =
+            || unsafe { crate::identities::fn_mod::signature_under(self.types, output).is_some() };
+        match rest.as_bytes() {
+            [b'=', b'=', ..] => true,
+            [b'=' | b'[' | b'.', ..] => false,
+            [b'(', ..] => called(),
+            _ => true,
+        }
+    }
+
+    /// `owner.name`, or its call with `call`, where `owner`, what `left` gives, is or holds a type
+    /// known only when the line runs and `name` has one form in every type: the read, or the call
+    /// through it, parsed once here. `None` where the read is any other, or the line has a type to
+    /// read it from now.
+    ///
+    /// # Safety
+    /// `read` and `place` must be reduced dyads off the tape, the value `left` gives and the
+    /// `dyad` place it stands for or that value again, and each of `call` a reduced dyad.
+    unsafe fn member_at_run(
+        &mut self,
+        left: &Cell,
+        (read, place, named): (DyadPtr, DyadPtr, DyadPtr),
+        name: &str,
+        call: Option<&[DyadPtr]>,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::{drop_model, dyad_place, fn_mod, slots, this, type_member};
+        let types = self.types;
+        if !self.waits_here() || dyad_place::stands_for_node_at_run(types, named) {
+            return Ok(None);
+        }
+        let of_type = self.gives_type_at_run(left);
+        let owner = if of_type || self.tape_node_member(read, name) == Some(NodeMember::Held) {
+            read
+        } else if dyad_place::known_only_at_run(types, place)
+            && !(this::is_field_read(types, place) && this::is_fill(types, place))
+        {
+            place
+        } else {
+            return Ok(None);
+        };
+        // A value the read would have to end, and a field whose `read` may fail, are read where
+        // the line runs.
+        if drop_model::teardown_of(types, owner) != drop_model::Teardown::Nothing
+            || slots::fails_within(types, owner)
+        {
+            return Ok(None);
+        }
+        let Some(output) = self.one_form(name, of_type) else { return Ok(None) };
+        let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
+        let member = type_member::build(self.rt.store, types, owner, name, scope, output);
+        let Some(args) = call else { return Ok(Some(member)) };
+        if fn_mod::signature_under(types, output).is_none() {
+            return Ok(None);
+        }
+        let called = in_use::Calls { callee: member, name, at: left.start, receives: false };
+        let uses = self.refuse_ended(&called, args)?;
+        let around = self.kept.about_to_call(uses);
+        let built = self.build_fn_call(member, args);
+        self.kept.about_to_call(around);
+        built.map(Some)
+    }
+
+    /// The member `name` a line in the scope `from` reads out of `held`, which its run gave: of the
+    /// type `held` is, of an operator's own type, or of the record type a value or a call gives.
+    ///
+    /// # Safety
+    /// `held` must be a live node and `from` null or a scope node, from the store.
+    pub(super) unsafe fn member_of_held(
+        &mut self,
+        held: DyadPtr,
+        name: &str,
+        from: DyadPtr,
+    ) -> Result<crate::identities::type_member::TypeMember, ParseError> {
+        use crate::identities::{by_copy, gate, meta, read, type_identity_of};
+        let types = self.types;
+        let not_a_field = || ParseError::NotAField(Box::new(name.to_string()));
+        let is_type = type_identity_of(types, held);
+        let operator = || {
+            let ty = dyad::ty(by_copy::carried(types, held));
+            (read::runs_when_read(types, held) && meta::kind_of(ty).is_some()).then_some(ty)
+        };
+        let given = || Some(read::output_type(types, held)).filter(|&t| meta::is_record_type(t));
+        let answers = is_type.map(|t| gate::under(t)).or_else(operator).or_else(given);
+        let t = answers.ok_or_else(not_a_field)?;
+        if !meta::built(t) {
+            return Err(meta::why_unbuilt(t));
+        }
+        let missing = if is_type.is_some() { ParseError::BadReflectRead } else { not_a_field() };
+        self.member_of_type(t, name, from)?.ok_or(missing)
     }
 
     /// `lhs.name` read as a `static` member of `logos`, the type `lhs` is read through: the
@@ -3424,38 +3595,41 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// What `logos`'s record keeps for its slot `name`; `None` where `name` is no such slot or
-    /// the record keeps nothing for it.
+    /// What `logos`'s record keeps for its slot `kind`; `None` where it keeps nothing for it.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record.
-    unsafe fn recorded_slot(&mut self, logos: DyadPtr, name: &str) -> Option<DyadPtr> {
+    unsafe fn recorded_slot(&self, logos: DyadPtr, kind: SlotKind) -> Option<Recorded> {
         use crate::identities::meta;
-        use crate::identities::numtype::NumType;
-        let types = self.types;
-        let view = |p: &mut Self, held: DyadPtr| p.rt.store.alloc_head(types.dyad_, held.cast());
-        Some(match SlotKind::named(name)? {
-            SlotKind::ParseRank => {
-                self.scalar_value(NumType::F64, meta::parse_rank_of(logos).to_bits() as i64)
-            }
-            SlotKind::Associativity => match meta::assoc_of(logos) {
-                Assoc::Left => types.left_,
-                Assoc::Right => types.right_,
-            },
-            // The Logos function a body filled the slot with, or the view of a native leaf.
+        Some(match kind {
+            SlotKind::ParseRank => Recorded::Rank(meta::parse_rank_of(logos)),
+            SlotKind::Associativity => Recorded::Node(match meta::assoc_of(logos) {
+                Assoc::Left => self.types.left_,
+                Assoc::Right => self.types.right_,
+            }),
+            // The Logos function a body filled the slot with, or a native leaf.
             SlotKind::Parse => match meta::constructor_of(logos) {
                 c if c.is_null() => return None,
-                c if meta::is_function(c) => c,
-                c => view(self, c),
+                c if meta::is_function(c) => Recorded::Node(c),
+                c => Recorded::Leaf(c),
             },
-            // The held body is no function until a node's field types construct it, so it is
-            // read through a view, as a native leaf is.
+            // The held body is no function until a node's field types construct it.
             SlotKind::Run => match meta::run_body_of(logos) {
                 held if held.is_null() => return None,
-                held => view(self, held),
+                held => Recorded::Leaf(held),
             },
             _ => return None,
         })
+    }
+
+    /// `kept` as a node a line reads, a leaf through a view.
+    fn recorded_node(&mut self, kept: Recorded) -> DyadPtr {
+        use crate::identities::numtype::NumType;
+        match kept {
+            Recorded::Rank(rank) => self.scalar_value(NumType::F64, rank.to_bits() as i64),
+            Recorded::Node(node) => node,
+            Recorded::Leaf(leaf) => self.rt.store.alloc_head(self.types.dyad_, leaf.cast()),
+        }
     }
 
     /// The line of `body`, the body being filled for `logos`, that declares the slot `kind` as a
@@ -3472,9 +3646,9 @@ impl<'a> Parser<'a> {
         kind: SlotKind,
         gates: crate::identities::gate::Gates,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        let name = kind.spelling();
-        let Some(value) = self.recorded_slot(logos, name) else { return Ok(None) };
-        self.static_line(body, name, value, gates).map(Some)
+        let Some(kept) = self.recorded_slot(logos, kind) else { return Ok(None) };
+        let value = self.recorded_node(kept);
+        self.static_line(body, kind.spelling(), value, gates).map(Some)
     }
 
     /// The attributes `static pub`, those of each member the seed makes.

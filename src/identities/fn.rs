@@ -159,13 +159,15 @@ pub(crate) unsafe fn call_parts(
     Some((meta::signature_input_of(s), output))
 }
 
-/// The signature typing the place `p` names, a parameter or a name, whose function is read
-/// where a call through it runs; `None` for a value and for a place of any other type.
+/// The signature typing the place `p` names, a parameter or a name, or the member `p` reads out of
+/// a type known only at run, whose function is read where a call through it runs; `None` for a
+/// value and for a place of any other type.
 ///
 /// # Safety
 /// `p` must be null or a dyad from the store.
 pub(crate) unsafe fn place_signature(types: &crate::Core, p: DyadPtr) -> Option<DyadPtr> {
-    signature_under(types, types.storage_type(p)?)
+    let place = types.storage_type(p);
+    signature_under(types, place.or_else(|| super::type_member::output_of(types, p))?)
 }
 
 /// The signature `t` is under its gates, `None` for any other type.

@@ -716,6 +716,15 @@ pub(crate) struct Host {
     pub(crate) word: unsafe fn(*mut (), crate::parse::Cell) -> Result<DyadPtr, RunError>,
     /// [`crate::identities::type_mint::NAMED`]; stand-in for #902.
     pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
+    /// The member of a name that every type has in one form, of the type a node is or answers
+    /// through, as a line in the scope given last reads it.
+    pub(crate) type_member:
+        unsafe fn(
+            *mut (),
+            DyadPtr,
+            &str,
+            DyadPtr,
+        ) -> Result<crate::identities::type_member::TypeMember, RunError>,
     /// Does what `fn`'s own parse leaves to the parser.
     pub(crate) fn_step: unsafe fn(*mut (), crate::parse::FnStep) -> Result<i64, RunError>,
     /// Whether a line written where the running constructor's tape is may read a place, as the
@@ -1279,6 +1288,22 @@ impl<'a> Runtime<'a> {
         self.type_word(t, at) == Some(node as u64)
     }
 
+    /// The member `name` of the type `held` is, or the node `held` answers through, as a line in
+    /// `scope` reads it.
+    ///
+    /// # Safety
+    /// `held` must be a live node and `scope` null or a scope node, from the store.
+    pub(crate) unsafe fn type_member(
+        &mut self,
+        held: DyadPtr,
+        name: &str,
+        scope: DyadPtr,
+    ) -> Result<crate::identities::type_member::TypeMember, RunError> {
+        let Some(host) = self.lexer.and_then(|l| l.host) else { return Err(RunError::NoParser) };
+        // SAFETY: as `reach`.
+        (host.type_member)(host.parser, held, name, scope)
+    }
+
     /// The word the type `t` holds in its field at `at`: where the running parse builds `t`,
     /// what that parse has written there, and the record's once `t` is built. `None` while
     /// nothing has written it.
@@ -1638,12 +1663,17 @@ impl<'a> Runtime<'a> {
     /// for it.
     ///
     /// # Safety
-    /// `f` must be a `fn` node or a place of a signature, from the store.
+    /// `f` must be a `fn` node, a place of a signature or a member read of one, from the store.
     unsafe fn function_in(&mut self, f: DyadPtr) -> Result<(DyadPtr, usize), RunError> {
         if crate::identities::meta::is_function(f) {
             return Ok((f, 0));
         }
-        match self.read_container(self.types.denoted(f))? as usize as DyadPtr {
+        let held = if crate::identities::type_member::output_of(self.types, f).is_some() {
+            self.run(f)?
+        } else {
+            self.read_container(self.types.denoted(f))?
+        };
+        match held as usize as DyadPtr {
             held if held.is_null() => Err(RunError::NullPointer),
             held => Ok((held, usize::from(crate::parse::takes_value(held)))),
         }

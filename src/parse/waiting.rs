@@ -546,10 +546,19 @@ impl<'a> Parser<'a> {
 
     /// Whether `next`, after a type known only at run, uses it, so that what follows needs it
     /// while it is parsed (›A type known only when the program runs still works; what needs it
-    /// is parsed when its line runs‹ [[R377]]).
-    fn used_after(&self, prev: Option<DyadPtr>, next: Option<(DyadPtr, usize)>) -> bool {
-        next.is_some_and(|(n, _)| {
-            self.boundary_of(n).is_none() && !self.is_closer(n) && self.uses_type(n)
+    /// is parsed when its line runs‹ [[R377]]). `gives` is the cell that gives the type, or the
+    /// `dyad` that may.
+    fn used_after(
+        &self,
+        prev: Option<DyadPtr>,
+        gives: &Cell,
+        next: Option<(DyadPtr, usize)>,
+    ) -> bool {
+        next.is_some_and(|(n, at)| {
+            self.boundary_of(n).is_none()
+                && !self.is_closer(n)
+                && self.uses_type(n)
+                && !(n == self.types.dot_ && self.reads_one_form(at, self.gives_type_at_run(gives)))
         }) && !self.takes_the_place(prev, next)
     }
 
@@ -568,9 +577,10 @@ impl<'a> Parser<'a> {
         let waits = loop {
             let Some(n) = at else { break false };
             let id = |h| self.cell_identity(tape.cell_of(h));
-            if one_back.is_some_and(|(_, gives)| gives)
-                && self.used_after(two_back.map(id), Some((id(n), tape.cell_of(n).start)))
-            {
+            let next = || Some((id(n), tape.cell_of(n).start));
+            if one_back.is_some_and(|(h, gives)| {
+                gives && self.used_after(two_back.map(id), tape.cell_of(h), next())
+            }) {
                 break true;
             }
             let gives = tape.may_give_type(n, |c| self.may_give_type_at_run(c));
@@ -607,7 +617,7 @@ impl<'a> Parser<'a> {
             .next_identity()
             .filter(|&n| self.cx.lex_mode.is_none() || !self.is_opener(n))
             .map(|n| (n, self.cx.pos));
-        if !self.used_after(prev, next) {
+        if !self.used_after(prev, cell, next) {
             return Ok(false);
         }
         if tape.segment.running != 0 || !tape.segment.plain || tape.segment.part {

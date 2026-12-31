@@ -367,6 +367,9 @@ pub enum ParseError {
         /// The fully rendered inner report (file:line:col, caret and all).
         rendered: String,
     },
+    /// A member read out of a type known only when the line runs, where that type declares it as
+    /// another type than `type` declares its own; carries the name.
+    MemberOfOtherForm(Box<String>),
     /// A reflection read that does not fit the node's type, an unknown member
     /// on a view, or a read whose honest answer is undefined (a null
     /// constructor slot).
