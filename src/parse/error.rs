@@ -287,6 +287,8 @@ pub enum ParseError {
     /// `p@ = …` through a pointer to a `dyad` place that is not `mut`, or that holds no node of
     /// its own to end, or through an `@dyad`, which points at no place.
     DyadPointeeNotMutable,
+    /// `p@.f = …` through an `@dyad` that is no `@mut dyad`.
+    DyadFieldNotMutable,
     /// A `static` function that writes its value, called on one just made whose type is not `mut`.
     MadeNotMutable,
     /// `x.:lex_rank = …` written outside the scope that declares `x`; carries the name.

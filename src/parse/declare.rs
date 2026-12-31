@@ -320,8 +320,12 @@ impl<'a> Parser<'a> {
             _ => path,
         };
         for &binding in path {
-            // SAFETY: the path holds binding dyads from the store.
+            // SAFETY: the path holds dyads from the store.
             unsafe {
+                // Only an address that grants no write starts a path with a node of its own.
+                if dyad::ty(binding) != self.types.binding_ {
+                    return Err(ParseError::DyadFieldNotMutable);
+                }
                 if !crate::identities::gate::name_has(self.types, binding, self.types.mut_) {
                     return Err(ParseError::NotMutable(Box::new(Binding::spelling(binding))));
                 }
