@@ -739,10 +739,11 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 .map_err(|e| RunError::Parse(Box::new(e)))
         };
         match named_slot(rt, ops)? {
-            Named::Slot(slot, _, declared) => {
+            Named::Slot(slot, k, declared) => {
                 let value =
                     if reads_whole(&*types, declared) { land(rt, declared)? } else { placed };
                 slot.write_unaligned(value);
+                super::run_body::set_owns_values(node_of_slot(slot, k), false);
             }
             // Kept as written until the parse ends (`Parser::settle_type`).
             Named::OfType(_, meta::TypeField::U64, at) => {
@@ -818,7 +819,7 @@ unsafe fn field_of(
 
 /// Where a place of a record kept behind its pointer keeps the record's address, 0 while it holds
 /// none (›`free` and `move` end a name; no drop flag‹ [[R60]]), with the record's type; `None` for
-/// any other value `this` gives.
+/// any other value `this` gives, and for a field that holds no value.
 ///
 /// # Safety
 /// `this` must be a reduced dyad from the store and `owner` a type node.
@@ -834,7 +835,7 @@ unsafe fn behind_place(
     if super::read::place_of(rt.types(), this).is_none() {
         return Ok(None);
     }
-    super::pointer::place_addr(rt, this).map(|slot| Some((slot.cast(), t)))
+    Ok(super::pointer::held_place_addr(rt, this)?.map(|slot| (slot.cast(), t)))
 }
 
 /// [`field_of`] for a write: a place of a record kept behind its pointer that holds none yet takes
@@ -1005,38 +1006,103 @@ unsafe fn slot_in(rt: &Runtime, field: Field) -> Result<(*mut DyadPtr, usize), R
     }
 }
 
-/// Where a pointer field `read` reaches keeps its eight bytes: a plain record's own bytes, or
-/// the value of the node a slot holds; `None` while the slot is unwritten or the record is not
-/// there.
+/// Where the value a node's slot holds for a field of type `ty` lies: the slot, where a value of
+/// `ty` is a node's address, else the bytes of the node of `ty` it holds. `None` where it holds no
+/// value: it is unwritten, or keeps the operand a parse put there, a node of another type (›A field
+/// is filled at run, per evaluation; its type decides how the operand is used‹ [[R193]]).
 ///
 /// # Safety
-/// `read` must be a node `is_field_read` accepts, of a pointer field.
-pub(crate) unsafe fn pointer_bytes(
-    rt: &mut Runtime,
-    read: DyadPtr,
-) -> Result<Option<*mut u8>, RunError> {
-    let (owner, name) = (owner_of(rt.types(), read), field_binding_of(rt.types(), read));
-    Ok(match field_if_held(rt, dyad::value(read) as *const DyadPtr, owner, name)? {
-        None => None,
-        Some(Field::Bytes(bytes, ..)) => Some(bytes),
-        Some(Field::Slot(slot, _)) => (!(*slot).is_null()).then(|| dyad::value(*slot)),
-    })
+/// `slot` must be a field slot of a live node, `ty` the field's declared type.
+pub(crate) unsafe fn value_in(types: &Core, slot: *mut DyadPtr, ty: DyadPtr) -> Option<*mut u8> {
+    let under = super::read::type_under(types, ty)?;
+    let by_address = matches!(place_layout(types, under), Some((Read::Container(_), _)));
+    if by_address && !meta::is_node_valued(under) {
+        return Some(slot.cast());
+    }
+    let held = slot.read_unaligned();
+    if held.is_null() {
+        return None;
+    }
+    let held_ty = dyad::ty(held);
+    if held_ty != ty && super::read::type_under(types, held_ty) != Some(under) {
+        return None;
+    }
+    Some(if by_address { slot.cast() } else { dyad::value(held) })
 }
 
-/// Where the field `read` reaches lies: a node's slot, the node pointer it holds, or a plain
-/// record's bytes.
+/// A node of `ty` holding the value `taken`, as [`super::assign::take`] gives it for `carry`: what
+/// a slot holds for a field whose value is no node's address.
+///
+/// # Safety
+/// `ty` must be a type node from the store whose values move as `carry`, `taken` one of them.
+unsafe fn holding(store: &mut Store, ty: DyadPtr, carry: Carry, taken: i64) -> DyadPtr {
+    match carry {
+        Carry::Word(_) => store.alloc_blob(ty, &taken.to_ne_bytes()[..carry.width()]),
+        Carry::Bytes(width) => {
+            store.alloc_blob(ty, std::slice::from_raw_parts(taken as usize as *const u8, width))
+        }
+    }
+}
+
+/// The node whose field `k` lies in `slot`.
+///
+/// # Safety
+/// `slot` must be slot `k` of a live node.
+unsafe fn node_of_slot(slot: *mut DyadPtr, k: usize) -> DyadPtr {
+    dyad::of_value(slot.sub(k).cast())
+}
+
+/// Whether a write of a field of `ty` writes the node its slot holds: a value that moves as bytes
+/// or has an end is held by a node no other slot holds. A number's or a plain pointer's node may
+/// be a copy's too, so its write makes a new one: stand-in for #1275.
+///
+/// # Safety
+/// `ty` must be a type node from the store whose values move as `carry`.
+unsafe fn written_in_place(types: &Core, ty: DyadPtr, carry: Carry) -> bool {
+    matches!(carry, Carry::Bytes(_)) || teardown_of_type(types, ty) != Teardown::Nothing
+}
+
+/// Gives each slot of `node` whose field is [`written_in_place`] a node of its own, where it
+/// holds a value another node may hold too: a default, an operand a parse put there, or what the
+/// node was copied with.
+///
+/// # Safety
+/// `node` must be a node of a type a Logos `parse` or `run` builds, with [`empty_node`]'s words,
+/// each slot null or holding what [`value_in`] asks for: a node, or the address that is the value.
+pub(crate) unsafe fn own_values(store: &mut Store, types: &Core, node: DyadPtr) {
+    if super::run_body::owns_values(node) {
+        return;
+    }
+    let slots = dyad::value(node) as *mut DyadPtr;
+    for (k, (_, ty)) in super::copy::fields(dyad::ty(node)).enumerate() {
+        let slot = slots.add(k);
+        let Some(carry) = carry_of(types, ty).filter(|&c| written_in_place(types, ty, c)) else {
+            continue;
+        };
+        if let Some(at) = value_in(types, slot, ty).filter(|&at| at != slot.cast()) {
+            *slot = store.alloc_blob(ty, std::slice::from_raw_parts(at, carry.width()));
+        }
+    }
+    super::run_body::set_owns_values(node, true);
+}
+
+/// Where the field `read` reaches lies: in a plain record's bytes, or where [`value_in`] finds the
+/// value a node's slot holds, the slot itself where it holds none.
 ///
 /// # Safety
 /// `read` must be a node `is_field_read` accepts.
 pub(crate) unsafe fn field_addr(rt: &mut Runtime, read: DyadPtr) -> Result<*mut u8, RunError> {
     let (owner, name) = (owner_of(rt.types(), read), field_binding_of(rt.types(), read));
     Ok(match field_of(rt, dyad::value(read) as *const DyadPtr, owner, name)? {
-        Field::Slot(slot, _) => slot as *mut u8,
+        Field::Slot(slot, _) => {
+            let ty = super::read::output_type(rt.types(), read);
+            value_in(rt.types(), slot, ty).unwrap_or(slot.cast())
+        }
         Field::Bytes(bytes, ..) => bytes,
     })
 }
 
-/// [`field_addr`], `None` where the record the field lies in is not there: its place holds none.
+/// [`field_addr`], `None` where the field holds no value or lies in a record that is not there.
 ///
 /// # Safety
 /// As [`field_addr`].
@@ -1045,10 +1111,13 @@ pub(crate) unsafe fn held_field_addr(
     read: DyadPtr,
 ) -> Result<Option<*mut u8>, RunError> {
     let (owner, name) = (owner_of(rt.types(), read), field_binding_of(rt.types(), read));
-    Ok(field_if_held(rt, dyad::value(read) as *const DyadPtr, owner, name)?.map(|f| match f {
-        Field::Slot(slot, _) => slot as *mut u8,
-        Field::Bytes(bytes, ..) => bytes,
-    }))
+    Ok(match field_if_held(rt, dyad::value(read) as *const DyadPtr, owner, name)? {
+        None => None,
+        Some(Field::Bytes(bytes, ..)) => Some(bytes),
+        Some(Field::Slot(slot, _)) => {
+            value_in(rt.types(), slot, super::read::output_type(rt.types(), read))
+        }
+    })
 }
 
 /// Placed, a field of the parse's own node that its `parse` filled is the node the field holds
@@ -1240,32 +1309,33 @@ unsafe extern "C" fn compiled_load(ctx: *mut crate::run::Context, read: DyadPtr,
     crate::run::interpret_step(ctx, |rt| load(rt, read, this as usize as DyadPtr))
 }
 
-/// Into a plain record's bytes, the value itself. Into a slot, a number or pointer as a fresh
-/// node of the field's type holding it, the way a literal holds its own; a value moved by its
-/// bytes as the right side's node, which a read of the field takes it from. The right side runs
-/// before the field is reached (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), so one that
-/// replaces the node a `dyad` the path goes through holds is written into the node held then.
+/// Into a plain record's bytes, the value itself, and into the node a slot holds for its value, so
+/// an address of it stays valid (›Writing a value writes in place; the dyad keeps its address‹
+/// [[R99]]); into a slot that holds no value, or one [`written_in_place`] leaves out, a new node of
+/// the field's type holding it, the way a literal holds its own. The right side runs before the
+/// field is reached (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), so one that replaces
+/// the node a `dyad` the path goes through holds is written into the node held then.
 fn run_store(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: as `run_load`; the type operand is a type node a whole value of which moves.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (value, ty, owner) = (*ops.add(2), *ops.add(3), *ops.add(4));
         let carry = carry_of(rt.types(), ty).ok_or(RunError::NoLayout(ty))?;
-        // A value moved by its bytes into a node's slot is its node, which runs nothing here.
-        if matches!(carry, Carry::Bytes(_)) && !is_plain(owner) {
-            match field_to_write(rt, ops, owner, *ops.add(5))? {
-                Field::Bytes(addr, ..) => {
-                    super::assign::put(carry, addr, super::assign::take(rt, carry, value)?);
-                }
-                Field::Slot(slot, _) => *slot = value,
-            }
-            return Ok(0);
-        }
         super::drop_model::store_over(rt, carry, value, |rt, taken| {
             match field_to_write(rt, ops, owner, *ops.add(5))? {
                 Field::Bytes(addr, ..) => super::assign::put(carry, addr, taken),
-                Field::Slot(slot, _) => {
-                    *slot = rt.store().alloc_blob(ty, &taken.to_ne_bytes()[..carry.width()]);
+                Field::Slot(slot, k) => {
+                    let types: *const Core = rt.types();
+                    let held = if written_in_place(&*types, ty, carry) {
+                        own_values(rt.store(), &*types, node_of_slot(slot, k));
+                        value_in(&*types, slot, ty)
+                    } else {
+                        None
+                    };
+                    match held {
+                        Some(at) => super::assign::put(carry, at, taken),
+                        None => *slot = holding(rt.store(), ty, carry, taken),
+                    }
                 }
             }
             Ok(0)
@@ -1492,7 +1562,8 @@ unsafe extern "C" fn compiled_copy(ctx: *mut crate::run::Context, template: Dyad
     copy_of((*crate::run::runtime_of(ctx)).store(), template) as i64
 }
 
-/// The slots are copied, never the nodes they hold: a field write replaces its slot.
+/// The slots are copied, never the nodes they hold: a field write replaces its slot, or gives the
+/// copy nodes of its own first ([`own_values`]).
 ///
 /// # Safety
 /// `template` must be a node `run_logos_ctor` minted, `[field…]` and the words
@@ -1518,8 +1589,8 @@ pub(crate) fn build_pack(
     node(store, types.this.pack, types.this.pack_leaf, &[ty, places], ty)
 }
 
-/// A number or pointer is held as a node of its type, as a field write stores it; any other
-/// value is the address the slot holds.
+/// A value a run hands over as itself or as its bytes' address is held as a node of its type, as
+/// a field write stores it; one that is a node's address is what the slot holds.
 ///
 /// # Safety
 /// `ty` must be a record type from the store; `places` its run's parameters in field order,
@@ -1531,17 +1602,17 @@ unsafe fn pack_of(
     places: &[DyadPtr],
     bits: &[i64],
 ) -> DyadPtr {
-    use super::read::{place_layout, Read};
     let mut slots: Vec<DyadPtr> = places
         .iter()
         .zip(bits)
         .map(|(&place, &b)| {
             let pty = types.type_of(place);
-            match (!pty.is_null()).then(|| place_layout(types, pty)).flatten() {
-                Some((Read::Scalar(_) | Read::Pointer(_), width)) => {
-                    store.alloc_blob(pty, &b.to_ne_bytes()[..width])
-                }
-                _ => b as DyadPtr,
+            if pty.is_null() || matches!(place_layout(types, pty), Some((Read::Container(_), _))) {
+                return b as DyadPtr;
+            }
+            match carry_of(types, pty) {
+                Some(carry) => holding(store, pty, carry, b),
+                None => b as DyadPtr,
             }
         })
         .collect();
