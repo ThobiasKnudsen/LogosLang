@@ -319,6 +319,7 @@ u := type ( a := i64, s := pub static fn () -> i64 ( a ) ), t := type ( n := pub
 q := type ( element_type := static type i32, v := i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = (alloc 1 of tape[0].element_type 9).value, tape.is_constructed[0] = true ) ), q
 
 ! a line that needs a type known only when it runs
+# `d@:type` of a place that holds a dyad cannot be read yet: stand-in for #1277.
 d := mut dyad, d = 5, d
 d := mut dyad, d = i64 5, d + 1
 d := mut dyad, d = i64 5, e := d, d = i64 6, e
@@ -332,9 +333,11 @@ x := array i32 [1, 2, 3], d := mut dyad (i32 2), d
 d := mut dyad, d = i64 5, p := &d, e := dyad p, e
 
 ! error.not_a_position: reading has started already, or it was given no position
+# `scope` names the type whose `parse_on` reads a `(`, so it runs where no `(` stands.
 t := type scope, t == scope
 
 ! expected a `(` here
+# The signature `fn` built has no turn of its own, so nothing takes the `(` after it. So too in the last one.
 fn () -> bool ( x := mut direction right, x = left, x == left )
 
 ! `n` is not in scope here
