@@ -182,23 +182,46 @@ pub(crate) enum GivenBy {
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn given_by(types: &Core, node: DyadPtr) -> GivenBy {
-    let mut value = super::gate::value_under(node);
-    let by_address = if super::flow::passes_value(types, value) {
-        let mut every = true;
-        let flow = super::flow::walk(types, &mut value, &mut |slot: *mut DyadPtr| {
-            // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
-            every &= unsafe { pointed_through(types, super::gate::value_under(*slot)) }.is_some();
-            Ok(())
-        });
-        every && flow.is_ok_and(|flow| flow.gives)
-    } else {
-        pointed_through(types, value).is_some()
-    };
-    if by_address {
+    let mut every = true;
+    each_given(types, node, &mut |pointer| every &= pointer.is_some());
+    if every {
         GivenBy::Address
     } else {
         GivenBy::Place
     }
+}
+
+/// Whether what `node` gives is only read, some path through a block or an `if` ending in a read
+/// through an `@dyad` that is no `@mut dyad` (›A pointer points at a gated type: `&a` of a
+/// `mut i32` is `@ mut i32`, and `mut` before a pointer gates the pointer itself‹ [[R382]]).
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn only_read(types: &Core, node: DyadPtr) -> bool {
+    let mut only_read = false;
+    each_given(types, node, &mut |pointer| {
+        // SAFETY: the pointer of a read through is a reduced dyad from the store.
+        only_read |= pointer.is_some_and(|p| unsafe { !super::pointer::writes_where(types, p) });
+    });
+    only_read
+}
+
+/// Tells `each` what every path through `node` reads its value through, `None` for a value no
+/// address gives.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn each_given(types: &Core, node: DyadPtr, each: &mut dyn FnMut(Option<DyadPtr>)) {
+    let mut value = super::gate::value_under(node);
+    if !super::flow::passes_value(types, value) {
+        return each(pointed_through(types, value));
+    }
+    // A walk fails only where `each` does, and this one never does.
+    let _ = super::flow::walk(types, &mut value, &mut |slot: *mut DyadPtr| {
+        // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
+        each(unsafe { pointed_through(types, super::gate::value_under(*slot)) });
+        Ok(())
+    });
 }
 
 fn run_pointed(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

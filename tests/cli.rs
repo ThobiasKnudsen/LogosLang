@@ -44514,6 +44514,17 @@ fn an_address_of_a_dyad_name_reads_what_the_name_holds() {
             "i64 i64 6 i64\n",
         ),
         ("k = pt (3, 4), j := mut dyad ?, j = e@, j.px = 9, print «{k.px} {j.px}»", "9 9\n"),
+        (
+            "k = i64 5, j := mut dyad ?, j = e@, i := mut i64 0, \
+             while j:type == i64 ( i = i + 1, if i == 2 ( k = f64 1.0 ) ), print «{i}»",
+            "2\n",
+        ),
+        // An `if` with one place among its arms gives what a place holds.
+        (
+            "k = vec i32 [7, 8], a := made_row(&word, &first, &void), c := mut false, \
+             t := dyad (if c (a@) else (k)), print «{t.size}»",
+            "2\n",
+        ),
     ];
     let cases: Vec<_> = rows.iter().map(|&(body, want)| (program(body), want)).collect();
     assert_runs_on_any_heap(&cases);
@@ -44529,7 +44540,7 @@ fn an_address_of_a_dyad_name_reads_what_the_name_holds() {
         ("k = i64 5, k = e@, print «{k:type}»", at_run),
         ("k = i64 5, k = e@, print «{e@:type}»", at_run),
         // An `@dyad` carries no `mut`, so nothing is written through it (›An access along a path
-        // needs every binding on the path to grant it‹ [[R122]]).
+        // needs every gate on the path to grant it‹ [[R122]]).
         ("k = pt (3, 4), e@.px = 9", no_write),
         ("k = pt (3, 4), w := fn (d := @dyad) -> void ( d@.px = 9 ), w(e)", no_write),
     ] {
@@ -44537,6 +44548,88 @@ fn an_address_of_a_dyad_name_reads_what_the_name_holds() {
         assert_eq!((code, &*stdout), (Some(1), ""), "{body}: stderr: {stderr}");
         assert!(stderr.contains(says), "{body}: stderr: {stderr}");
     }
+}
+
+/// A place that holds the name of another reads as the last of them, however many there are, and
+/// one that leads back to itself is refused (›A `dyad ?` place is transparent: a placeholder for a
+/// new node of any type‹ [[R293]]).
+#[test]
+fn a_chain_of_dyad_names_reads_as_its_last() {
+    let (types, _) = ADDRESS_OF_A_NAME.split_once(", line = here").expect("the types come first");
+    let program = |count: usize, body: &str| {
+        let names: Vec<_> = (0..count).map(|i| format!("k{i} := mut dyad ?")).collect();
+        let addresses: Vec<_> = (0..count)
+            .map(|i| {
+                format!(
+                    "line = here.scope.dyads[{i}], at.as_place = &line, e{i} := at.as_row@@.name"
+                )
+            })
+            .collect();
+        format!("{}, {types}, {}, {body}", names.join(", "), addresses.join(", "))
+    };
+    let chain = "k0 = i64 5, k1 = e0@, k2 = e1@, k3 = e2@, print «{k3 + 1} {k3:type} {k3:gives}»";
+    assert_runs_on_any_heap(&[(program(4, chain), "6 i64 i64\n")]);
+    for (read, says) in
+        [("k1:type", "known only when the program runs"), ("k1 + 1", "takes numbers")]
+    {
+        let ring = format!("k0 = e2@, k1 = e0@, k2 = e1@, print «{{{read}}}»");
+        let (code, _, stderr) = run_line(&program(3, &ring));
+        assert_eq!(code, Some(1), "{read}: {stderr}");
+        assert!(stderr.contains(says), "{read}: {stderr}");
+    }
+}
+
+/// A `while` condition over a name that holds a type is read on every pass (›A call stays a call in
+/// a condition, and `while` reads as `if`‹ [[R266]]).
+#[test]
+fn a_while_reads_the_type_a_name_holds_on_every_pass() {
+    let program = |condition: &str, last: &str| {
+        format!(
+            "k := mut dyad ?, k = i32, i := mut i64 0, \
+             while {condition} ( i = i + 1, print «{{i}} {{k:type}}», if i == 2 ( k = {last} ) ), \
+             print «end»"
+        )
+    };
+    assert_runs_on_any_heap(&[
+        (program("k:type == type", "i64 4"), "1 type\n2 type\nend\n"),
+        (program("k.size_bytes == 4", "i64"), "1 type\n2 type\nend\n"),
+    ]);
+}
+
+/// A field a parse or a constructor writes takes the dyad an address reaches (›A `dyad ?` place is transparent: a placeholder for a new node of any
+/// type‹ [[R293]]).
+#[test]
+fn a_dyad_field_takes_the_dyad_an_address_reaches() {
+    let mut rows = Vec::new();
+    for (kind, rank) in [("word", "94.0"), ("bag", "92.0")] {
+        let defs = format!("{NODES_BY_ADDRESS}, a := made_row(&{kind}, &first, &void)");
+        for side in ["a@", "dyad (a@)", "dyad (e@)"] {
+            let program = format!(
+                "{defs}, m := type ( lhs := pub mut dyad, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( \
+                     e := a, tape[0].type = m, tape[0].lhs = {side}, tape.is_constructed[0] = true \
+                 ) ), y := (m), print «{{y.lhs.parse_rank}} {{y.lhs:type == {kind}}}»"
+            );
+            rows.push((program, format!("{rank} true\n")));
+        }
+    }
+    let held = "h := type ( f := pub mut dyad ), y := mut h (a@), print «{y.f:type == bag}»";
+    let made = "a := made_row(&bag, &first, &void)";
+    rows.push((format!("{NODES_BY_ADDRESS}, {made}, {held}"), "true\n".to_string()));
+    let rows: Vec<_> = rows.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&rows);
+
+    // A word is no number, whatever its first field holds.
+    let (code, stdout, stderr) = run_line(&format!(
+        "{NODES_BY_ADDRESS}, num := type ( kind := pub @dyad, n := pub mut i64 ), \
+         number := type ( \
+             as_dyad := offset 0 pub mut @dyad, as_row := offset 0 pub mut @mut num \
+         ), \
+         five := mut number, five.as_row = (alloc 1 of mut num (&i64, 5)).value, \
+         a := made_row(&word, five.as_dyad, &void), x := mut i64 0, x = a@, print «{{x}}»"
+    ));
+    assert_eq!((code, &*stdout), (Some(1), ""), "{stderr}");
+    assert!(stderr.contains("these types do not match"), "{stderr}");
 }
 
 /// A field is written through an `@mut dyad` and read through an `@dyad`, whichever name the
@@ -44574,6 +44667,42 @@ fn a_field_is_written_through_the_address_of_a_dyad_that_is_mut() {
     }
     rows.push((first(pairs[0], "p := &k, p@.in = 9, print «{k.in}»"), "9\n"));
     assert_runs_on_any_heap(&rows);
+}
+
+/// Each arm of an `if`, and the last line of a block, grants a write by its own address (›An access
+/// along a path needs every gate on the path to grant it‹ [[R122]]).
+#[test]
+fn a_field_written_through_an_if_asks_the_address_in_each_arm() {
+    let names = ADDRESS_OF_A_NAME
+        .replace("name := pub @dyad", "name := pub @mut dyad")
+        .replace("dyads[0]", "dyads[1]");
+    let program = |first: &str, second: &str, written: &str, call: &str| {
+        format!(
+            "pair := type ( n := pub mut i32 ), k := mut pair (3), j := mut pair (5), {names}, \
+             line = here.scope.dyads[2], at.as_place = &line, e1 := at.as_row@@.name, \
+             w := fn (d := {first}, e := {second}, c := bool) -> void ( {written}.n = 9 ), \
+             w(e, e1, {call}), print «{{k.n}} {{j.n}}»"
+        )
+    };
+    let (writes, reads) = ("@mut dyad", "@dyad");
+    let (one, block) = ("(if c (d@) else (e@))", "( q := 1, d@ )");
+    let nested = "(if c ( if c (d@) else (e@) ) else (e@))";
+    assert_runs_on_any_heap(&[
+        (program(writes, writes, one, "true"), "9 5\n"),
+        (program(writes, writes, one, "false"), "3 9\n"),
+        (program(writes, writes, nested, "true"), "9 5\n"),
+        (program(writes, reads, block, "true"), "9 5\n"),
+    ]);
+    for (first, second, written) in [
+        (writes, reads, one),
+        (reads, writes, one),
+        (writes, reads, nested),
+        (reads, writes, block),
+    ] {
+        let (code, _, stderr) = run_line(&program(first, second, written, "true"));
+        assert_eq!(code, Some(1), "{first}, {second}, {written}: {stderr}");
+        assert!(stderr.contains("where `p` is an `@mut dyad`"), "{written}: {stderr}");
+    }
 }
 
 /// Of a node a program made with `alloc`, a field is written through the pointer to its row. A name

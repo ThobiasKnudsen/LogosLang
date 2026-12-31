@@ -1155,7 +1155,7 @@ impl<'a> Parser<'a> {
             if self.in_pass_order() && self.is_dyad_place(operand) {
                 self.run_first(tape, at)?;
                 let read = self.read_place(at, operand, operand)?;
-                self.cx.each_pass_read |= read.0 != operand && self.cx.each_pass;
+                self.cx.each_pass_read |= self.cx.each_pass;
                 return Ok(read);
             }
             let runs = matches!(read::read_kind(types, operand), read::Read::Executable(_));

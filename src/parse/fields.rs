@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::dyad;
-use crate::identities::dyad_place::{given_by, pointed_through, GivenBy};
+use crate::identities::dyad_place::only_read;
 use crate::identities::tape::{NodeMember, TypeRead};
 
 /// A word `:` finds with: `x:type` is `type.of(x)` (›`:` is the finder: `x:word` is
@@ -1691,26 +1691,17 @@ impl<'a> Parser<'a> {
 
     /// The bindings a write into the field `binding` of `left` must be granted by: the path
     /// `left` was reached by, or the name it is, then the field (›An access along a path needs
-    /// every binding on the path to grant it‹ [[R122]]). A dereference's cell is reached by
-    /// nothing and is no name, so a path read through `p@` starts at the `@`: of an `@dyad` that
-    /// is no `@mut dyad`, that node comes first, which grants no write (›A pointer points at a
-    /// gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a pointer gates the
-    /// pointer itself‹ [[R382]]).
+    /// every gate on the path to grant it‹ [[R122]]). A dereference's cell is reached by
+    /// nothing and is no name, so a path read through `p@` starts at the `@`, and holds that node
+    /// first only where it grants no write ([`only_read`]).
     fn field_path(&self, left: &Cell, binding: DyadPtr) -> Vec<DyadPtr> {
         let mut path = self.path_of(left);
         if path.is_empty() && !self.cx.member_root.is_null() {
             path.push(self.cx.member_root);
         } else if path.is_empty() {
             let base = left.path_node(self.types);
-            // SAFETY: a cell's dyad is null or a reduced dyad from the store, and so is the
-            // pointer it is read through.
-            let refuses = unsafe {
-                !base.is_null()
-                    && given_by(self.types, base) == GivenBy::Address
-                    && !pointed_through(self.types, crate::identities::gate::value_under(base))
-                        .is_some_and(|p| crate::identities::pointer::writes_where(self.types, p))
-            };
-            if refuses {
+            // SAFETY: a cell's dyad is null or a reduced dyad from the store.
+            if !base.is_null() && unsafe { only_read(self.types, base) } {
                 path.push(base);
             }
         }

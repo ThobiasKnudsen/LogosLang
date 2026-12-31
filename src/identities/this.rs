@@ -1452,8 +1452,7 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             let value = if is_plain(owner) {
                 value
             } else {
-                let by = super::dyad_place::given_by(rt.types(), *ops.add(2));
-                super::dyad_place::keep(rt, value, by)?
+                super::dyad_place::keep(rt, value, super::dyad_place::GivenBy::Place)?
             };
             let (slot, k) = if binding.is_null() {
                 let line = receiver(rt, *ops, owner)?;
