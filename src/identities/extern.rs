@@ -59,6 +59,7 @@ const EXPORTED: &[Exported] = &[
     exported!("logos_lex_next", lex::next, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_scope_opens", parse_tape::scope_opens, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_scope_line", parse_tape::scope_line, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_side_word", parse_tape::side_word, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_scope_ends", parse_tape::scope_ends, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_scope_leaves", parse_tape::scope_leaves, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_parse_word", parse_tape::parse_word, EFFECT_RUNS | EFFECT_UNSEEN),
