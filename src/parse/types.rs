@@ -1824,7 +1824,7 @@ impl<'a> Parser<'a> {
     fn read_body_line(&mut self, binding: DyadPtr) -> Result<Settled, ParseError> {
         self.note_cuts();
         let outer_member = self.cx.member_fn_depth.replace(self.cx.frames.len());
-        let settled = self.read_declared(binding).and_then(|read| self.settle_declared(read));
+        let settled = self.read_declared(binding, None).and_then(|read| self.settle_declared(read));
         self.cx.member_fn_depth = outer_member;
         settled
     }
