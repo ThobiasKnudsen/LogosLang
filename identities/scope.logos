@@ -19,6 +19,50 @@ source_text := pub type (
     origin := pub text_view
 ),
 
+# The words that have their turn one after another: those of one `parse_rank` and one `associativity`, `right` before
+# `left`. `first` and `last` are the places they stand between, both `VOID_INDEX` where there are none.
+turns := pub type (
+    rank := pub mut f64,
+    side := pub mut direction,
+    first := pub mut i32,
+    last := pub mut i32,
+
+    none := static pub fn () -> turns ( return turns (0, left, parse_tape.VOID_INDEX, parse_tape.VOID_INDEX) ),
+    is_none := static pub fn () -> bool ( return first == parse_tape.VOID_INDEX ),
+    comes_before := static pub fn (other := turns) -> bool (
+        if is_none() ( return false ),
+        if (other.is_none()) or rank > other.rank ( return true ),
+        return rank == other.rank and side == right and other.side == left
+    )
+),
+
+# How far the turns of one stretch of a line have come. A word of the stretch may build another stretch in its turn.
+turns_walk := pub type (
+    now := pub mut turns,
+    # whether every word has had its turn, and the brackets that wake have theirs
+    wakes := pub mut bool,
+    # the first and the last place written before the last turn
+    changed := pub mut i32,
+    changed_to := pub mut i32,
+
+    start := static pub fn (lines := @mut parse_tape) -> turns_walk (
+        return turns_walk (turns.none(), false, lines@.changed, lines@.changed_to)
+    ),
+    # The word at `k` has its turn, and what it writes is told apart from what was written before.
+    gives_turn := static pub fn (lines := @mut parse_tape, k := i32) -> void (
+        end(lines),
+        changed = lines@.changed,
+        changed_to = lines@.changed_to,
+        lines@.changed = k,
+        lines@.changed_to = k
+    ),
+    # To the stretch around it, all that was written here is what one turn wrote.
+    end := static pub fn (lines := @mut parse_tape) -> void (
+        if changed < lines@.changed ( lines@.changed = changed ),
+        if changed_to > lines@.changed_to ( lines@.changed_to = changed_to )
+    )
+),
+
 scope := pub type (
     # the finished lines first, then the line being read
     dyads := pub mut parse_tape,
@@ -67,6 +111,8 @@ scope := pub type (
     # Builds every word from the line's first one up to the `,` or the `)` that ends it, and gives the place of that.
     _build_to_end := static fn (lines := @mut parse_tape) -> i32! (
         line := parse_tape_view (lines, 0),
+        walk := mut (turns_walk.start(lines)),
+        defer walk.end(lines),
         i := mut (lines@.first()),
         while not (lines@.ends_line_at(i)) (
             if i == parse_tape.VOID_INDEX
@@ -74,7 +120,7 @@ scope := pub type (
             turn := _turn_at(lines, i),
             if turn != parse_tape.VOID_INDEX (
                 word := parse_tape_view (lines, turn),
-                lines@.changed = turn,
+                walk.gives_turn(lines, turn),
                 try word.parse_word(),
                 # Another word may have its turn now wherever the `parse` wrote, its own place included. The search
                 # starts there, since from the line's start each word would cost the whole line.
@@ -85,11 +131,11 @@ scope := pub type (
                 i = lines@.index_of(i, 1)
             )
         ),
-        k := mut (try unparsed_highest_rank(line, lines@.first(), i)),
+        k := mut (try unparsed_highest_rank(line, lines@.first(), i, &walk)),
         while k != parse_tape.VOID_INDEX (
             word := parse_tape_view (lines, k),
             try word.parse_word(),
-            k = try unparsed_highest_rank(line, lines@.first(), i)
+            k = try unparsed_highest_rank(line, lines@.first(), i, &walk)
         ),
         return i
     ),
@@ -114,31 +160,74 @@ scope := pub type (
     ),
     # The word from `start` up to `end` whose turn it is: the highest `parse_rank`, and of several with that rank the
     # last one that groups `right`, or else the first. `VOID_INDEX` when every word is parsed.
-    unparsed_highest_rank := static fn (tape:=parse_tape_view, start:=i32, end:=i32) -> i32! (
-        best := mut parse_tape.VOID_INDEX,
-        best_rank := mut f64 0,
-        k := mut start,
-        while k != end (
-            if not (tape.tape@.is_parsed_at(k)) (
-                d := tape.tape@.get(k, 0),
-                if not (parse_tape_view.has_parse(d)) (
-                    # A word has put a value in its own place, or in that of one that waited for its turn.
-                    word := parse_tape_view (tape.tape, k),
-                    try word.stand_alone()
-                ) else (
-                    rank := parse_tape_view.rank(d),
-                    if best == parse_tape.VOID_INDEX or rank > best_rank (
-                        best = k,
-                        best_rank = rank
-                    ) else if rank == best_rank (
-                        if (d@.associativity == right) ( best = k )
-                    )
+    # It goes on from the last turn: only where that wrote can a word stand that is not known of.
+    unparsed_highest_rank := static fn (tape:=parse_tape_view, start:=i32, end:=i32, walk:=@mut turns_walk) -> i32! (
+        lines := tape.tape,
+        now := walk@.now,
+        begins := (now.is_none()) and not walk@.wakes,
+        from := if begins or lines@.changed < start ( start ) else ( lines@.changed ),
+        to := if begins ( end ) else ( lines@.changed_to ),
+        best := mut (turns.none()),
+        k := mut from,
+        while k != end and k <= to (
+            try _look_at(lines, k, &best),
+            k = lines@.index_of(k, 1)
+        ),
+        if not (now.is_none()) (
+            if now.side == right (
+                k = lines@.index_of(from, -1),
+                while (now.comes_before(best)) and k >= now.first (
+                    try _look_at(lines, k, &best),
+                    k = lines@.index_of(k, -1)
+                )
+            ) else (
+                while (now.comes_before(best)) and k != end and k <= now.last (
+                    try _look_at(lines, k, &best),
+                    k = lines@.index_of(k, 1)
                 )
             ),
-            k = tape.tape@.index_of(k, 1)
+            if (now.comes_before(best)) (
+                # All of them have had their turn. The whole stretch says which come next.
+                walk@.now = turns.none(),
+                return try unparsed_highest_rank(tape, start, end, walk)
+            )
         ),
-        if best == parse_tape.VOID_INDEX ( return try _wake_bracket(tape.tape, start, end) ),
-        return best
+        if (best.is_none()) (
+            k = try _wake_bracket(lines, from, end),
+            walk@.wakes = k != parse_tape.VOID_INDEX,
+            if k == parse_tape.VOID_INDEX ( return k )
+        ) else (
+            k = if best.side == right ( best.last ) else ( best.first ),
+            # One that a `parse` put there comes before those whose turns go on, which wait.
+            if walk@.wakes or ((best.comes_before(now)) and not begins) ( return k ),
+            if not begins (
+                if now.first < best.first ( best.first = now.first ),
+                if now.last > best.last ( best.last = now.last )
+            ),
+            walk@.now = best
+        ),
+        walk@.gives_turn(lines, k),
+        return k
+    ),
+    # Counts the word at `k` among `best` where its turn comes no later than theirs.
+    _look_at := static fn (tape := @mut parse_tape, k := i32, best := @mut turns) -> void! (
+        if not (tape@.is_parsed_at(k)) (
+            d := tape@.get(k, 0),
+            if not (parse_tape_view.has_parse(d)) (
+                # A word has put a value in its own place, or in that of one that waited for its turn.
+                word := parse_tape_view (tape, k),
+                try word.stand_alone()
+            ) else (
+                rank := parse_tape_view.rank(d),
+                if (best@.is_none()) or rank >= best@.rank (
+                    side := if d@.associativity == right ( right ) else ( left ),
+                    found := turns (rank, side, k, k),
+                    if (found.comes_before(best@)) (
+                        best@ = found
+                    ) else if found.side == best@.side ( best@.last = k )
+                )
+            )
+        )
     ),
     # A bracket that no word took and that has a word after it stands for its value, whose `parse` has its turn: the
     # first such one from `start` up to `end`, else `VOID_INDEX`.
