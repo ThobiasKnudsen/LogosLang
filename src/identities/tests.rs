@@ -2054,7 +2054,7 @@ fn type_logos_alone_lays_out_a_type() {
             .into_iter()
             .flat_map(|body| at_top_and_on_both_tiers(pair, body))
             .collect();
-    let roomy = ("stop := start + f.rhs:type.size_bytes", "stop := start + 16");
+    let roomy = ("stop := start + f.rhs:gives.size_bytes", "stop := start + 16");
     for (edits, size, bits) in [(&[][..], 2, 8), (&[roomy][..], 32, 128)] {
         let got = after_start_file(type_logos_with(edits), &programs);
         let want = [size, bits, 69].into_iter().flat_map(|v| [v; 3]).map(Ok).collect();
@@ -5265,16 +5265,31 @@ fn run_in_pass(src: &str) -> i64 {
 
 /// [`run_in_pass`], or the error that stopped the program.
 fn run_in_pass_result(src: &str) -> Result<i64, ParseError> {
+    run_read(src, false).map(|(value, _)| value)
+}
+
+/// [`run_in_pass`] of a program in a section of its own, as `main` reads one: without it, the
+/// program's names count as the start's.
+fn run_in_section(src: &str) -> i64 {
+    run_read(src, true).unwrap().0
+}
+
+/// The program's value, and how many bytes the store then holds.
+fn run_read(src: &str, in_section: bool) -> Result<(i64, usize), ParseError> {
     let (mut store, mut trie, core) = new_core();
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
+    if in_section {
+        // SAFETY: the root scope is a scope node from the store.
+        unsafe { scopes.open_new(&mut store, core.scope) };
+    }
     let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
     p.read_lines(crate::parse::LinesEnd::TextEnd)?;
     let (node, bits) = p.finish()?.expect("the program gives a value");
     // SAFETY: `node` is the line that gave the program its value, `bits` that value.
     let value = unsafe { rational::as_number(&core, node, bits) };
     p.end_tail()?;
-    Ok(value)
+    Ok((value, store.stats().total_bytes()))
 }
 
 /// Runs `f` on the work stack, as `main` runs every program: a deep recursion then meets
@@ -9139,6 +9154,343 @@ fn a_parse_that_writes_each_line_has_them_read_in_step_with_them() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a line
+/// that waits in a default is asked against the calls around the place its value is made, whatever
+/// number of other places make one. Each run on a thread of its own.
+#[test]
+fn a_default_that_waits_is_asked_against_the_calls_around_its_place() {
+    let program = |lines: usize| {
+        let made: String =
+            (0..lines).map(|i| format!("n{i} := kn(b, ( w := u, w.z )), ")).collect();
+        format!(
+            "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ) ), \
+             b := mut bag (4), c := mut bag (5), \
+             t := type ( y := pub mut i32, end := static pub fn () -> i32 ( c = bag (7), 1 ) ), \
+             v := mut dyad (i32 1), v = t (1), g := fn (x := dyad) -> i32 ( x.end() ), \
+             kn := fn (q := bag, n := i32) -> i32 ( q.x + n ), u := type ( z := pub i32 g(v) ), \
+             {made}n0"
+        )
+    };
+    let [few, many] = [10, 80].map(|lines| {
+        let src = program(lines);
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 5, "{src}");
+            crate::parse::USES_ASKED.with(|n| n.get())
+        })
+    });
+    assert!(few > 0 && many <= 8 * few, "{few} uses asked at 10 lines, {many} at 80");
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// default is asked once what it does, and lines of it that do the same are one thing it does, as
+/// are defaults of one type that do the same, so a place that makes a value with them or reads a
+/// field of it costs the same whatever number there is. Each run on a thread of its own.
+#[test]
+fn a_default_is_asked_once_what_it_does() {
+    let program = |lines: usize, fields: usize, places: usize| {
+        let lines = "m = m + k, m = g(o.s), m = g(a[0]), m = g(p@), \
+                     q = bag (7), o.s = bag (7), a[0] = bag (7), "
+            .repeat(lines);
+        let default = format!("pub i32 (( m := mut i32 0, q := mut bag (0), {lines}1 ))");
+        let defaults: String = (0..fields).map(|i| format!("z{i} := {default}, ")).collect();
+        let bare = " + z0".repeat(places);
+        let made: String = (0..places)
+            .map(|i| format!("x{i} := t 3, s = ( w := t 3, 1 ), s = ( w := t, 1 ), s = v.z0, "))
+            .collect();
+        format!(
+            "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 99 ) ), \
+             pt := type ( s := pub mut bag, free := static pub fn () -> void ( s.free() ) ), \
+             o := mut pt, o.s = bag (2), a := mut vec mut bag [bag (3)], k := mut i32 1, \
+             b := mut bag (4), p := &b, g := fn (q := bag) -> i32 ( q.x ), \
+             t := type ( n := pub i32, {defaults}\
+             get := static pub fn () -> i32 ( z0{bare} ), parse_rank := static pub 60, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = t, \
+             tape[0].n = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             v := t 3, s := mut i32 0, {made}i32 1"
+        )
+    };
+    let steps = |src: String| {
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 1, "{src}");
+            super::default::DEFAULT_STEPS.with(|n| n.get())
+        })
+    };
+    let [few, lines, fields] = [(2, 1), (12, 1), (2, 6)].map(|(lines, fields)| {
+        let [once, often] = [1, 11].map(|places| steps(program(lines, fields, places)));
+        often - once
+    });
+    assert!(few > 0);
+    assert_eq!(few, lines, "ten more places, of a default of 14 lines and of one of 84");
+    assert_eq!(few, fields, "ten more places, of a type of one such default and of one of six");
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a chain of `else if` does is asked of each arm once, where a name at the top level takes its
+/// value and where a field starts as it. Each run on a thread of its own.
+#[test]
+fn what_a_chain_of_else_if_does_is_asked_of_each_arm_once() {
+    for place in ["w := {}, w", "t := type ( z := pub i32 ( {} ) ), w := t, w.z"] {
+        let [few, many] = [50, 400].map(|arms| {
+            let chain = format!("{}( i32 1 )", "if k == 0 ( i32 1 ) else ".repeat(arms));
+            let src = format!("k := mut i32 1, {}", place.replace("{}", &chain));
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                super::drop_model::MOVED_OUT_VISITS.with(|n| n.get())
+            })
+        });
+        let shown = format!("{place}: {few} visits at 50 arms, {many} at 400");
+        assert!(many - few <= 128 * (400 - 50), "{shown}");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// each arm of an `else if` chain gives is asked a bounded number of times where the arms make
+/// values that own something, whoever takes the chain's value and whether an arm waits. Each run
+/// on a thread of its own.
+#[test]
+fn what_a_chain_of_else_if_makes_is_asked_of_each_arm_once() {
+    let start = "t := mut type i32, k := mut i32 1, \
+                 bag := type ( n := pub mut i32, free := static pub fn () -> void ( n = 9 ) )";
+    let given = "h := fn () -> bag ( {} ), z := h(), z.n";
+    let default = "u := type ( z := pub {}, free := static pub fn () -> void ( z.free() ) ), \
+                   v := u, v.z.n";
+    let programs = [
+        (given, "bag(i32 1)"),
+        (given, "bag(t 1)"),
+        ("z := mut {}, z.n", "bag(i32 1)"),
+        (default, "bag(i32 1)"),
+    ];
+    for (place, arm) in programs {
+        let [few, many] = [50, 400].map(|arms| {
+            let chain =
+                format!("{}( bag(i32 1) )", format!("if k == 0 ( {arm} ) else ").repeat(arms));
+            let src = format!("{start}, {}", place.replace("{}", &chain));
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                super::drop_model::TEARDOWNS_ASKED.with(|n| n.get())
+            })
+        });
+        let shown = format!("{place}, {arm}: {few} asked at 50 arms, {many} at 400");
+        assert!(few > 0 && many - few <= 128 * (400 - 50), "{shown}");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a type's defaults do is noted once for all the fields of that type. Each run on a thread of its
+/// own.
+#[test]
+fn what_a_types_defaults_do_is_noted_once_for_its_fields() {
+    let [few, many] = [10, 50].map(|fields| {
+        let names: String = (0..50).map(|i| format!("k{i} := mut i32 1, ")).collect();
+        let defaults: String = (0..50).map(|i| format!("a{i} := pub i32 k{i}, ")).collect();
+        let fields: String = (0..fields).map(|i| format!("f{i} := pub t, ")).collect();
+        let src = format!("{names}t := type ( {defaults}), u := type ( {fields}), v := u, v.f0.a0");
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 1, "{src}");
+            super::default::DEFAULT_STEPS.with(|n| n.get())
+        })
+    });
+    assert!(few > 0 && many - few <= 8 * (50 - 10), "{few} noted at 10 fields, {many} at 50");
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a type's default does is told once to a default that makes values of it, whatever number, and
+/// what stays inside a default is told to no code that runs it. Each run on a thread of its own.
+#[test]
+fn what_a_default_does_is_told_once_and_only_what_leaves_it() {
+    let own = "m{} := mut i32 1, ";
+    let ends = "b{} := mut bag (1), b{} = bag (2), ";
+    let function = "g{} := fn () -> i32 ( m + 1 ), m = g{}(), ";
+    let outside = "r{} := k{}, ";
+    let made = "x{} := t0, ";
+    let in_default = "u := type ( y := pub i32 (( {}1 )) ), w := u, w.y";
+    let in_function = "f := fn () -> i32 ( {}1 ), f()";
+    // A line that makes a value reads each name its default reads.
+    let read_by_each = 16;
+    let cases = [
+        (own, made, in_default, 9),
+        (own, made, in_function, 9),
+        (own, "t{next} := type ( y := pub i32 (( a := t{}, a.y )) ), ", "{}w := t{last}, w.y", 9),
+        (ends, made, in_default, 9),
+        (function, made, in_default, 9),
+        (function, made, in_function, 9),
+        (outside, made, in_default, read_by_each),
+    ];
+    for (line, made, place, times_few) in cases {
+        let [few, many] = [10, 80].map(|times| {
+            let each = |text: &str| -> String {
+                let nth = |i: usize| text.replace("{next}", &(i + 1).to_string());
+                (0..times).map(|i| nth(i).replace("{}", &i.to_string())).collect()
+            };
+            let src = format!(
+                "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 9 ) ), \
+                 {}t0 := type ( y := pub i32 (( m := mut i32 1, {}1 )) ), {}",
+                each("k{} := mut i32 1, "),
+                each(line),
+                place.replace("{}", &each(made)).replace("{last}", &times.to_string()),
+            );
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                super::default::DEFAULT_STEPS.with(|n| n.get())
+            })
+        });
+        let shown = format!("{line}{made}{place}: {few} steps at 10, {many} at 80");
+        assert!(few > 0 && many <= times_few * few, "{shown}");
+    }
+}
+
+/// What this thread looked at so far for what the defaults of the values it made do: nodes of a
+/// default, things one does, names and facts.
+fn looked_at_for_defaults() -> usize {
+    super::default::DEFAULT_STEPS.with(|n| n.get())
+        + crate::parse::NAMES_CHECKED.with(|n| n.get())
+        + crate::parse::FACT_STEPS.with(|n| n.get())
+}
+
+/// What is looked at ([`looked_at_for_defaults`]) to read what `program` gives for 20 and for 80 of
+/// each thing, past what is for none of them. `program` is given what repeats a text, with its
+/// number for each `{}`. Each run on a thread of its own.
+fn looked_at(program: impl Fn(&dyn Fn(&str) -> String) -> String) -> [usize; 2] {
+    let [none, few, many] = [0, 20, 80].map(|times| {
+        let src = program(&|text| (0..times).map(|i| text.replace("{}", &i.to_string())).collect());
+        on_work_stack(move || {
+            assert_eq!(run_in_section(&src), 1, "{src}");
+            looked_at_for_defaults()
+        })
+    });
+    [few - none, many - none]
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: the
+/// names that the functions a default calls read are joined once for all its values, whether the
+/// functions only read or write too.
+#[test]
+fn what_the_functions_of_a_default_read_is_joined_once_for_its_values() {
+    for place in ["{}", "f := fn () -> i32 ( {}1 ), z := f(), "] {
+        for does in ["", "w = 1, "] {
+            let [few, many] = looked_at(|each| {
+                format!(
+                    "w := mut i32 0, {}s := fn () -> i32 ( {}0 ), {}t := type ( y := pub i32 ({}1) ), \
+                     {}v := t, v.y",
+                    each("k{} := mut i32 0, "),
+                    each("k{} + "),
+                    each(&format!("g{{}} := fn () -> i32 ( {does}s() ), ")),
+                    each("g{}() + "),
+                    place.replace("{}", &each("x{} := t, ")),
+                )
+            });
+            // Four times the values look at four times the names, and not through four times the
+            // functions.
+            assert!(few > 0 && many <= 10 * few, "{place} {does}: {few} for 20, {many} for 80");
+        }
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// the defaults a node still holds do is joined once for all nodes that hold them all, and by
+/// halves they share for nodes that each hold all but another one.
+#[test]
+fn what_the_defaults_a_node_holds_do_is_joined_once_for_its_type() {
+    // A node made from `200` fills no field, and each other node one.
+    for operand in ["200", "{}"] {
+        for does in ["", "w = 1, "] {
+            let [few, many] = looked_at(|each| {
+                format!(
+                    "w := mut i32 0, {}s := fn () -> i32 ( {}0 ), {}t := type ( n := pub i32, \
+                     {}parse_rank := static pub 60, \
+                     parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = t, \
+                     tape[0].n = tape[1], {}tape.is_constructed[0] = true, tape.remove(1) ) ), {}1",
+                    each("k{} := mut i32 0, "),
+                    each("k{} + "),
+                    each(&format!("g{{}} := fn () -> i32 ( {does}s() ), ")),
+                    each("y{} := pub mut i32 g{}(), "),
+                    each("if tape[0].n == {} ( tape[0].y{} = i32 9 ), "),
+                    each(&format!("x{{}} := t {operand}, ")),
+                )
+            });
+            assert!(few > 0 && many <= 14 * few, "t {operand} {does}: {few} for 20, {many} for 80");
+        }
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a default's function does is listed once for types that each make two of the one before, not once
+/// for each path to it, and the store grows with the types. Each run on a thread of its own.
+#[test]
+fn what_a_default_does_is_listed_once_whatever_paths_lead_to_it() {
+    for (does, default) in [
+        ("s := static mut i32 1, s", "h()"),
+        ("m", "h()"),
+        ("m", "m"),
+        ("m = 1, 1", "h()"),
+        ("b = bag (2), 1", "h()"),
+        ("g(& b), 1", "h()"),
+    ] {
+        let [none, few, many] = [0, 8, 16].map(|levels| {
+            let types: String = (1..=levels)
+                .map(|i| {
+                    let makes = |w: &str| format!("{w} := pub i32 (( {w} := t{}, {w}.a ))", i - 1);
+                    format!("t{i} := type ( {}, {} ), ", makes("a"), makes("b"))
+                })
+                .collect();
+            let src = format!(
+                "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 9 ) ), \
+                 b := mut bag (1), m := mut i32 1, g := fn (v := @ mut bag) -> void ( v@ = bag (3) ), \
+                 h := fn () -> i32 ( {does} ), t0 := type ( a := pub i32 {default} ), {types}\
+                 f := fn () -> i32 ( v := t{levels}, 1 ), i32 1"
+            );
+            on_work_stack(move || {
+                let (value, bytes) = run_read(&src, true).unwrap();
+                assert_eq!(value, 1, "{src}");
+                [looked_at_for_defaults(), bytes]
+            })
+        });
+        for (i, what) in ["steps", "bytes"].into_iter().enumerate() {
+            let [few, many] = [few[i] - none[i], many[i] - none[i]];
+            let shown = format!("{default}, {does}: {few} {what} for 8 types, {many} for 16");
+            assert!(few > 0 && many <= 3 * few, "{shown}");
+        }
+    }
+}
+
+/// Defaults that only read names only read them together too, each once, so a value made with them
+/// asks for nothing but those names.
+#[test]
+fn defaults_that_only_read_names_do_no_more_together() {
+    use super::default::Outside;
+    let (_store, _, core) = new_core();
+    let [a, b] = [core.bool_, core.void_];
+    let reads = |names: &[DyadPtr]| {
+        std::rc::Rc::new(Outside { names: names.to_vec(), ..Outside::default() })
+    };
+    let both = Outside::of_all([reads(&[a]), reads(&[a, b])].into_iter());
+    assert!(both.only_reads());
+    assert_eq!(both.names, [a, b]);
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a field owns is asked without going over the other fields of its record, where a value of it is
+/// made. Each run on a thread of its own.
+#[test]
+fn what_a_field_owns_is_asked_of_that_field_alone() {
+    let bag = "bag := type ( x := pub i32, free := static pub fn () -> void ( ) )";
+    for last in ["i32 1", "bag (1)", "mut dyad i32 1"] {
+        let [few, many] = [50, 400].map(|names| {
+            let each = |value: &str, name: &str| -> String {
+                (0..names).map(|i| format!("{name}{i} := pub {value}, ")).collect()
+            };
+            let (plain, last) = (each("i32 1", "a"), each(last, "b"));
+            let src = format!("{bag}, w := {{ {plain}{last}c := pub i32 1 }}, w.c");
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                super::drop_model::TEARDOWNS_ASKED.with(|n| n.get())
+            })
+        });
+        let shown = format!("{last}: {few} asked at 50 names, {many} at 400");
+        assert!(few > 0 && many - few <= 128 * (400 - 50), "{shown}");
+    }
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
 /// a type starts with is kept, so a chain of types that each hold two of the one before goes over
 /// each type's fields once, whatever number of paths lead to it, and a pass of a loop over none.
@@ -10623,7 +10975,7 @@ fn the_tape_written_in_logos_answers_the_written_cases() {
 #[test]
 fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
     // One link each way is what a tape takes that is not told otherwise.
-    let started = "t := mut (parse_tape.empty()),\n\
+    let started = "t := mut parse_tape,\n\
          at := mut node,\n\
          try at.set_position(text_number(«1 2 3 4»), 0),\n\
          try t.start(at),\n\
@@ -10807,7 +11159,7 @@ fn the_tape_written_in_logos_reads_a_line_and_says_what_it_refuses() {
         ),
     ];
     // `1 , 2`: from each side of the `,` each read of a view gives what stands past an end, however far it goes.
-    let around = "t := mut (parse_tape.empty()),\n\
+    let around = "t := mut parse_tape,\n\
         at := mut node,\n\
         try at.set_position(text_number(«1 , 2»), 0),\n\
         try t.start(at),\n\

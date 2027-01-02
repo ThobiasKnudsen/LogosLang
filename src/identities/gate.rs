@@ -697,7 +697,7 @@ unsafe fn give_marks(
     if dyad::ty(value) == types.marks_at_run {
         return grown_marks(store, types, bits, gates, value);
     }
-    let held = super::type_value::is_row(types, value);
+    let held = !is_value(value) && super::type_value::stands_for_type(types, value);
     let identity = super::type_identity_of(types, value);
     let (under, own, is_type) = match value_parts(value) {
         Some((v, own)) => (v, own, false),
@@ -1282,7 +1282,7 @@ pub(crate) fn mark(
     // SAFETY: `inner` is a reduced dyad.
     let names_type = unsafe { super::read::output_type(types, inner) } == types.type_;
     // SAFETY: as above.
-    let held = unsafe { super::type_value::holds_type(types, inner) };
+    let held = unsafe { super::type_value::stands_for_type(types, inner) };
     let inner = if names_type && !held { p.held_type_or(inner) } else { inner };
     // Over a node a path reached, the word marks the node itself, read each time the line runs,
     // and the value it gives carries the marks written here (›Reading a path runs nothing‹

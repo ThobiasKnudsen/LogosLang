@@ -255,6 +255,7 @@ impl<'a> Parser<'a> {
         self.run_first(tape, at)?;
         let held = crate::identities::tape::held_now(&mut self.rt, lhs).map_err(ParseError::Run)?;
         self.cx.each_pass_read |= self.cx.each_pass;
+        self.note_read_now();
         self.path_starts_at(self.types.tape.parsing_tape);
         Ok(Some(self.path_operand(held)))
     }
@@ -468,6 +469,9 @@ impl<'a> Parser<'a> {
                     self.check_receiver_write(left, member)?;
                     let output = crate::identities::read::output_type(types, value);
                     let writes = fn_receiver(f) & RECEIVER_WRITES != 0 || self.is_unfinished(f);
+                    if writes {
+                        crate::identities::slots::writes_into(types, value);
+                    }
                     if writes && crate::identities::this::receives_block(types, value) {
                         let block =
                             crate::identities::this::build_block(self.rt.store, types, value);
@@ -560,6 +564,9 @@ impl<'a> Parser<'a> {
             )
         }
         .map_err(ParseError::Run)?;
+        if !in_parse {
+            self.use_read_default(node, this, owner, index)?;
+        }
         // A `dyad` field a check narrowed reads as a number of the type it was checked against, as
         // a tape cell does (›A tape read checked against a number type reads as that number‹
         // [[R229]]).
@@ -581,6 +588,28 @@ impl<'a> Parser<'a> {
             ),
             _ => node,
         })
+    }
+
+    /// `read`, a read of the field `at` of `value`, a value of `t`, runs the field's default where
+    /// that value is a node that still holds it.
+    fn use_read_default(
+        &mut self,
+        read: DyadPtr,
+        value: DyadPtr,
+        t: DyadPtr,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        use crate::identities::start;
+        // SAFETY: `read` is a field read just built from the others.
+        unsafe {
+            if dyad::ty(read) != self.types.this.load {
+                return Ok(());
+            }
+            match start::read_outside(&self.rt.store.starts, self.types, value, t, at) {
+                Some(outside) => self.use_outside(read, &outside),
+                None => Ok(()),
+            }
+        }
     }
 
     /// A field of a node reached by path, itself reached (DESIGN ›The dyad's
@@ -659,8 +688,10 @@ impl<'a> Parser<'a> {
             Word::Gives => Ok((self.find_type(lhs, reached, left, TypeRead::Gives)?, 0)),
             Word::Attributes => {
                 // A type is its own relation node; anything else is handed as it is stored, its
-                // marks kept, which `.` sees through.
+                // marks kept, which `.` sees through, a marked type a path reached among them.
+                let stored = left.reached.node;
                 let node = match reached {
+                    _ if gate::is_value(stored) => stored,
                     Some(node) => node,
                     None => match self.type_known_now(lhs) {
                         Ok(t) => t,
@@ -1018,6 +1049,7 @@ impl<'a> Parser<'a> {
             let null = std::ptr::null_mut();
             let node = this::build_field_read(self.rt.store, types, from, k, ty, binding, null, t)
                 .map_err(ParseError::Run)?;
+            self.use_read_default(node, types.through(lhs), t, i)?;
             return Ok(Some((node, 0)));
         }
         let Some(member) = self.static_member_read(t, name)? else {
@@ -1803,6 +1835,7 @@ impl<'a> Parser<'a> {
             Some(c) => (!c.constructed).then(|| self.cell_identity(c)),
             None => self.next_identity(),
         };
+        let follows = next;
         let (writes, dotted) = (
             !finds && plain && next == Some(self.types.assign),
             plain && next == Some(self.types.dot_),
@@ -1866,12 +1899,17 @@ impl<'a> Parser<'a> {
         }
         self.cx.member_root = named;
         self.cx.member_path.clear();
+        let names_type = finds && self.is_field_type(tape, left.start, follows);
         // A member of a `dyad` value is the member of the node it holds, `:type` included, and a
         // record a `dyad` place holds is reached through the place each time the line runs, so
         // it is written in place (›A `dyad ?` place is transparent: a placeholder for a new node
         // of any type‹ [[R293]]). A place read through to nothing stands as `lhs`.
         // SAFETY: `place` and `lhs` are reduced dyads off the tape.
-        let read = unsafe { self.reached_through(tape, place, lhs) };
+        let mut through = |p: &mut Self| unsafe { p.reached_through(tape, place, lhs) };
+        let read = match names_type {
+            true => self.read_field_type(through),
+            false => through(self),
+        };
         // SAFETY: the value read through is a reduced dyad off the tape or a node.
         let read = read.and_then(|read| unsafe {
             // `type` and `gives` find a tape node's type, which is the cell's, never the node's.
@@ -2993,10 +3031,7 @@ impl<'a> Parser<'a> {
         // A `dyad` field of the parse's own node has the type of the node it holds, read when
         // the constructor runs (›A `dyad ?` place is transparent: a placeholder for a new node
         // of any type‹ [[R293]]).
-        if this::is_field_read(types, lhs) {
-            if !this::is_fill(types, lhs) {
-                return Err(ParseError::BadReflectRead);
-            }
+        if this::is_field_read(types, lhs) && this::is_fill(types, lhs) {
             let declared = crate::identities::hole::type_in(
                 Binding::read(this::field_binding_of(types, lhs)).dyad,
             );

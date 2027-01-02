@@ -106,7 +106,7 @@ unsafe fn in_started(store: &mut Store, types: &Core, t: DyadPtr, first: &First)
     match first {
         First::Nothing => Waits::All,
         First::Default(..) | First::EmptyMap => Waits::Nothing,
-        First::Node { t, held } => in_new_node(store, types, *t, held),
+        First::Node { t, held, .. } => in_new_node(store, types, *t, held),
         First::Record { .. } => in_new(store, types, t),
     }
 }
@@ -141,16 +141,11 @@ unsafe fn in_new_record(store: &mut Store, types: &Core, t: DyadPtr, parts: &[Pa
     for (&field, part) in fields.iter().zip(parts) {
         waits.push(in_started(store, types, hole::type_in(field), &part.start.first));
     }
-    let mut by_byte: Vec<usize> = (0..parts.len()).collect();
-    by_byte.sort_by_key(|&k| parts[k].byte);
     let mut fill = Fill::new(store, types);
-    for (i, &first) in by_byte.iter().enumerate() {
-        let end = parts[first].byte + parts[first].length;
-        for &next in by_byte[i + 1..].iter().take_while(|&&k| parts[k].byte < end) {
-            for (k, by) in [(first, next), (next, first)] {
-                let write = Write::start_of(&parts[by]).seen_from(parts[k].byte);
-                waits[k] = fill.after(hole::type_in(fields[k]), waits[k], write);
-            }
+    for (one, other) in start::on_shared_bytes(parts) {
+        for (k, by) in [(one, other), (other, one)] {
+            let write = Write::start_of(&parts[by]).seen_from(parts[k].byte);
+            waits[k] = fill.after(hole::type_in(fields[k]), waits[k], write);
         }
     }
     fill.each_field(t, Waits::All, |_, field, _| waits[field.index])
@@ -232,7 +227,7 @@ impl<'a> Fill<'a> {
         }
         let parts: Option<&[Part]> = match write.start.map(|start| &start.first) {
             None | Some(First::Default(..) | First::EmptyMap) => None,
-            Some(First::Record { behind: None, parts }) => Some(parts),
+            Some(First::Record { behind: false, parts, .. }) => Some(parts),
             // No byte of the place is a default's: what is written lies behind a pointer.
             Some(First::Nothing | First::Node { .. } | First::Record { .. }) => return waits,
         };

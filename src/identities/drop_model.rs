@@ -1106,7 +1106,7 @@ unsafe fn end_as(rt: &mut Runtime, teardown: Teardown, this: i64) -> Result<bool
 }
 
 /// A new block for a record of `t` kept behind its pointer, its bytes zeroed: the value `t (…)`
-/// makes, a copy, or a field write into a place that held none.
+/// makes, a copy, what `v := t` starts with, or a field write into a place that held none.
 ///
 /// # Safety
 /// `t` must be a record type [`teardown_of_type`] answers [`Teardown::Behind`]; the block is freed
@@ -1615,6 +1615,22 @@ pub(crate) unsafe fn moved_place(types: &Core, value: DyadPtr) -> Option<DyadPtr
         .then(|| *(dyad::value(value) as *const DyadPtr).add(TEARDOWN_PLACE))
 }
 
+/// What `node` ends when it is a `free` or writes over what a place holds: the operand it takes that
+/// place by, and the type of the value there, which is that of the one it takes.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn memory_ended(types: &Core, node: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
+    let ty = dyad::ty(node);
+    let place = meta::place_slot_of(ty)?;
+    let taken = meta::takes_of(ty).always;
+    let operands = dyad::value(node) as *const DyadPtr;
+    (taken != 0).then(|| {
+        let value = *operands.add(taken.trailing_zeros() as usize);
+        (*operands.add(place), super::read::output_type(types, value))
+    })
+}
+
 /// A later REPL line moved or freed the name the item holds: the session's end frees it no
 /// more.
 ///
@@ -1880,7 +1896,7 @@ unsafe fn makes_past(
     taken: bool,
     past: &mut Past<'_>,
 ) -> Vec<DyadPtr> {
-    let known = std::cell::RefCell::default();
+    let known = Known::default();
     let taken = if taken { Fate::Moved } else { Fate::Not };
     let (mut made, mut moved) = (Vec::new(), std::collections::HashSet::new());
     let mut seen = std::collections::HashSet::new();
@@ -1897,14 +1913,14 @@ unsafe fn makes_past(
         past.more |= super::dyad_place::read_at_run(types, read);
         past.more |= dyad::ty(read) == types.waiting.line;
         let handed = moved_out_via(types, at, Reach::Once(&known), &mut |_, _| {});
-        if let (Handed::Moved(_), Fate::Not | Fate::Moved) = (handed, ran.taken) {
-            if teardown_of_type(types, held_type(types, at)) != Teardown::Nothing {
-                let maker = crate::binding::maker(types, at);
-                if ran.taken == Fate::Not {
-                    made.push(maker);
-                } else {
-                    moved.insert(maker);
-                }
+        if let Handed::Moved(_) = handed {
+            let maker = crate::binding::maker(types, at);
+            if ran.taken == Fate::Moved {
+                moved.insert(maker);
+            } else if ran.taken == Fate::Not
+                && teardown_of_type(types, held_type(types, at)) != Teardown::Nothing
+            {
+                made.push(maker);
             }
         }
         let moves = matches!(handed, Handed::Moved(_));
@@ -2101,9 +2117,13 @@ enum Reach<'k> {
     Every,
     /// Up to a closed block that keeps where its value moves out.
     Kept,
-    /// As `Kept`, and up to each node read before, whose answer is here, by its address.
-    Once(&'k std::cell::RefCell<std::collections::HashMap<DyadPtr, Handed>>),
+    /// As `Kept`, and up to each node read before, whose answer is here.
+    Once(&'k Known),
 }
+
+/// What each node read so far hands on, by its address.
+#[derive(Default)]
+pub(crate) struct Known(std::cell::RefCell<std::collections::HashMap<DyadPtr, Handed>>);
 
 #[cfg(test)]
 thread_local! {
@@ -2112,6 +2132,9 @@ thread_local! {
         const { std::cell::Cell::new(0) };
     /// How many nodes [`makes`] read on this thread.
     pub(crate) static MAKES_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread asked what ends a value of a type ([`teardown_of_type`]).
+    pub(crate) static TEARDOWNS_ASKED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// What `node` hands on when it runs, `visit` given each node it reads on the way, as far as
@@ -2136,7 +2159,7 @@ unsafe fn moved_out_via(
             return moved.map_or_else(|| not_moved(types, node), Handed::Moved);
         }
     }
-    let Reach::Once(known) = reach else {
+    let Reach::Once(Known(known)) = reach else {
         return moved_out_at(types, node, reach, visit);
     };
     let found = known.borrow().get(&node).copied();
@@ -2256,7 +2279,7 @@ pub(crate) unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<
 /// What ends a value beyond its bytes: a type's answer, [`teardown_of_type`], and a value's, which
 /// is its type's where it is made or moved there, [`teardown_of`] (›Holding is decided at the
 /// binding site, parameters included‹ [[R61]]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Teardown {
     /// A borrow, or a value whose type fills no `free`.
     Nothing,
@@ -2300,20 +2323,24 @@ pub(crate) unsafe fn kept_parts(
     t: DyadPtr,
     at: Option<*const u8>,
 ) -> Option<Vec<(DyadPtr, DyadPtr)>> {
-    let every = || super::copy::fields(t).collect::<Vec<_>>();
-    if super::instance::keeps_scope(types, t) {
-        return Some(every());
-    }
-    if !super::union::is_union(types, t) {
+    if !keeps_parts(types, t) {
         return None;
     }
-    let parts = every();
+    let parts: Vec<_> = super::copy::fields(t).collect();
     Some(match at {
-        None => parts,
-        Some(at) => {
+        Some(at) if super::union::is_union(types, t) => {
             super::union::held(at).and_then(|k| parts.get(k).copied()).into_iter().collect()
         }
+        _ => parts,
     })
+}
+
+/// Whether a value of `t` ends itself what the parts [`kept_parts`] gives own.
+///
+/// # Safety
+/// `t` must be null or a type node from the store.
+pub(crate) unsafe fn keeps_parts(types: &Core, t: DyadPtr) -> bool {
+    super::instance::keeps_scope(types, t) || super::union::is_union(types, t)
 }
 
 /// # Safety
@@ -2325,6 +2352,37 @@ pub(crate) unsafe fn teardown_of(types: &Core, value: DyadPtr) -> Teardown {
     teardown_of_type(types, super::read::output_type(types, value))
 }
 
+/// What ends the value `value` itself makes: nothing for what a bracket gives, which its lines
+/// made, and a name they read may have ended with it.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+pub(crate) unsafe fn made_end(types: &Core, value: DyadPtr) -> Teardown {
+    made_end_via(types, value, Reach::Kept)
+}
+
+/// [`made_end`] asked of the nodes of one value, each read once (›Reading a program takes time in
+/// step with its size; no walk runs once per path‹ [[R170]]).
+///
+/// # Safety
+/// As [`made_end`]; `known` must hold only what this gave it of nodes nothing wrote since.
+pub(crate) unsafe fn made_end_once(types: &Core, value: DyadPtr, known: &Known) -> Teardown {
+    made_end_via(types, value, Reach::Once(known))
+}
+
+/// # Safety
+/// As [`made_end`].
+unsafe fn made_end_via(types: &Core, value: DyadPtr, reach: Reach<'_>) -> Teardown {
+    if dyad::ty(crate::binding::maker(types, value)) == types.scope {
+        return Teardown::Nothing;
+    }
+    match moved_out_via(types, value, reach, &mut |_, _| {}) {
+        // Its maker is of its type, which an `if` would read off its arms.
+        Handed::Moved(by) => teardown_of_type(types, super::read::output_type(types, by)),
+        Handed::Nothing | Handed::Lent => Teardown::Nothing,
+    }
+}
+
 /// What ends a value of type `t`, read off the type alone: the one answer every identity that
 /// ends a value, holds one or moves one asks (›A value's teardown runs where its life ends; the
 /// ending identity reads the type's `free` slot‹ [[R57]]).
@@ -2332,6 +2390,8 @@ pub(crate) unsafe fn teardown_of(types: &Core, value: DyadPtr) -> Teardown {
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
+    #[cfg(test)]
+    TEARDOWNS_ASKED.with(|n| n.set(n.get() + 1));
     if t.is_null() {
         return Teardown::Nothing;
     }
@@ -2342,8 +2402,9 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
     if let Some(pointee) = owning_pointee(t) {
         return Teardown::Block(pointee);
     }
-    let parts = kept_parts(types, t, None).unwrap_or_default();
-    if parts.iter().any(|&(_, part)| teardown_of_type(types, part) != Teardown::Nothing) {
+    // SAFETY: a part's type is a type node from the store.
+    let ends = |(_, part)| unsafe { teardown_of_type(types, part) } != Teardown::Nothing;
+    if keeps_parts(types, t) && super::copy::fields(t).any(ends) {
         return Teardown::Parts(t);
     }
     // A record whose node runs is a call, which leaves no value of its own to end.
@@ -2585,6 +2646,21 @@ pub(crate) unsafe fn handed_leaves(types: &Core, node: DyadPtr, leaves: &mut Vec
         Some(ops) => ops.into_iter().for_each(|o| handed_leaves(types, o, leaves)),
         None => leaves.push(node),
     }
+}
+
+/// Each value `value` may hand on, a function where the parse knows it.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+pub(crate) unsafe fn functions_in(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
+    let (mut todo, mut leaves) = (vec![value], Vec::new());
+    while let Some(value) = todo.pop() {
+        match super::group::members(types, value) {
+            Some((_, a, b)) => todo.extend([b, a]),
+            None => handed_leaves(types, value, &mut leaves),
+        }
+    }
+    leaves.into_iter().map(|leaf| types.through(leaf)).collect()
 }
 
 /// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a
@@ -3836,10 +3912,16 @@ mod tests {
                 assert_eq!(run(&src), (1, 0), "{body} {c}");
             }
         }
-        for c in ["", "f.compile(),\n"] {
-            let (e, live) = fault(&format!("{defs}f := fn () -> i32 ( v := mut o, g() ),\n{c}f()"));
-            assert!(matches!(e, RunError::Aborted(_)), "{c}{e:?}");
-            assert_eq!(live, 0, "{c}");
+        let held = "h := type ( a := pub s, b := pub array i32 [1, 2], c := pub vec s [s(1, 2)], y := pub i32 g(), \
+                    free := static pub fn () -> void ( c.free(), b.free(), a.free() ) ),\n\
+                    i := type ( a := pub vec i32 [1], q := pub h, free := static pub fn () -> void ( q.free(), a.free() ) ),\n";
+        for body in ["v := mut o, g()", "v := h, 1", "v := i, 1", "for 0..2 ( v := i ), 1"] {
+            for c in ["", "f.compile(),\n"] {
+                let src = format!("{defs}{held}f := fn () -> i32 ( {body} ),\n{c}f()");
+                let (e, live) = fault(&src);
+                assert!(matches!(e, RunError::Aborted(_)), "{body} {c}{e:?}");
+                assert_eq!(live, 0, "{body} {c}");
+            }
         }
     }
 

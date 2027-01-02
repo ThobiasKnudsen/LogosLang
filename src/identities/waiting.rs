@@ -122,8 +122,8 @@ pub(crate) unsafe fn set_into(types: &Core, node: DyadPtr, into: DyadPtr) {
 
 /// Where `value` ends in a line held for the run, itself, a block's last line or an `if`'s arm,
 /// that line lands its value in `into` when it runs. Whether such a line gives a value is known
-/// only when it runs, so where a value is needed the line that ends the block gives it. Whether
-/// there was one.
+/// only when it runs, so where a value is needed the line that ends the block gives it. A line
+/// that gives a value of a known type gives no `dyad`. Whether there was one.
 ///
 /// # Safety
 /// `value` must be null or a reduced dyad from the store, parsed just now; `into` a type node.
@@ -133,7 +133,9 @@ pub(crate) unsafe fn lands_in(types: &Core, value: DyadPtr, into: DyadPtr) -> bo
     }
     let ty = dyad::ty(value);
     if ty == types.waiting.line {
-        set_into(types, value, into);
+        if into != types.dyad_ || line_parts(value).4.is_null() {
+            set_into(types, value, into);
+        }
         return true;
     }
     if ty == types.scope {

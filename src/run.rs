@@ -203,17 +203,18 @@ impl RunError {
     }
 }
 
-/// A call in flight, or a waiting line, on the stack of what runs it: what such a line, once
-/// parsed, is asked against ([`crate::parse`]). Machine code lists a call only where a waiting line
-/// may run under it.
+/// A call in flight, a waiting line, or a node whose defaults run, on the stack of what runs it: what
+/// such a line, once parsed, is asked against ([`crate::parse`]). Machine code lists a call or a node
+/// only where a waiting line may run under it.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub(crate) struct Running {
     /// The one around it, or null.
     pub(crate) outer: *const Running,
-    /// The function called; null for a waiting line.
+    /// The function called; null for a waiting line, and for a node whose defaults run.
     pub(crate) f: DyadPtr,
-    /// The node of the call or the line; null for a call no node holds.
+    /// The node of the call or the line, or the one whose defaults run; null for a call no node
+    /// holds.
     pub(crate) node: DyadPtr,
 }
 
@@ -1635,13 +1636,23 @@ impl<'a> Runtime<'a> {
         node: DyadPtr,
         dest: Option<*mut u8>,
     ) -> Result<i64, RunError> {
+        let called = f;
         let (f, hidden) = self.function_in(f)?;
         let block = by_copy::block(self.types, f);
         let (mut values, mut filled) = (Vec::new(), 0);
-        let result =
-            self.eval_args(&block, hidden, node, dest, &mut values, &mut filled).and_then(|()| {
-                self.while_running(f, node, |rt| rt.apply_block(f, |_| &block, &values))
-            });
+        let mut read = |rt: &mut Self| {
+            // SAFETY: as this function's.
+            unsafe { rt.eval_args(&block, hidden, node, dest, &mut values, &mut filled) }
+        };
+        // The defaults that a node with a `run` still holds run for the node.
+        let read = if dyad::ty(node) != called && crate::identities::run_body::runs(node) {
+            self.while_running(std::ptr::null_mut(), node, read)
+        } else {
+            read(self)
+        };
+        let result = read.and_then(|()| {
+            self.while_running(f, node, |rt| rt.apply_block(f, |_| &block, &values))
+        });
         // A fault in a later argument or in the callee ends what the call holds as its end would.
         let ended = crate::identities::drop_model::end_held_args(
             self,
@@ -1690,7 +1701,8 @@ impl<'a> Runtime<'a> {
         self.apply_block(f, |types| by_copy::block(types, f), values)
     }
 
-    /// `step`, which runs the call `node` of `f`, or the waiting line `node` where `f` is null.
+    /// `step`, which runs the call `node` of `f`, or where `f` is null the waiting line or the
+    /// defaults of `node`.
     #[inline]
     pub(crate) fn while_running<T>(
         &mut self,

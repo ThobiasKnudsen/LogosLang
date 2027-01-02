@@ -444,6 +444,15 @@ impl<'a> Parser<'a> {
         best.map(|(n, _, construct, id)| (n, construct, id))
     }
 
+    /// Whether the word `id` after a type or a gate word is built after it, as [`Self::next_to_build`]
+    /// picks: by its rank, and by its associativity where the rank is theirs.
+    pub(super) fn built_after_type(&self, id: DyadPtr) -> bool {
+        use crate::identities::meta::prec::ONE_RANK;
+        let rank = self.precedence_of_cell(id);
+        let later = rank < ONE_RANK || rank == ONE_RANK && self.assoc_of_cell(id) == Assoc::Left;
+        later && self.ctor_of(id).is_some()
+    }
+
     /// The words that start before `at` and rank above `above`, built now as the boundary builds
     /// them, for a word of that rank read as it is lexed, which takes the node they leave on its
     /// left. The center stays on that word's cell.
@@ -797,7 +806,11 @@ impl<'a> Parser<'a> {
         discovery: bool,
     ) -> Result<(), ParseError> {
         let parts = self.gated_type_parts(id);
-        let construct: ConstructFn = if self.holds_type_body(parts.0, tape) {
+        let builds_type = parts.0 == self.types.type_ && self.own_bracket(tape).is_some();
+        let field = builds_type && self.names_field_type();
+        // In a body that runs later, the type is built at each reach, whichever parse `type` has
+        // (›A `type (…)` inside a body is built again only where its key is new‹ [[R297]]).
+        let construct: ConstructFn = if builds_type && self.deferred() && !field {
             |p, former, tape| p.hold_type(former, tape)
         } else {
             construct
@@ -818,8 +831,15 @@ impl<'a> Parser<'a> {
         let start = if held.is_ok() && outermost { self.ctor_start(tape) } else { None };
         let at = tape.at(0).map(|c| c.start);
         let outer = self.rt.store.swap_copies(Some(Vec::new()));
-        let built =
-            held.and_then(|()| self.construct_cell(construct, id, parts, logos, tape, discovery));
+        let built = held.and_then(|()| {
+            let mut build =
+                |p: &mut Self| p.construct_cell(construct, id, parts, logos, tape, discovery);
+            if field {
+                self.read_field_type(build)
+            } else {
+                build(self)
+            }
+        });
         let copies = self.rt.store.swap_copies(outer).unwrap_or_default();
         let built = built.and_then(|()| self.check_copies(copies, at));
         tape.segment.running -= 1;
@@ -871,6 +891,7 @@ impl<'a> Parser<'a> {
         // callee, an operator, a keyword alike.
         let name = tape.at(0).map_or(std::ptr::null_mut(), |c| c.binding(self.types));
         self.note_outer_read(name);
+        let read_now = self.cx.open.last().and_then(|open| open.read_now);
         let was = std::mem::replace(&mut self.cx.discovering, discovery);
         let reader = std::mem::replace(&mut self.cx.reader, built_as);
         let asked = self.asked_of_each(construct, id, tape).transpose();
@@ -927,6 +948,13 @@ impl<'a> Parser<'a> {
                 // SAFETY: the node is the one `run_logos_ctor` minted for `id`, or its mint's.
                 let folded = unsafe {
                     let node = cell.value(self.types);
+                    if !crate::identities::this::is_plain(dyad::ty(node)) {
+                        let starts = &self.rt.store.starts;
+                        let outside =
+                            crate::identities::start::held_outside(starts, self.types, node);
+                        self.use_outside(node, &outside)
+                            .map_err(|e| self.fail_at(cell.start, e))?;
+                    }
                     self.resolve_specialization(node, cell.start, &spelling, word)?
                 };
                 if let Some(lit) = folded {
@@ -963,6 +991,7 @@ impl<'a> Parser<'a> {
             if gave && !ran {
                 self.reads_built_box(tape)?;
             }
+            self.leave_field_type(tape, &cell, read_now);
             // A value a gate word read whole has had its turn, and so has a type held as a value.
             // SAFETY: a constructed cell's dyad is null or a node from the store.
             let gated =
@@ -1060,13 +1089,6 @@ impl<'a> Parser<'a> {
     fn is_type_body(&self, tape: &ParsingTape, k: isize, id: DyadPtr) -> bool {
         id == self.types.open_
             && tape.at(k - 1).is_some_and(|word| self.cell_identity(word) == self.types.type_)
-    }
-
-    /// Whether the cell at the center, built as `id`, is `type` with its body right of it in a body
-    /// that runs later, which holds it to build at each reach, whichever parse `type` has (›A
-    /// `type (…)` inside a body is built again only where its key is new‹ [[R297]]).
-    fn holds_type_body(&self, id: DyadPtr, tape: &ParsingTape) -> bool {
-        id == self.types.type_ && self.cx.runtime_depth > 0 && self.own_bracket(tape).is_some()
     }
 
     /// The `( … )` held right of the center, as `type`'s body is a bracket that is the word's own
@@ -1250,7 +1272,7 @@ impl<'a> Parser<'a> {
     /// value, or when its scope or the call that takes it runs. A loop's condition runs on every
     /// pass instead.
     pub(super) fn pend_line(&mut self, item: DyadPtr) {
-        if self.cx.runtime_depth == 0 && !self.cx.each_pass {
+        if !self.deferred() && !self.cx.each_pass {
             let open = self.cx.open.last_mut().expect("the root scope is open");
             open.unrun.push(UnrunLine::new(item, open.lines));
         }
@@ -2140,7 +2162,7 @@ impl<'a> Parser<'a> {
         built.map(|d| d as i64).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
-    fn construct_cells(&mut self, cells: Vec<Cell>) -> Result<DyadPtr, ParseError> {
+    pub(super) fn construct_cells(&mut self, cells: Vec<Cell>) -> Result<DyadPtr, ParseError> {
         // These cells stand on no line: what they run, the node that asked for them runs.
         let depth = self.cx.open.len() - 1;
         let runs = std::mem::take(&mut self.cx.open[depth].runs);

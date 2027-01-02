@@ -749,7 +749,7 @@ impl<'a> Parser<'a> {
                     {
                         return Err(self.fail_at(inner.start, e));
                     }
-                    if self.cx.runtime_depth == 0 && !self.cx.each_pass {
+                    if !self.deferred() && !self.cx.each_pass {
                         let open = self.cx.open.last_mut().expect("the quote's scope is open");
                         open.unrun.push(UnrunLine::new(part, open.lines));
                     }

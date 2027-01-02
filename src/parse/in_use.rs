@@ -119,7 +119,8 @@ enum Does {
 #[derive(Debug, Clone, Copy)]
 struct Deed {
     does: Does,
-    /// The call, or the line that waits for the run, whose run does it; null where neither does.
+    /// The call, the line that waits for the run, or the node whose defaults do it, whose run does
+    /// it; null where none does.
     by: DyadPtr,
 }
 
@@ -185,6 +186,14 @@ impl Lists {
         }
     }
 
+    /// The run of `node` does each deed noted from `from` on, those of the calls it runs too, which
+    /// other nodes share with it.
+    pub(super) fn all_done_by(&mut self, from: usize, node: DyadPtr) {
+        for deed in self.deeds.iter_mut().skip(from) {
+            deed.by = node;
+        }
+    }
+
     /// A list opens with `frames` functions open around it: what [`Self::close`] takes.
     pub(super) fn open(&mut self, frames: usize) -> Option<OpenList> {
         self.open.replace(OpenList { frames, deeds: self.deeds.len() })
@@ -192,6 +201,17 @@ impl Lists {
 
     pub(super) fn close(&mut self, around: Option<OpenList>) {
         self.open = around;
+    }
+
+    /// Code that runs elsewhere is read next, in no list that is open here: what
+    /// [`Self::back_in`] takes.
+    pub(super) fn leave(&mut self) -> (ListsMark, Option<OpenList>) {
+        (self.mark(), self.open(usize::MAX))
+    }
+
+    pub(super) fn back_in(&mut self, (mark, around): (ListsMark, Option<OpenList>)) {
+        self.back_to(mark);
+        self.close(around);
     }
 
     /// The bracket `list`, read, holds `parts`.
@@ -225,12 +245,18 @@ enum By {
     Write { anywhere: bool },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many kept uses were asked on this thread whether a line about to run ends them.
+    pub(crate) static USES_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What a line parsed only when it runs is asked against (›A type known only when the program runs
 /// still works; what needs it is parsed when its line runs‹ [[R377]]).
 #[derive(Default)]
 pub struct KeptUses {
-    /// By the node whose run may end its memory, a call or a line that waits: each use let through
-    /// since what that may end was not known, with the function it names.
+    /// By the node whose run may end its memory, a call, a line that waits or one whose defaults run:
+    /// each use let through since what that may end was not known, with the function it names.
     uses: HashMap<DyadPtr, Vec<Kept>>,
     /// The place each copy read for one stands for. What the value owns, the copy shares.
     places: HashMap<DyadPtr, DyadPtr>,
@@ -401,6 +427,10 @@ unsafe fn parameter_of(f: DyadPtr, name: DyadPtr) -> Option<usize> {
         return None;
     }
     let input = *(dyad::value(f) as *const DyadPtr).add(FN_INPUT);
+    // What a default does takes none ([`Parser::joined`]).
+    if input.is_null() {
+        return None;
+    }
     let names = crate::identities::meta::record_field_bindings_of(input);
     crate::identities::array::items(names).iter().position(|&param| param == name)
 }
@@ -752,8 +782,23 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `place` must be a reduced dyad from the store.
     pub(crate) unsafe fn note_memory_ended(&mut self, place: DyadPtr) {
-        self.note_memory_left(place);
-        let ty = crate::identities::gate::under(output_type(self.types, place));
+        self.note_ended_in(place, output_type(self.types, place), None);
+    }
+
+    /// [`Self::note_memory_ended`] of the place of type `ty` that is `within` or reached from it, by
+    /// `field` where that is known.
+    ///
+    /// # Safety
+    /// `within` must be a reduced dyad from the store, `ty` null or a type node, and `field` a
+    /// field's binding.
+    pub(super) unsafe fn note_ended_in(
+        &mut self,
+        within: DyadPtr,
+        ty: DyadPtr,
+        field: Option<DyadPtr>,
+    ) {
+        self.note_left_in(within, ty, field);
+        let ty = crate::identities::gate::under(ty);
         self.note_end(drop_model::teardown_of_type(self.types, ty));
     }
 
@@ -762,14 +807,23 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `place` must be a reduced dyad from the store.
     pub(crate) unsafe fn note_memory_left(&mut self, place: DyadPtr) {
+        self.note_left_in(place, output_type(self.types, place), None);
+    }
+
+    /// [`Self::note_memory_left`] of the place [`Self::note_ended_in`] names.
+    ///
+    /// # Safety
+    /// As that function's.
+    unsafe fn note_left_in(&mut self, within: DyadPtr, ty: DyadPtr, field: Option<DyadPtr>) {
         if !self.is_heard() {
             return;
         }
-        let ty = crate::identities::gate::under(output_type(self.types, place));
+        let ty = crate::identities::gate::under(ty);
         if drop_model::teardown_of_type(self.types, ty) == drop_model::Teardown::Nothing {
             return;
         }
-        let Holders { roots, last, .. } = self.holders_of(place);
+        let Holders { roots, last, .. } = self.holders_of(within);
+        let last = field.map(LastStep::Field).or(last);
         for root in roots {
             self.note_moves(Moves { root, ty, last });
         }
@@ -821,7 +875,7 @@ impl<'a> Parser<'a> {
         if !self.is_heard() {
             return;
         }
-        for leaf in self.functions_in(value) {
+        for leaf in drop_model::functions_in(self.types, value) {
             if crate::identities::meta::is_function(leaf) {
                 self.note_call_moves(leaf, Hands::Unknown);
             } else if self.is_own_function_place(leaf) {
@@ -832,29 +886,16 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether `place` is a place of the innermost open function's own that holds a function: what
-    /// is written into it is noted there, and what a caller hands on, by the caller.
+    /// Whether `place` is a place of the innermost open function's own, or of the code that runs
+    /// there now, that holds a function: what is written into it is noted there, and what a caller
+    /// hands on, by the caller.
     ///
     /// # Safety
     /// `place` must be a dyad from the store.
     pub(super) unsafe fn is_own_function_place(&self, place: DyadPtr) -> bool {
         crate::identities::fn_mod::place_signature(self.types, place).is_some()
-            && self.hearing().is_some_and(|f| self.lies_in_frame(f, place))
-    }
-
-    /// Each value `value` may hand on, a function where the parse knows it.
-    ///
-    /// # Safety
-    /// `value` must be a reduced dyad from the store.
-    unsafe fn functions_in(&self, value: DyadPtr) -> Vec<DyadPtr> {
-        let (mut todo, mut leaves) = (vec![value], Vec::new());
-        while let Some(value) = todo.pop() {
-            match crate::identities::group::members(self.types, value) {
-                Some((_, a, b)) => todo.extend([b, a]),
-                None => drop_model::handed_leaves(self.types, value, &mut leaves),
-            }
-        }
-        leaves.into_iter().map(|leaf| self.types.through(leaf)).collect()
+            && (self.done_there.own.contains(&place)
+                || self.hearing().is_some_and(|f| self.lies_in_frame(f, place)))
     }
 
     /// The call `call` of `args` is refused where what it runs may end the memory of a value it
@@ -897,7 +938,7 @@ impl<'a> Parser<'a> {
                 }
                 let named = dyad::ty(arg) == types.binding_;
                 let spelled = if named { Binding::spelling(arg) } else { String::new() };
-                for leaf in self.functions_in(arg) {
+                for leaf in drop_model::functions_in(types, arg) {
                     let gives = fn_mod::call_parts(types, leaf);
                     let gives = gives.is_none_or(|(_, out)| out != types.void_);
                     asked.push((leaf, spelled.clone(), By::Handed, gives));
@@ -1330,6 +1371,8 @@ impl<'a> Parser<'a> {
                 return None;
             }
             let uses = self.kept.uses.get(&node).cloned().unwrap_or_default();
+            #[cfg(test)]
+            USES_ASKED.with(|n| n.set(n.get() + uses.len()));
             for Kept { g, in_use } in uses {
                 let handed =
                     g.is_null() || matches!(in_use.by, By::Handed | By::Argument(Hands::Unknown));

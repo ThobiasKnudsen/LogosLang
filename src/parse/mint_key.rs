@@ -121,7 +121,8 @@ impl Recording {
     /// unseen. True where it has an effect.
     ///
     /// # Safety
-    /// `binding` must be a binding dyad from the store, its place readable by the innermost call.
+    /// `binding` must be a binding dyad from the store, its place readable by the innermost call, or
+    /// a function node.
     unsafe fn outer(&mut self, p: &Parser, binding: DyadPtr, built: bool) -> bool {
         match outer_read(p.types, binding, built) {
             OuterRead::Known => {}
@@ -140,9 +141,9 @@ impl Recording {
         false
     }
 
-    /// A call of the function `f`: the outer names its body reads and the writable `static`s it
-    /// declares are the construction's, each read as [`Self::outer`] reads one in a body it
-    /// calls, and its effect is the line's.
+    /// A call of the function `f`: the outer names its body reads and what its [`FN_STATICS`] lists
+    /// are the construction's, each read as [`Self::outer`] reads one in a body it calls, and its
+    /// effect is the line's.
     ///
     /// # Safety
     /// `f` must be a `fn` node from the store.
@@ -158,7 +159,7 @@ impl Recording {
         self.folded.insert(f, false);
         let mut effect = bits & EFFECT_RUNS != 0;
         for &binding in fn_outer(f).iter().chain(fn_statics(f)) {
-            if !self.inside(p, binding) {
+            if meta::is_function(binding) || !self.inside(p, binding) {
                 effect |= self.outer(p, binding, false);
             }
         }
@@ -340,11 +341,14 @@ unsafe fn stands_against(types: &Core, against: DyadPtr) -> bool {
 }
 
 /// What `binding`, declared outside the code that reads it, is to that code: a held type's
-/// construction (`built`), or the body of a function called.
+/// construction (`built`), or the body of a function called, which may list a function it calls.
 ///
 /// # Safety
-/// `binding` must be a binding dyad from the store.
+/// `binding` must be a binding dyad or a function node from the store.
 unsafe fn outer_read(types: &Core, binding: DyadPtr, built: bool) -> OuterRead {
+    if meta::is_function(binding) {
+        return OuterRead::Calls(binding);
+    }
     if can_change(types, binding) {
         return OuterRead::Changes;
     }

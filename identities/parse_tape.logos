@@ -56,7 +56,7 @@ bracket_wakes := pub extern «logos_bracket_wakes» fn (d := @dyad) -> @dyad,
 # that line, so a step along it stops at a mark and compares no index with the ends.
 parse_tape := pub type (
 
-    _tape := mut vec mut node,
+    _tape := mut vec mut node [],
     # How many lines are finished.
     size := pub mut u64 0,
 
@@ -70,16 +70,10 @@ parse_tape := pub type (
     changed_to := pub mut i32 0,
     # What stands on the line before this place has run where a word needed what it gives, until a word there is written.
     ran := pub mut i32 0,
-    # What a view read ahead and could not build: its reads give no `!`, so the driver raises it after the `parse`.
-    failed := pub mut void!,
-
-    # A tape as its fields start: stand-in for #645.
-    empty := static pub fn () -> parse_tape (
-        nodes := mut vec mut node [],
-        nothing := _nothing(),
-        return parse_tape (nodes, 0, false, 0, 0, 0, 0, nothing)
-    ),
     _nothing := static fn () -> void! ( ),
+    # What a view read ahead and could not build: its reads give no `!`, so the driver raises it after the `parse`.
+    failed := pub mut _nothing(),
+
     has_failed := static pub fn () -> bool ( failed catch ( return true ), return false ),
 
     # Stands for what lies past either end of the line being read.

@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::binding::Binding;
 use crate::dyad::DyadPtr;
@@ -44,6 +45,8 @@ pub(crate) use facts::FACT_STEPS;
 pub(crate) use fields::role_index;
 pub(crate) use in_use::Hands;
 pub use in_use::KeptUses;
+#[cfg(test)]
+pub(crate) use in_use::USES_ASKED;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
 #[cfg(test)]
@@ -52,7 +55,7 @@ pub(crate) use mint_key::{can_change, holds_no_address, same_whenever_run, SameR
 pub use operands::PlaceFunctions;
 pub(crate) use operands::TapeRead;
 #[cfg(test)]
-pub(crate) use operands::GROUP_WALKS;
+pub(crate) use operands::{GROUP_WALKS, NAMES_CHECKED};
 pub use quotes::*;
 pub(crate) use read_in_logos::{Beside, LogosStep, Stands};
 #[cfg(test)]
@@ -105,6 +108,9 @@ pub struct Parser<'a> {
     /// into one of its sides is refused, since what the line frees on its way out was decided for
     /// the sides it was read with: stand-in for #885.
     ended_held: HashSet<DyadPtr>,
+    /// Each line of a `( … )` a reader may take as data that the pass ran, or ran or read a part
+    /// of, as it was parsed.
+    read_now: HashSet<DyadPtr>,
     /// Each line of a closed one-line body found to make no value with an end, which no parse
     /// writes any more: a body around it does not walk it again (›Reading a program takes time in
     /// step with its size; no walk runs once per path‹ [[R170]]).
@@ -121,6 +127,9 @@ pub struct Parser<'a> {
     /// What holds a value of a type still being built, by that type, until it is built
     /// ([`Parser::lay_awaiting`]).
     awaiting: HashMap<DyadPtr, Vec<types::Awaiting<'a>>>,
+    /// Where the line of each field of a type body stands, by its binding, until the type is built
+    /// ([`Parser::check_starts`]).
+    field_spots: HashMap<DyadPtr, bodies::Spot<'a>>,
     /// What waits for the end of a function's body that is being read ([`Parser::finish_facts`]).
     unfinished: facts::Unfinished<'a>,
     /// Each name noted among an open scope's `fallible_names`, so a read of any other name asks
@@ -128,6 +137,9 @@ pub struct Parser<'a> {
     fallible: HashSet<DyadPtr>,
     /// What each place of a signature holds, as far as a call through it is checked.
     places: PlaceFunctions,
+    /// While what code read elsewhere does here is checked: what that is, for the names that code
+    /// makes as it runs, which only a function written in it reads.
+    done_there: Rc<crate::identities::default::Outside>,
     kept: KeptUses,
     /// What the line being parsed as it runs may end; `None` outside one.
     line_ends: Option<in_use::LineEnds<'a>>,
@@ -177,6 +189,9 @@ struct Context<'a> {
     each_pass: bool,
     /// That condition read a `dyad` name through to the node it holds now.
     each_pass_read: bool,
+    /// The value on a field's line is being parsed, which runs again for each new value: how many
+    /// scopes stood open around it.
+    each_value: Option<usize>,
     /// The type definitions open around the position, innermost last; slot
     /// fills and fields write into the top.
     definitions: Vec<OpenType>,
@@ -339,6 +354,7 @@ impl<'a> Context<'a> {
             runtime_depth: 0,
             each_pass: false,
             each_pass_read: false,
+            each_value: None,
             definitions: Vec::new(),
             open: vec![OpenScope::top_level()],
             dir: PathBuf::from("."),
@@ -512,14 +528,17 @@ impl<'a> Parser<'a> {
             start: None,
             group_standing: std::cell::RefCell::default(),
             ended_held: HashSet::new(),
+            read_now: HashSet::new(),
             makes_nothing: Default::default(),
             handed_bodies: HashMap::new(),
             waiting_fns: HashMap::new(),
             fn_order: Vec::new(),
             awaiting: HashMap::new(),
+            field_spots: HashMap::new(),
             unfinished: facts::Unfinished::default(),
             fallible: HashSet::new(),
             places: PlaceFunctions::default(),
+            done_there: Rc::default(),
             kept: KeptUses::default(),
             line_ends: None,
         }

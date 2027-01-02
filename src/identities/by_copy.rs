@@ -72,6 +72,27 @@ pub(crate) fn build_result(
     store.alloc_words(types.by_copy.result, &[target, call, ty, types.by_copy.result_leaf, ty])
 }
 
+/// `node`, a value a field starts as: where it is made into the name its line declares, as
+/// `x := q (1)` makes it, one that makes it into scratch, for each value of the type to take into
+/// its own field (›Two muts, and the storage partition‹ [[R129]]).
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn unnamed(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let makes = dyad::ty(node) == types.construct_ || dyad::ty(node) == types.by_copy.result;
+    if !makes || (*(dyad::value(node) as *const DyadPtr)).is_null() {
+        return Ok(node);
+    }
+    let (layout, mut words) =
+        super::place::words_of(types, node).expect("a node that makes a value names its operands");
+    words[0] = std::ptr::null_mut();
+    super::place::rebuild(store, types, node, layout, &words)
+}
+
 /// The node a `result` node runs, the expression it carries the record result of; `node` itself
 /// when it is no `result` node.
 ///

@@ -125,6 +125,10 @@ enum Unwind<'a> {
     /// An argument a call holds, passed as `this`; `first` marks the call's first, from which
     /// its arguments end as one.
     Held { arg: DyadPtr, this: Value, first: bool },
+    /// A new record of `t`, whose first `made` fields are written.
+    Making { record: Value, t: DyadPtr, made: usize },
+    /// A node [`Lowerer::while_running`] lists inside `outer`.
+    Listed { outer: Value },
     /// A line, holding the values it made that nothing took, from `last` of [`Lowerer::made`]
     /// down, which its end frees in that order (›A value's teardown runs where its life ends;
     /// the ending identity reads the type's `free` slot‹ [[R57]]).
@@ -320,9 +324,12 @@ pub struct Lowerer<'a, 'f> {
     ctx: Value,
     /// The run's fault count as this code last read it, at entry or at the fault it is leaving.
     faults_seen: Value,
-    /// Where the call this code makes stands in the context's list of those running, made the
-    /// first time one is listed: a call is listed once its arguments are taken, so never two.
-    running_slot: Option<StackSlot>,
+    /// Where what this code lists stands in the context's list of those running, the outermost
+    /// first, each made the first time it is needed: inside the nodes [`Self::while_running`]
+    /// lists stands one call at most, listed once its arguments are taken.
+    running_slots: Vec<StackSlot>,
+    /// How many nodes [`Self::while_running`] lists around the code lowered now.
+    listed: usize,
     unwind: Open<'a>,
     /// The fault exit made for each state of what is open, by its number.
     exits: HashMap<usize, Block>,
@@ -559,6 +566,26 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         let value = self.lower(node)?;
         self.close_line(node, at)?;
         Ok(value)
+    }
+
+    /// What `lower` lowers of `node`, as [`Self::lower_line`], the line holding what the nodes of
+    /// `plan` give.
+    ///
+    /// # Safety
+    /// As [`Self::lower`]; `plan` must be what [`crate::identities::drop_model::makes`] gives.
+    pub(crate) unsafe fn lower_own_line<T>(
+        &mut self,
+        node: DyadPtr,
+        plan: Vec<DyadPtr>,
+        lower: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        self.with_plan(plan, |lw| {
+            let at = lw.open_line(node);
+            let lowered = lower(lw)?;
+            // SAFETY: the caller's contract.
+            unsafe { lw.close_line(node, at) }?;
+            Ok(lowered)
+        })
     }
 
     /// [`Self::lower`]'s dispatch, for a node read through its binding.
@@ -1299,6 +1326,14 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                         }
                     }
                 }
+                Unwind::Making { record, t, made } => {
+                    self.unwind.truncate(k);
+                    crate::identities::start::lower_unmake(self, record, t, made)?;
+                }
+                Unwind::Listed { outer } => {
+                    self.unwind.truncate(k);
+                    self.unlist_call(Some(outer));
+                }
                 Unwind::Line { mut last } => {
                     self.unwind.truncate(k);
                     while let Some(j) = last {
@@ -1581,8 +1616,9 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         Ok(result)
     }
 
-    /// Lists the call `node` of the function at `f` among those running, as the interpreter does
-    /// ([`crate::run::Running`]): what [`Self::unlist_call`] takes once it returned.
+    /// Lists `node`, a call of the function at `f` or one whose defaults run where that is null, among
+    /// those running, as the interpreter does ([`crate::run::Running`]): what [`Self::unlist_call`]
+    /// takes once it is done.
     fn list_call(&mut self, f: Value, node: DyadPtr) -> Value {
         use crate::run::{Context, Running};
         use std::mem::{offset_of, size_of};
@@ -1590,14 +1626,15 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         let outer = self.load_at(self.ptr_ty, self.ctx, innermost);
         let node = self.node_addr(node);
         let builder = &mut *self.builder;
-        let slot = *self.running_slot.get_or_insert_with(|| {
+        if self.running_slots.len() == self.listed {
             let size = size_of::<Running>() as u32;
-            builder.create_sized_stack_slot(StackSlotData::new(
+            self.running_slots.push(builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 size,
                 3,
-            ))
-        });
+            )));
+        }
+        let slot = self.running_slots[self.listed];
         self.builder.ins().stack_store(outer, slot, offset_of!(Running, outer) as i32);
         self.builder.ins().stack_store(f, slot, offset_of!(Running, f) as i32);
         self.builder.ins().stack_store(node, slot, offset_of!(Running, node) as i32);
@@ -1606,12 +1643,31 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         outer
     }
 
-    /// The call listed inside `outer` returned, by a fault or not.
+    /// What was listed inside `outer` is done, by a fault or not.
     fn unlist_call(&mut self, outer: Option<Value>) {
         if let Some(outer) = outer {
             let innermost = std::mem::offset_of!(crate::run::Context, running) as i32;
             self.builder.ins().store(self.flags, outer, self.ctx, innermost);
         }
+    }
+
+    /// Lowers `step`, which runs the defaults of `node`, as
+    /// [`crate::run::Runtime::while_running`] runs them.
+    pub(crate) fn while_running<T>(
+        &mut self,
+        node: DyadPtr,
+        step: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        let nothing = self.const_i64(0);
+        let outer = self.list_call(nothing, node);
+        let at = self.unwind.len();
+        self.unwind.push(Unwind::Listed { outer });
+        self.listed += 1;
+        let given = step(self)?;
+        self.listed -= 1;
+        self.unwind.truncate(at);
+        self.unlist_call(Some(outer));
+        Ok(given)
     }
 
     /// Kept for `not`, which lowers `not x` as `x == 0`.
@@ -2197,9 +2253,19 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                 }
                 usize::from(ahead.is_some())..args.len()
             };
+            let runs = crate::identities::run_body::runs(node);
             for i in in_turn {
                 let arg = args[i];
-                let this = self.lower_arg(&slots[i], arg, block, front)?;
+                let lower = |lw: &mut Self| lw.lower_arg(&slots[i], arg, block, front);
+                let held = || {
+                    let t = dyad::ty(node);
+                    crate::identities::start::read_outside(self.starts(), core, node, t, i)
+                };
+                let this = if runs && held().is_some_and(|held| !held.only_reads()) {
+                    self.while_running(node, lower)?
+                } else {
+                    lower(self)?
+                };
                 if dyad::ty(arg) == core.hold_ {
                     let first = self.unwind.len() == held_from;
                     self.unwind.push(Unwind::Held { arg, this, first });
@@ -2422,6 +2488,28 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         let given = rest(self)?;
         self.unwind.truncate(at);
         Ok(given)
+    }
+
+    /// Lowers each of `fields`, the writes of a new record of `t` at `record` in order, by `write`;
+    /// a fault in one ends those before it.
+    ///
+    /// # Safety
+    /// `t` must be the record type whose start `fields` are, and `record` a place for it.
+    pub(crate) unsafe fn making<F>(
+        &mut self,
+        record: Value,
+        t: DyadPtr,
+        fields: &[F],
+        write: impl Fn(&mut Self, &F) -> Result<(), CompileError>,
+    ) -> Result<(), CompileError> {
+        let at = self.unwind.len();
+        for (made, field) in fields.iter().enumerate() {
+            self.unwind.truncate(at);
+            self.unwind.push(Unwind::Making { record, t, made });
+            write(self, field)?;
+        }
+        self.unwind.truncate(at);
+        Ok(())
     }
 
     /// The value `node` gave ahead, taken.
@@ -2891,7 +2979,8 @@ unsafe fn build_pass(
                 ret_dest,
                 ctx: run_ctx,
                 faults_seen,
-                running_slot: None,
+                running_slots: Vec::new(),
+                listed: 0,
                 unwind: Open::default(),
                 exits: HashMap::new(),
                 scopes: Vec::new(),

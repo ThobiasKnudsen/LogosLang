@@ -194,6 +194,16 @@ pub(crate) unsafe fn spec_of(node: DyadPtr) -> DyadPtr {
     *spec_slot(node)
 }
 
+/// Whether `node` is of a type that keeps a `run` body, which takes the node's fields as its
+/// arguments.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store with a non-null type.
+pub(crate) unsafe fn runs(node: DyadPtr) -> bool {
+    let ty = dyad::ty(node);
+    meta::is_record_type(ty) && !meta::run_body_of(ty).is_null()
+}
+
 /// One type per field of `node`, a node of the Logos-written type `ty`, in order: a field's
 /// declared type, `type` included, but the type the field `output` holds, the type the node's run
 /// gives, and the bracket a field typed as a bracket holds (›A function is built once; a `fn` or

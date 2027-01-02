@@ -833,29 +833,36 @@ impl<'a> Parser<'a> {
         cell: &mut Cell,
     ) -> Result<(), ParseError> {
         use crate::identities::read::{read_kind, Read};
-        if self.cx.runtime_depth != 0 {
-            return Ok(());
-        }
-        let id = cell.identity(self.types);
-        // SAFETY: the binding the trie resolved, or the fresh spelling's node, is a dyad from the
-        // store.
-        let kind = unsafe { read_kind(self.types, id) };
-        let dyad_box = kind == Read::Container(self.types.dyad_);
-        let named = cell.binding(self.types);
-        if dyad_box {
-            self.run_first(tape, cell.start)?;
-        } else if self.is_box(id) {
-            self.read_type_box(tape, id, cell.start)?;
-        } else if matches!(kind, Read::Container(t) if !t.is_null()) {
-            self.drain()?;
-        }
-        // SAFETY: as above.
-        if !dyad_box && self.is_live_call_slot(unsafe { self.types.denoted(id) }) {
-            // The running call's slot is that call's value (DESIGN ›A type is a comptime
-            // value‹): a use of it in the held body is the type it holds.
-            let held = self.settled_type(id);
-            if held != id {
-                cell.set_node(held);
+        let (id, named) = (cell.identity(self.types), cell.binding(self.types));
+        if self.deferred() {
+            self.read_call_slot(cell, id);
+            self.read_named_field_type(tape, cell)?;
+        } else {
+            // SAFETY: the binding the trie resolved, or the fresh spelling's node, is a dyad from
+            // the store.
+            let kind = unsafe { read_kind(self.types, id) };
+            let dyad_box = kind == Read::Container(self.types.dyad_);
+            let reads_type = if dyad_box {
+                self.run_first(tape, cell.start)?;
+                let held = self.settled_type(id);
+                // SAFETY: `held` is `id` or the live node the box holds.
+                unsafe { crate::identities::type_identity_of(self.types, held) }.is_some()
+            } else if self.is_box(id) {
+                self.read_type_box(tape, id, cell.start)?;
+                true
+            } else {
+                if matches!(kind, Read::Container(t) if !t.is_null()) {
+                    self.drain()?;
+                }
+                false
+            };
+            // SAFETY: as above.
+            if reads_type && unsafe { self.place_changes(id) } {
+                let named = self.names_type_next(tape, cell.start);
+                self.note_type_read(named);
+            }
+            if !dyad_box {
+                self.read_call_slot(cell, id);
             }
         }
         // The cell holds what the name holds now, so its dispatch reads no name.
@@ -863,6 +870,60 @@ impl<'a> Parser<'a> {
             self.note_outer_read(named);
         }
         Ok(())
+    }
+
+    /// `cell`, which spells `id`: the running call's slot is that call's value (›A type is a
+    /// comptime value, resolved in the pass; what the pass decides is the elaboration, not the
+    /// value‹ [[R290]]), so a use of it in the held body stands for the type it holds.
+    fn read_call_slot(&self, cell: &mut Cell, id: DyadPtr) {
+        // SAFETY: `id` is the binding the trie resolved, or the fresh spelling's node.
+        if self.is_live_call_slot(unsafe { self.types.denoted(id) }) {
+            let held = self.settled_type(id);
+            if held != id {
+                cell.set_node(held);
+            }
+        }
+    }
+
+    /// `cell`, which spells a box that gives a field's type ([`Self::is_field_type`]), stands for
+    /// the type the box holds at the type's line.
+    fn read_named_field_type(
+        &mut self,
+        tape: &ParsingTape,
+        cell: &mut Cell,
+    ) -> Result<(), ParseError> {
+        let id = cell.identity(self.types);
+        if !self.names_field_type() || !self.is_box(id) || !self.names_type_next(tape, cell.start) {
+            return Ok(());
+        }
+        if let Some(held) = self.held_field_type(id)? {
+            cell.set_node(held);
+        }
+        Ok(())
+    }
+
+    /// [`Self::is_field_type`] of the word at `at`, just read, which the cursor stands after.
+    fn names_type_next(&mut self, tape: &ParsingTape, at: usize) -> bool {
+        if !self.on_field_line() {
+            return false;
+        }
+        let end = self.cx.pos;
+        let next = self.next_identity();
+        self.cx.pos = end;
+        self.is_field_type(tape, at, next)
+    }
+
+    /// The type `place`, a box that gives a field's type, holds at the type's line, `None` where
+    /// it holds none the pass can read.
+    pub(super) fn held_field_type(
+        &mut self,
+        place: DyadPtr,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        let held = self.read_field_type(|p| p.drain().map(|_| p.settled_type(place)))?;
+        self.note_type_read(true);
+        // SAFETY: a box holds a live node, and `place` is a resolved dyad from the store.
+        let known = unsafe { crate::identities::type_identity_of(self.types, held) }.is_some();
+        Ok((known && held != place).then_some(held))
     }
 
     /// Whether `id` names a box, a `type ?` or `dyad ?` place, read for the identity it holds
@@ -1037,7 +1098,7 @@ impl<'a> Parser<'a> {
         if self.unsettled_at(id).is_some() {
             return id;
         }
-        let deferred = self.cx.runtime_depth > 0;
+        let deferred = self.deferred();
         // SAFETY: `id` is null or a resolved dyad from the store; the read is of a place this parser allocated, eight bytes wide.
         unsafe {
             let at = self.types.denoted(id);
@@ -1053,7 +1114,9 @@ impl<'a> Parser<'a> {
             };
             let addr = match at.storage.map(|place| (place.frame, place.offset)) {
                 Some((Frame::Root, off)) if !deferred || kept_type() => self.rt.store.arena_at(off),
-                Some((Frame::Call(_), _)) if !deferred && self.is_live_call_slot(at) => {
+                Some((Frame::Call(_), _))
+                    if (!deferred || kept_type()) && self.is_live_call_slot(at) =>
+                {
                     match self.rt.place_addr(id) {
                         Some(addr) => addr,
                         None => return id,
@@ -1211,7 +1274,7 @@ impl<'a> Parser<'a> {
     /// [`token`] at `pos` in the source.
     pub(super) fn token_at(&mut self, pos: usize, fresh: bool) -> Result<Resolved, ParseError> {
         let source = self.cx.source;
-        let left = self.left_in_source(pos, Left::Value);
+        let left = self.left_in_source(pos);
         token(&self.cx.scopes, self.trie, &source[pos..], fresh, left, true)
             .map(|(r, _)| r)
             .map_err(|e| self.lex_error(pos, e))
@@ -1222,18 +1285,17 @@ impl<'a> Parser<'a> {
     /// declaration of the name after it, as [`lex_token`] reads it (›Name resolution: a bare name
     /// is the innermost declaration of its spelling, each leading dot skips one more outward, and
     /// a spelling is declared again only in another scope‹ [[R335]]); any other token is read
-    /// as `otherwise` says.
-    fn left_in_source(&self, pos: usize, otherwise: Left) -> Left {
+    /// after a value.
+    fn left_in_source(&self, pos: usize) -> Left {
         let bytes = self.cx.source.as_bytes();
+        let before = pos.checked_sub(1).map(|p| bytes[p]);
+        let spaced = before.is_some_and(|b| b.is_ascii_whitespace());
         if bytes.get(pos) != Some(&b'.') {
-            return otherwise;
+            return if spaced { Left::SpacedValue } else { Left::Value };
         }
-        match pos.checked_sub(1).map(|p| bytes[p]) {
-            None => Left::Nothing,
-            Some(b) if b.is_ascii_whitespace() || matches!(b, b'(' | b'[' | b'{' | b',') => {
-                Left::Nothing
-            }
-            Some(_) => otherwise,
+        match before {
+            Some(b) if !spaced && !matches!(b, b'(' | b'[' | b'{' | b',') => Left::Value,
+            _ => Left::Nothing,
         }
     }
 
@@ -1272,7 +1334,7 @@ impl<'a> Parser<'a> {
         if self.cx.pos >= source.len() {
             return None;
         }
-        let left = self.left_in_source(self.cx.pos, Left::Value);
+        let left = self.left_in_source(self.cx.pos);
         let (r, _) =
             token(&self.cx.scopes, self.trie, &source[self.cx.pos..], false, left, true).ok()?;
         Some((self.stands_for(r.binding, r.identity), r.matched))
@@ -1392,11 +1454,7 @@ impl<'a> Parser<'a> {
         if no_spelling(rest) {
             return None;
         }
-        let left = if self.cx.member_asleep {
-            Left::Member
-        } else {
-            self.left_in_source(start, Left::Value)
-        };
+        let left = if self.cx.member_asleep { Left::Member } else { self.left_in_source(start) };
         let (r, _) = token(&self.cx.scopes, self.trie, rest, true, left, true).ok()?;
         self.cx.pos = start + r.matched;
         Some((start, r.matched, r.fresh))
@@ -1479,6 +1537,38 @@ impl<'a> Parser<'a> {
             pairs.kept.insert((cut, from, opener), Pair { closer, end: self.cx.pos });
         }
         Ok(closer)
+    }
+
+    /// The token at the cursor, read past with its bracket if it opens one; `false` at the end of
+    /// a line.
+    pub(super) fn skip_word(&mut self) -> Result<bool, ParseError> {
+        let next = self.next_identity();
+        if self.cx.pos >= self.cx.source.len()
+            || next.is_some_and(|id| id == self.types.sep_ || self.is_closer(id))
+        {
+            return Ok(false);
+        }
+        let start = self.start_at(self.cx.pos)?;
+        self.cx.pos += start.len;
+        if let Some(id) = start.bracket {
+            self.skip_bracket(id)?;
+        }
+        Ok(true)
+    }
+
+    /// The words from the cursor to the end of a line, each bracket as its opener and no comment
+    /// among them; `None` for a spelling no identity has.
+    pub(super) fn words_left(&mut self) -> Result<Vec<Option<DyadPtr>>, ParseError> {
+        let mut words = Vec::new();
+        loop {
+            let word = self.next_identity();
+            if !self.skip_word()? {
+                return Ok(words);
+            }
+            if word != Some(self.types.hash_) {
+                words.push(word);
+            }
+        }
     }
 
     /// The token at `at` as a walk keeps it.

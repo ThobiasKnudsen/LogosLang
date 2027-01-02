@@ -428,7 +428,7 @@ impl<'a> Parser<'a> {
         let name =
             crate::identities::string::build_text(self.rt.store, self.types.string_, spelling);
         let mut rec = Binding::new(identity, scope, name);
-        rec.unmade = self.cx.runtime_depth > 0 && !self.in_fn_body();
+        rec.unmade = self.deferred() && !self.in_fn_body();
         Binding::alloc(self.rt.store, self.types.binding_, rec)
     }
 
@@ -1892,7 +1892,10 @@ impl<'a> Parser<'a> {
                 if !start.runs() {
                     return Ok(place);
                 }
-                crate::identities::start::build(self.rt.store, self.types, place, t)
+                let outside = start.outside();
+                let node = crate::identities::start::build(self.rt.store, self.types, place, t);
+                self.use_outside(node, &outside).map_err(|e| self.fail_at(at, e))?;
+                node
             } else if dyad::ty(read) == self.types.construct_
                 || dyad::ty(read) == self.types.by_copy.result
             {

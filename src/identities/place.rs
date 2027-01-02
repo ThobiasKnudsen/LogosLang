@@ -691,7 +691,7 @@ pub(super) unsafe fn words_of(types: &Core, node: DyadPtr) -> Option<(Layout, Ve
 ///
 /// # Safety
 /// `layout` must be how [`words_of`] read `node`, and `words` as many reduced dyads as it gave.
-unsafe fn rebuild(
+pub(super) unsafe fn rebuild(
     store: &mut Store,
     types: &Core,
     node: DyadPtr,

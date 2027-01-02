@@ -400,6 +400,10 @@ pub enum ParseError {
     /// A declaration's type position, or a type variable's fill, held
     /// something that does not evaluate to a type.
     BadDeclaredType,
+    /// A field's default that no place holds whole.
+    DefaultUnheld,
+    /// A field's default that no new value can run, or none may yet.
+    DefaultUnfit(Box<Unfit>),
     /// A new name or parameter without its type: `x := ?`, `fn (a)`, `fn (a := ?)`.
     NameNeedsType,
     /// A field of a type without its type: `a := ?`, or `a` alone on its line.
@@ -505,6 +509,9 @@ pub enum ParseError {
     EndsInUse(Box<EndsInUse>),
     /// A type body whose fields, named here, own what they hold, and no `free` to free it.
     FieldsNeedFree(Vec<String>),
+    /// A field that each new value writes over one whose default owns something: that one's name,
+    /// then the field's.
+    StartOverOwner(Box<(String, String)>),
     /// A name of a `{ … }` whose value its scope's end runs a teardown for, or that does not
     /// move whole into a field; carries the name.
     KeptEntry(Box<String>),
@@ -618,6 +625,26 @@ pub enum ParseError {
     SlotInBlock(SlotKind),
     /// A Logos parse stamps a type over a `{ … }`.
     BodyInBraces,
+}
+
+/// What keeps the value on a field's line from being its default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfit {
+    /// It uses this name, whose place ends with the call that makes it.
+    OfCall(String),
+    /// It gives a `dyad`, which the type's parse reads through to what the node holds.
+    OfDyad,
+    /// It is a type held as a value, `type T`, that only its own run gives, and the type's parse
+    /// reads through to the type held now.
+    TypeAtRun,
+    /// It leaves the function that makes the value: a `try`, or a `return`.
+    Leaves,
+    /// It gives this field of a type with a `run` or a `parse` of its own something to own, and
+    /// each read of the field gives it again.
+    EachRead(String),
+    /// Only its run gives its type, which is the field's: the field's name, its line as far as a
+    /// type would stand, and the default as it stands after one.
+    TypedByRun { field: String, line: String, default: String },
 }
 
 /// The `size_bytes` a parse writes, and the bytes a place of the type needs.

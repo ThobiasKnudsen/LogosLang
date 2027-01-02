@@ -12,7 +12,7 @@ scope_address := pub type (
     as_holder := offset 0 pub mut @ @dyad
 ),
 in_scope := fn (tape := parse_tape_view) -> void! (
-    lines_read := mut (parse_tape.empty()),
+    lines_read := mut parse_tape,
     around := mut scope_address,
     around.as_dyad = &void,
     code := mut text_view (0, 0, 0),
@@ -31,7 +31,7 @@ open := type (
 ),
 # The scope that the first word of `text`, an `open`, starts.
 read := fn (text := string) -> @dyad! (
-    around := mut (parse_tape.empty()),
+    around := mut parse_tape,
     start := mut node,
     try start.set_position(text_number(text), 0),
     try around.start(start),

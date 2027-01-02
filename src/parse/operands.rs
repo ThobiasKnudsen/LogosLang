@@ -4,11 +4,13 @@
 //! Operands: the reading rule a constructor takes its cells through, the left side of
 //! `=`, a prefix word's operand, and the capture and liveness checks on a name's use.
 
+use super::bodies::OpenFn;
 use super::facts::Fact;
 use super::in_use::Moves;
 use super::*;
 use crate::binding::ends_written;
 use crate::dyad;
+use crate::identities::default::{Outside, Use};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -16,6 +18,8 @@ use std::rc::Rc;
 thread_local! {
     /// How many times [`Parser::standing`] read a group's members on this thread.
     pub(crate) static GROUP_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread asked whether a name that code read elsewhere uses is live.
+    pub(crate) static NAMES_CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What the functions written into each place of a signature read, gathered as the writes are
@@ -497,7 +501,7 @@ impl<'a> Parser<'a> {
 
     /// An operator that reads to its left: one with a constructor whose record takes the value
     /// there.
-    fn is_left_reader(&self, id: DyadPtr) -> bool {
+    pub(super) fn is_left_reader(&self, id: DyadPtr) -> bool {
         self.ctor_of(id).is_some() && self.reads_left(id)
     }
 
@@ -513,21 +517,33 @@ impl<'a> Parser<'a> {
             || (!cell.constructed && self.cell_identity(cell) == self.types.unknown)
     }
 
-    /// Whether `id` continues what stands to its left, as its record says: an infix operator's
-    /// first operand, a token's first side (`..`, `.`, `in`) or a type's first field is `lhs`.
-    /// A quote, a `(`, a gate word or `else` names none, so it starts what follows it.
-    pub(super) fn reads_left(&self, id: DyadPtr) -> bool {
+    /// Whether `id` takes what stands to its left, as its record says: an infix operator's first
+    /// operand or a token's first side (`..`, `.`, `in`) is `lhs`. A quote, a `(`, a gate word or
+    /// `else` names none, so it starts what follows it. `None` for a type, whose `parse` written in
+    /// Logos the record says nothing of.
+    pub(super) fn takes_left(&self, id: DyadPtr) -> Option<bool> {
         use crate::identities::meta;
         // An operation written in Logos reads to its left as the native version whose name it
         // took: stand-in for #500.
-        if let Some(native) = self.types.native_of(id) {
-            return self.reads_left(native);
-        }
+        let id = self.types.native_of(id).unwrap_or(id);
         // SAFETY: `id` is null or a resolved identity; roles are read only off an operand or
-        // token record, fields only off a record type.
+        // token record.
         unsafe {
-            self.identity_head(id).is_some_and(|h| match meta::kind_of(h) {
-                Some(meta::RECORD_TAG) => {
+            let head = self.identity_head(id)?;
+            (meta::kind_of(head) != Some(meta::RECORD_TAG)).then(|| meta::takes_lhs(head))
+        }
+    }
+
+    /// [`Self::takes_left`], a type taken to read to its left where its first field is `lhs`:
+    /// stand-in for #500.
+    pub(super) fn reads_left(&self, id: DyadPtr) -> bool {
+        use crate::identities::meta;
+        self.takes_left(id).unwrap_or_else(|| {
+            let id = self.types.native_of(id).unwrap_or(id);
+            // SAFETY: `id` is null or a resolved identity, whose record is a type's where
+            // `takes_left` gave nothing for it.
+            unsafe {
+                self.identity_head(id).is_some_and(|h| {
                     let fields = meta::record_fields_of(h);
                     let first = if fields.is_null() {
                         None
@@ -539,10 +555,9 @@ impl<'a> Parser<'a> {
                     first.is_some_and(|f| {
                         scope.resolve(self.trie, "lhs").is_ok_and(|r| r.identity == f)
                     })
-                }
-                _ => meta::takes_lhs(h),
-            })
-        }
+                })
+            }
+        })
     }
 
     /// A literal, a plain name, a data type, or a gate word, which gates the value after it: what
@@ -601,6 +616,7 @@ impl<'a> Parser<'a> {
         }
         let Some(held) = self.held_value(place)? else { return Ok(None) };
         self.cx.each_pass_read |= self.cx.each_pass;
+        self.note_read_now();
         // A binding read gives its name's value, so the binding the place holds stands as the node
         // it is: stand-in for #882.
         // SAFETY: `held` is a live node from the store.
@@ -706,6 +722,7 @@ impl<'a> Parser<'a> {
             return Ok(value);
         }
         self.cx.each_pass_read |= self.cx.each_pass;
+        self.note_read_now();
         let held = self.held_value(value)?.unwrap_or(value);
         Ok(self.held_type_or(held))
     }
@@ -1156,6 +1173,7 @@ impl<'a> Parser<'a> {
                 self.run_first(tape, at)?;
                 let read = self.read_place(at, operand, operand)?;
                 self.cx.each_pass_read |= self.cx.each_pass;
+                self.note_read_now();
                 return Ok(read);
             }
             let runs = matches!(read::read_kind(types, operand), read::Read::Executable(_));
@@ -1181,6 +1199,7 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: as above.
         let node = unsafe { self.run_here(tape, at, operand)? };
+        self.note_read_now();
         // SAFETY: what the run gave is a live node.
         let (node, place) = if unsafe { self.is_dyad_place(node) } {
             self.read_place(at, operand, node)?
@@ -1234,38 +1253,50 @@ impl<'a> Parser<'a> {
     /// runs‹ [[R377]]). `None`, nothing run, for a node that is a type or gives none, a bracket,
     /// whose lines ran where they were built, unless it is `kept` from a body, where they did not,
     /// a type taken as a value, a place ([`Self::takes_the_place`]), and where the pass does not
-    /// run the line: a body, a `while` condition.
+    /// run the line: a body, a `while` condition. On the line of a field's default, only one that
+    /// names the field's type for what follows it, as in `mkt(3) 5`, runs here
+    /// ([`Self::names_field_type`]), a bracket too, and a box, as in `a[1] 5`.
     pub(super) fn run_type_where_built(
         &mut self,
         tape: &mut ParsingTape,
         kept: bool,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        if !self.in_pass_order() || self.cx.each_pass {
+        let field = self.names_field_type();
+        if !(field || self.in_pass_order()) || self.cx.each_pass {
             return Ok(None);
         }
         let Some(cell) = tape.at(0).copied() else { return Ok(None) };
         let node = cell.value(self.types);
         if !cell.constructed
-            || (cell.bracket && !kept)
+            || (cell.bracket && !kept && !field)
             || cell.holds_type(self.types)
             || node.is_null()
         {
             return Ok(None);
         }
+        let boxed = field && self.is_box(node);
         // SAFETY: a constructed cell holds a node from the store.
-        if !unsafe { self.runs_for_type(node) } {
+        if !boxed && !unsafe { self.runs_for_type(node) } {
             return Ok(None);
         }
         let prev = tape.at(-1).map(|c| self.cell_identity(c));
-        let next = match tape.at(1) {
-            Some(c) => Some((self.cell_identity(c), c.start)),
-            None => self.next_identity().map(|n| (n, self.cx.pos)),
-        };
+        // A bracket held right of a word is built with the cursor at its end, which stays there.
+        let next = self.next_after(tape);
         if self.takes_the_place(prev, next) {
             return Ok(None);
         }
-        // SAFETY: `node` is a reduced dyad this parser built into its store.
-        let value = unsafe { self.run_here(tape, cell.start, node)? };
+        if field && !self.is_field_type(tape, cell.start, next.map(|(n, _)| n)) {
+            return Ok(None);
+        }
+        let value = if boxed {
+            let Some(held) = self.held_field_type(node)? else { return Ok(None) };
+            held
+        } else {
+            // SAFETY: `node` is a reduced dyad this parser built into its store.
+            unsafe { self.note_run_now(node) };
+            // SAFETY: as above.
+            self.read_field_type(|p| unsafe { p.run_here(tape, cell.start, node) })?
+        };
         let handle = tape.handle_at(0).expect("the built cell stands at the center");
         tape.stand_as_ran(self.types, handle, value);
         self.ran_through(tape, handle);
@@ -1291,8 +1322,12 @@ impl<'a> Parser<'a> {
         }
         let root = self.path_of(&cell).first().copied().unwrap_or(place);
         // SAFETY: a path holds binding dyads, and `place` is a node from the store.
-        if unsafe { self.place_changes(root) } || self.settled_type(place) == place {
+        let changes = unsafe { self.place_changes(root) };
+        if changes || self.settled_type(place) == place {
             self.read_type_box(tape, place, cell.start)?;
+        }
+        if changes {
+            self.note_read_now();
         }
         Ok(true)
     }
@@ -1420,6 +1455,9 @@ impl<'a> Parser<'a> {
         }
         self.drain()?;
         let depth = self.cx.open.len() - 1;
+        if !standing.is_empty() {
+            self.note_read_now();
+        }
         for (handle, from, _, what) in standing {
             let cell = *tape.cell_of(handle);
             let node = self.as_use(cell)?;
@@ -2394,7 +2432,8 @@ impl<'a> Parser<'a> {
     /// Whether a `move` or `free` here of `binding`, which `scope` holds, ends a name declared
     /// outside the loop or function body around it, so the next pass or call would find it dead:
     /// a name of a scope opened before that body, or a file's name, whose place the file keeps
-    /// for the run however an `import` in the body set it there: stand-in for #692.
+    /// for the run however an `import` in the body set it there: stand-in for #692. A field's
+    /// default runs again for each new value, so any name but its own is such a name.
     ///
     /// # Safety
     /// `scope` must be null or a scope node from the store.
@@ -2402,7 +2441,8 @@ impl<'a> Parser<'a> {
         // SAFETY: the caller's contract; the parser opens only scope nodes from the store, and
         // its hole is never the innermost.
         unsafe {
-            self.cx.scopes.crosses_fence(scope)
+            self.names_field_type()
+                || self.cx.scopes.crosses_fence(scope)
                 || self.imports.is_file_name(self.types, binding) && self.cx.scopes.in_fence()
         }
     }
@@ -2424,16 +2464,23 @@ impl<'a> Parser<'a> {
     /// The code being read reads `binding`: a held build's recording hears it, and the innermost
     /// open function lists it where it is an outer name.
     pub(super) fn note_outer_read(&mut self, binding: DyadPtr) {
+        if let Some(read) = self.heard_read(binding) {
+            self.note_fact(read);
+        }
+    }
+
+    /// What [`Self::note_outer_read`] has yet to tell the innermost open function.
+    fn heard_read(&mut self, binding: DyadPtr) -> Option<Fact> {
         if binding.is_null() {
-            return;
+            return None;
         }
         // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
         unsafe { self.hear_read(binding) };
         let (outer, owner) = self.read_of(binding);
-        if outer {
+        outer.then(|| {
             self.note_own_name(owner, binding);
-            self.note_fact(Fact::Name(binding));
-        }
+            Fact::Name(binding)
+        })
     }
 
     /// Whether `binding` is an outer name of the innermost open function, its scope lying below
@@ -2461,9 +2508,12 @@ impl<'a> Parser<'a> {
     /// The code being read takes `facts` from `callee`, whose body reads the outer names `names`,
     /// so far or in all. The function that declares one is told here: a `run` body that reads it is
     /// read with no function around it open.
-    fn take_facts(&mut self, callee: DyadPtr, names: &[DyadPtr], facts: u8) {
+    fn take_facts(&mut self, callee: DyadPtr, names: impl Iterator<Item = DyadPtr>, facts: u8) {
         let mut given = Vec::new();
-        for &name in names {
+        for name in names {
+            if self.done_there.own.contains(&name) {
+                continue;
+            }
             let (outer, owner) = self.read_of(name);
             self.note_own_name(owner, name);
             if outer {
@@ -2523,6 +2573,12 @@ impl<'a> Parser<'a> {
         let awaited = self.await_facts(callee, facts::EFFECT | facts::MOVES);
         self.note_moves_through(callee, hands, awaited);
         self.hear_call(callee);
+        if crate::identities::meta::is_function(callee)
+            && bits & EFFECT_UNSEEN == 0
+            && !(fn_built(callee) && fn_statics(callee).is_empty())
+        {
+            self.note_called(callee);
+        }
     }
 
     /// An `=` writes `place`, as `=` read it: what a caller sees where the place lies outside the
@@ -2587,7 +2643,8 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's.
         let (reads, unknown) = unsafe { self.checked_reads(callee) }?;
         // A line that runs now has not reached a `?` read later, and does not run again.
-        self.take_facts(callee, reads, if self.runs_now() { facts::NAMES } else { facts::READS });
+        let facts = if self.runs_now() { facts::NAMES } else { facts::READS };
+        self.take_facts(callee, reads.iter().copied(), facts);
         if !unknown.is_null() {
             // SAFETY: a function's `FN_UNKNOWN`, and what a place keeps of one, is an
             // `unwritten` node.
@@ -2733,7 +2790,7 @@ impl<'a> Parser<'a> {
             if unknown.is_null() {
                 unknown = first;
             }
-            self.take_facts(leaf, own, facts::NAMES);
+            self.take_facts(leaf, own.iter().copied(), facts::NAMES);
             if whole {
                 sources.push((leaf, true));
             }
@@ -2829,20 +2886,12 @@ impl<'a> Parser<'a> {
     ) -> Result<(&'l [DyadPtr], DyadPtr), ParseError> {
         // SAFETY: as this function's.
         let (own, mut unknown) = unsafe { Self::own_reads(callee) };
-        for &binding in own {
+        let outer = || own.iter().filter(|&name| !self.done_there.own.contains(name));
+        for &binding in outer() {
             // SAFETY: a function's outer list holds binding dyads from the store.
-            let name = || unsafe { Binding::spelling(binding) };
-            // SAFETY: as above.
-            if !unsafe { self.in_reach(binding) } {
-                return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));
-            }
-            // The list names names, not paths: a name with a path ended is refused whole.
-            // SAFETY: as above.
-            if unsafe { Binding::read(binding).is_dead() || Binding::has_ended_path(binding) } {
-                return Err(ParseError::Resolve(ResolveError::Dead(name())));
-            }
+            unsafe { self.check_live(binding) }?;
         }
-        for &place in own.iter().chain([&callee]) {
+        for &place in outer().chain([&callee]) {
             let Some(held) = self.places.held.get(&place) else { continue };
             if unknown.is_null() {
                 unknown = held.unknown;
@@ -2866,6 +2915,173 @@ impl<'a> Parser<'a> {
             }
         }
         Ok((own, unknown))
+    }
+
+    /// Code that runs here and was read elsewhere uses `binding`, checked as a bare use here
+    /// would be.
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store.
+    unsafe fn check_live(&self, binding: DyadPtr) -> Result<(), ParseError> {
+        #[cfg(test)]
+        NAMES_CHECKED.with(|n| n.set(n.get() + 1));
+        // SAFETY: as this function's.
+        let name = || unsafe { Binding::spelling(binding) };
+        // SAFETY: as this function's.
+        if !unsafe { self.in_reach(binding) } {
+            return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));
+        }
+        // What was used is a name, not a path: a name with a path ended is refused whole.
+        // SAFETY: as this function's.
+        if unsafe { Binding::read(binding).is_dead() || Binding::has_ended_path(binding) } {
+            return Err(ParseError::Resolve(ResolveError::Dead(name())));
+        }
+        Ok(())
+    }
+
+    /// The defaults of a value run here, each time `node` does: what they do is checked and noted as
+    /// it would be written here, done by that run.
+    ///
+    /// # Safety
+    /// `outside` must be an answer of [`crate::identities::default::outside`], or of several.
+    pub(super) unsafe fn use_outside(
+        &mut self,
+        node: DyadPtr,
+        outside: &Rc<Outside>,
+    ) -> Result<(), ParseError> {
+        let deeds = self.cx.lists.deeds();
+        // SAFETY: as this function's.
+        let used = unsafe { self.use_here(outside) };
+        self.cx.lists.all_done_by(deeds, node);
+        used
+    }
+
+    /// # Safety
+    /// As [`Self::use_outside`].
+    unsafe fn use_here(&mut self, outside: &Rc<Outside>) -> Result<(), ParseError> {
+        let mut read = Vec::new();
+        for &name in &outside.names {
+            // SAFETY: as this function's.
+            unsafe { self.check_live(name) }?;
+            self.check_made(name)?;
+            read.extend(self.heard_read(name));
+        }
+        self.note_facts(read);
+        // A branch the pass drops runs nothing.
+        if outside.only_reads() || self.cx.dropping > 0 {
+            return Ok(());
+        }
+        // SAFETY: as this function's.
+        unsafe {
+            let f = self.joined(outside)?;
+            self.check_call_reads(f)?;
+            self.note_call_effect(f, Hands::Nothing);
+        }
+        Ok(())
+    }
+
+    /// The function that does what `outside` does but read its names, so that a value made with it
+    /// asks what a call of one function asks, whatever number of others it calls (›Reading a
+    /// program takes time in step with its size; no walk runs once per path‹ [[R170]]). It is made
+    /// where a value is first made with it, and learns what a function still being read does as any
+    /// other caller of that one.
+    ///
+    /// # Errors
+    /// What refuses one of the things it does here.
+    ///
+    /// # Safety
+    /// As [`Self::use_outside`].
+    unsafe fn joined(&mut self, outside: &Rc<Outside>) -> Result<DyadPtr, ParseError> {
+        let mut todo = vec![outside.clone()];
+        while let Some(next) = todo.last().cloned() {
+            let known = todo.len();
+            if next.joined.get().is_none() {
+                todo.extend(next.parts.iter().filter(|part| part.joined.get().is_none()).cloned());
+                if todo.len() > known {
+                    continue;
+                }
+                // SAFETY: as this function's.
+                next.joined.set(Some(unsafe { self.join(&next) }?));
+            }
+            todo.pop();
+        }
+        Ok(outside.joined.get().expect("joined above"))
+    }
+
+    /// [`Self::joined`] of `outside`, whose `parts` are.
+    ///
+    /// # Errors
+    /// As that function's.
+    ///
+    /// # Safety
+    /// As that function's.
+    unsafe fn join(&mut self, outside: &Rc<Outside>) -> Result<DyadPtr, ParseError> {
+        let types = self.types;
+        let parts = outside.parts.iter().map(|part| part.joined.get().expect("joined before"));
+        let parts: Vec<DyadPtr> = parts.collect();
+        let f = self.rt.store.alloc_words(types.fn_type, &[std::ptr::null_mut(); FN_SLOTS]);
+        self.open_facts(f);
+        self.cx.frames.push(OpenFn::over(f, self.cx.scopes.depth(), self.cx.open.len()));
+        for &name in &outside.own {
+            self.note_own_name(f, name);
+        }
+        let around = std::mem::replace(&mut self.done_there, outside.clone());
+        // SAFETY: as this function's.
+        let done = unsafe { self.do_each(&outside.uses, &parts) };
+        self.done_there = around;
+        let OpenFn { statics, .. } = self.cx.frames.pop().expect("pushed above");
+        let read = self.unfinished.close(f);
+        done?;
+        // SAFETY: as this function's; `f` is the `FN_SLOTS`-word node made above.
+        unsafe {
+            self.write_facts(f, read, &statics);
+            // What runs is the default itself.
+            *(dyad::value(f) as *mut DyadPtr).add(FN_BODY) = types.void_;
+        }
+        self.finish_facts(f)?;
+        Ok(f)
+    }
+
+    /// The code being read does each of `uses`, and calls each of `parts`.
+    ///
+    /// # Safety
+    /// `uses` must hold reduced dyads from the store, and `parts` function nodes.
+    unsafe fn do_each(&mut self, uses: &[Use], parts: &[DyadPtr]) -> Result<(), ParseError> {
+        for &used in uses {
+            crate::identities::default::count_steps(1);
+            match used {
+                Use::Call(callee, hands) => {
+                    self.check_called(callee)?;
+                    self.note_call_effect(callee, hands);
+                }
+                Use::Handed(value) => {
+                    self.check_called(self.types.through(value))?;
+                    self.note_handed_moves(value);
+                }
+                Use::Makes(teardown) => self.check_end(teardown)?,
+                Use::Ends(place, ty, field) => self.note_ended_in(place, ty, field),
+                Use::Line => self.note_effect(),
+                Use::Unseen => self.note_unseen(),
+            }
+        }
+        for &part in parts {
+            self.check_call_reads(part)?;
+            self.note_call_effect(part, Hands::Nothing);
+        }
+        Ok(())
+    }
+
+    /// [`Self::check_call_reads`] of `callee`, for each code that comes to call the code being read
+    /// too: what a place holds is asked of the place there.
+    ///
+    /// # Safety
+    /// As that function's.
+    unsafe fn check_called(&mut self, callee: DyadPtr) -> Result<(), ParseError> {
+        self.check_call_reads(callee)?;
+        if !callee.is_null() && dyad::ty(callee) == self.types.binding_ {
+            self.note_outer_read(callee);
+        }
+        Ok(())
     }
 
     /// Whether a use here may read `binding`: its scope is open, or it is no place of a scope.

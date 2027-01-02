@@ -460,6 +460,45 @@ pub fn parse_message(e: &ParseError) -> String {
             "the declared or assigned type must be a type value"
                 .into()
         }
+        ParseError::DefaultUnheld => {
+            "a field starts with the value on its line, and no field can hold this value".into()
+        }
+        ParseError::DefaultUnfit(unfit) => {
+            use crate::parse::Unfit;
+            match &**unfit {
+                Unfit::OfCall(name) => format!(
+                    "a field's default runs for each new value, also after the call that makes \
+                     `{name}` has ended, so it may not use `{name}`"
+                ),
+                Unfit::Leaves => {
+                    "a field's default may not leave with `try`, a raise or `return` yet: it runs \
+                     in the function that makes the value, which may give no error"
+                        .into()
+                }
+                Unfit::OfDyad => {
+                    "a field's default may not be a `dyad` yet: the type would give the field the \
+                     size of the value the `dyad` holds, not a `dyad`'s own"
+                        .into()
+                }
+                Unfit::TypeAtRun => {
+                    "a field's default may not be `type T` yet where `T` is known only when the \
+                     program runs: each new value would hold the type `T` is now"
+                        .into()
+                }
+                Unfit::EachRead(field) => format!(
+                    "a field's default may not give a value that must be freed yet in a type with \
+                     a `run` or a `parse` of its own: each read of `{field}` would make a new \
+                     one, and nothing would free them"
+                ),
+                Unfit::TypedByRun { field, line, default } => format!(
+                    "the type of `{field}` is needed here, where every value of the type gets its \
+                     layout, but only a run of the default gives it, and the default runs for each \
+                     new value: write its type `T` first, as in `{line} T {default}`; for a `T` with \
+                     fields, give the value from a function, as in `make := fn () -> T ( … )` and \
+                     `{line} make()`"
+                ),
+            }
+        }
         ParseError::NameNeedsType => {
             "a name needs a type: write it, or `dyad ?` for one whose type changes".into()
         }
@@ -963,6 +1002,14 @@ pub fn parse_message(e: &ParseError) -> String {
                  `free := static fn () -> void ( … )`, which this type body does not declare"
             )
         }
+        ParseError::StartOverOwner(names) => {
+            let (under, over) = &**names;
+            format!(
+                "each new value writes `{over}` over `{under}`, whose default owns something, and \
+                 nothing would free that: let the two share no bytes, or let a new value start \
+                 with only one of them"
+            )
+        }
         ParseError::KeptEntry(name) => format!(
             "`{name}` cannot be kept in this `{{ … }}`'s value: the seed keeps a name whose value \
              moves whole into a field, as a number, a string, a map, a record or a pointer does"
@@ -1115,8 +1162,8 @@ pub fn parse_message(e: &ParseError) -> String {
              whole into a place, as a number, a string, a record or a pointer does"
         ),
         ParseError::MoveOfOuterName => {
-            "move or free of a name declared outside this loop or function body: \
-             the next pass or call would find it dead; move or free it outside, \
+            "move or free of a name declared outside this loop or function body, or this field's \
+             default: the next pass, call or value would find it dead; move or free it outside, \
              or hand it in as a parameter"
                 .into()
         }
