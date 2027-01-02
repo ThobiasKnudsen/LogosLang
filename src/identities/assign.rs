@@ -140,7 +140,7 @@ fn construct_in_place(
     if !unsafe { super::type_mod::is_native(types, native) } {
         return Err(ParseError::WrittenInPlaceNoNative(spelled));
     }
-    let value = p.parse_expression_cell()?;
+    let value = p.right_side(Some(&*tape))?;
     // SAFETY: a parsed cell holds a reduced dyad from the store.
     let made = unsafe { types.through(p.held_type_or(value.value(types))) };
     // SAFETY: `made` is a reduced dyad from the store.
@@ -194,9 +194,9 @@ fn write_into(
     p.write_waits(place)?;
     // SAFETY: as above.
     let value = if unsafe { super::place::is_placed_into(types, target) } {
-        p.parse_placed_side()?
+        p.placed_right_side(tape)?
     } else {
-        p.parse_expression_cell()?
+        p.right_side(Some(&*tape))?
     };
     let held_name = value.held_name(types);
     let at = value.start;

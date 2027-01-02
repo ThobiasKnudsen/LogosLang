@@ -1,7 +1,7 @@
-# Programs both parsers read, each a line of its own. After `=` both give the same value, and after `~` each
-# the address of a place of its own; after `!` the parser in identities/scope.logos refuses, with the error that
-# stands there, what the parser built in Rust runs; after `/` both refuse, that one with the error that stands there.
-# After `?` stands what is right, which not both of them give yet.
+# Programs both parsers read, each a line of its own. After `=` both give the same value, or the same error at the
+# same place, and after `~` each the address of a place of its own; after `!` the parser in identities/scope.logos
+# refuses, with the error that stands there, what the parser built in Rust runs; after `/` both refuse, that one with
+# the error that stands there. After `?` stands what is right, which not both of them give yet.
 # `open` starts a scope that identities/scope.logos reads itself, where it leaves a `(` to Rust; for the parser built
 # in Rust it is a `(`.
 
@@ -160,7 +160,6 @@ mk := fn (t := type) -> type ( type ( parse := static pub fn (tape := parsing_ta
 g := fn (x := f64) -> i32! ( n := try i32 lossy (x), n + 1 ), g
 y := lossy (f32 -7.5), n := try u8 y, n
 g := fn (a := i32) -> i32 ( a + 1 ), y := lossy (f64 2.5), g(try i32 y)
-g := scope ( a := i32 1, a ), g.:start.rhs.dyads.size
 sq := type ( a := i32, output_type := static type i32, tag := pub static i32 7, run := static pub fn () -> output_type ( a * a ), parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = sq, tape[0].a = tape[-1], tape.is_constructed[0] = true, tape.remove(-1) ) ), sq
 x := i32 1, (x + 2).rhs
 x := i32 5, (&x).output_type == @i32
@@ -470,6 +469,68 @@ g := fn () -> type ( i32 ), zap := type ( parse_rank := static pub f64 95, parse
 r := type ( n := pub mut i32, free := static pub fn () -> void ( print «free {n}» ) ), a := r (3), nosuch
 logos file «nosuch.logos»
 
+# What stands right of a `:=` and of a `=`, read by identities/scope.logos as a line of its own.
+x := mut i32 1, x + open x = 10, y := open x = 20, x + 1), y)
+p := fn (n := i32) -> i32 ( print «{n}», n ), y := p(1) + open p(2) + 1) * 2, y + p(3)
+fn () -> bool ( x := mut direction right, x = left, x == left )
+fn (n := u64, t := type) -> type ( offset n t )
+f := fn (n := i32) -> i32 ( if n == 0 (i32 7) else ( f(n - 1) ) ), f(3)
+node := type ( v := pub i32, next := pub @node ), node.size_bytes
+x := open y := i32 5, y + 1 ), x
+print «a», x := static open print «b», i32 1 ), print «c»
+x := i32 5 + 1 == 6
+a := b := 5
+x := 5 6
+# A right side that holds a scope, a word whose `parse` is written in Logos, an `import`, a `static`.
+x := open x1 := i32 5, x1 + 1) * 2, x
+x := mut vec i32 [1, 2], x.append(3), x[2]
+m := import file «nosuch.logos», m
+print «1», a := static open print «2», b := static (print «3», i32 3), b + 1), print «4», a
+x := mut i32 1, x = 5, y := static x, y
+k := i32 1, x := open k + open k + open k + 1) + 1) + 1), x
+# Refused in a right side, the next program then declares the same names anew.
+x := x + 1
+x := i32 5, x
+y := open z := nosuch), y
+z
+y := i32 1, z := open w := open v := y + nosuch, v), w), z
+v
+v := i32 1, w := v + 1, z := w + 1, z
+w := static nosuch
+w := i32 4, w
+p := type ( v := pub nosuch )
+p := i32 7, p
+n := mut i32 1, n = open k := nosuch), n
+k := i32 3, n := mut i32 1, n = k, n
+# What stands left of the whole line has run before a point right of its `:=`, and no word there takes it.
+x := -5, x
+x := - 5, x
+x := i32 1, x + (y := (x = 10, x + 1), y)
+x := mut i32 1, x + open y := open x = 10, x + 1), y)
+x := mut i32 1, x + (y := (x = 10, x + 1), y)
+x := mut i32 1, x + open a := x + 1, a + open b := open x = 10, x + a), b) + x) + x
+g := mut i32 0, n := fn () -> i32 ( g = g + 1, g ), n() + open y := n() * 10 + open z := n() * 100, z), y) + n()
+1 + y := 2, y
+i32 8 + open print «a», i32 9)
+i32 8 + open y := i32 6, y)
+# A word of the line finds its own place, not that of the same word in a scope right of it.
+x := i32 2, mut x + open n := mut i32 7, n = 4, n)
+x := i32 2, y := mut x + open z := mut i32 7, z = 4, z), y
+x := i32 2, static x + open n := static i32 7, print «{n}», n)
+# What `:=` reads besides a value: `mut`, `static`, a type alone, `?`.
+x := mut static i32 5, x
+x := ?, x
+x := mut ?, x
+x := mut i32, x = 3, x
+x := pub i32, 1
+n := 64, x := offset n pub i32, 1
+# `=`, into a name, through a pointer, into an item and into a field.
+x := mut i32 1, x = open x = 3, x + 1), x
+x := mut i32 1, x = x = 3
+a := mut i32 1, b := &a, b@ = open b@ + 4), a
+v := mut array mut i32 [1, 2, 3], v[1] = open 3 + 4), v[1]
+r := type ( a := pub mut i32 ), q := mut r (1), q.a = open q.a + 4), q.a
+
 ~
 x := mut pub i32 5, a := x:attributes, a
 t := type offset 32 pub i32, a := t.:start.rhs.:attributes, a
@@ -477,21 +538,12 @@ u := type ( a := i64, s := pub static fn () -> i64 ( a ) ), t := type ( n := pub
 q := type ( element_type := static type i32, v := i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = (alloc 1 of tape[0].element_type 9).value, tape.is_constructed[0] = true ) ), q
 d := mut dyad, d = i64 5, p := &d, e := dyad p, e
 
-! expected one expression, found more
-# `:=` still reads its right side in Rust, to which `open` is no bracket: stand-in for #1270.
-x := mut i32 1, x + open x = 10, y := open x = 20, x + 1), y)
-p := fn (n := i32) -> i32 ( print «{n}», n ), y := p(1) + open p(2) + 1) * 2, y + p(3)
-
-! error.not_a_position: reading has started already, or it was given no position
-# `scope` names the type whose `parse_on` reads a `(`, so it runs where no `(` stands.
+! this identity's constructor failed while parsing: error.not_a_position: reading has started already, or it was given no position
+# `scope` names the type whose `parse_on` reads a `(`, so it runs where no `(` stands. So too in the next one.
 t := type scope, t == scope
 
-! expected a `(` here
-# The signature `fn` built has no turn of its own, so nothing takes the `(` after it. So too in the last one.
-fn () -> bool ( x := mut direction right, x = left, x == left )
-
-! `n` is not in scope here
-fn (n := u64, t := type) -> type ( offset n t )
+/ this identity's constructor failed while parsing: error.not_a_position: reading has started already, or it was given no position
+g := scope ( a := i32 1, a ), g.:start.rhs.dyads.size
 
 # A word that is a type, asked for one of its own fields: stand-in for #1295.
 ! `parse_rank` is not in scope here
@@ -512,3 +564,18 @@ c := type ( x := i32, y := static i32 5 ), c.y
 ? i64 : type
 pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type
 x := mut i32 3, open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n:type)
+
+# Stand-in for #1312.
+! error.unconstructed: expected one expression, found more
+i32 -5
+! expected one expression, found more
+x := i32 -5, x
+n := mut i32 1, n = i32 -5, n
+! a gate word takes the nearest value to its right
+mut -5
+
+# Stand-in for #1313.
+! a line that needs a type known only when it runs is parsed then, and here it failed:
+void
+/ run error: a line that needs a type known only when it runs is parsed then, and here it failed:
+x := void, x

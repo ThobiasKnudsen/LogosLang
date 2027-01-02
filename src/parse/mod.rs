@@ -56,7 +56,7 @@ pub(crate) use operands::GROUP_WALKS;
 pub use quotes::*;
 pub(crate) use read_in_logos::{Beside, LogosStep, Stands};
 #[cfg(test)]
-pub(crate) use read_in_logos::{LAST_READ, READ_BY};
+pub(crate) use read_in_logos::{LAST_READ, READ_BY, REFUSED_AT};
 pub use scopes::*;
 pub use tape::*;
 pub use types::*;
@@ -300,8 +300,8 @@ struct Context<'a> {
     /// The tape the innermost scope's line being read is built on, compared by address only: a
     /// reader's right side is built on a tape of its own.
     line_tape: *const tape::ParsingTape,
-    /// What `line_tape` holds of a line identities/scope.logos reads; `None` for any other.
-    in_logos: Option<Box<read_in_logos::WordOnLine>>,
+    /// The word of a line identities/scope.logos reads whose `parse` runs; `None` where none does.
+    in_logos: Option<Box<read_in_logos::WordOnLine<'a>>>,
     /// The line that gave the program its value, with the value.
     program_value: Option<(DyadPtr, i64)>,
     /// Each `( … )` cell closed with a line refused as a line of a scope, where that line starts

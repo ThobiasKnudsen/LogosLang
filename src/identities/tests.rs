@@ -10193,6 +10193,8 @@ fn tape_files(names: &str) -> Vec<carried::File> {
 /// identities/scope.logos.
 struct BothRuns {
     given: [Result<String, String>; 2],
+    /// Where each refused the program, as a byte of it after its `(`.
+    refused_at: [Option<usize>; 2],
     /// What it printed, in order, the `free` of what it made included.
     printed: [String; 2],
     /// Of each line its scope holds, whether it is a comment.
@@ -10279,6 +10281,7 @@ fn run_by_both(
                 ParseError::Run(e) => crate::report::run_message(&e),
                 e => crate::report::parse_message(&e),
             });
+            let refused_at = given.is_err().then(|| p.offset());
             let freed = if given.is_ok() {
                 p.hand_exit();
                 Vec::new()
@@ -10299,23 +10302,29 @@ fn run_by_both(
             }
             let words = store.listed.last().map_or(0, crate::parse::ListedText::words_read);
             let printed = print::PRINTED.take().expect("set above");
-            (given, String::from_utf8(printed).expect("a program prints text"), comments, words)
+            let printed = String::from_utf8(printed).expect("a program prints text");
+            (given, printed, comments, words, refused_at)
         };
         for line in &session {
             run(line, false, true).0.unwrap();
         }
         for program in programs {
             let rust_text = program.replace("open ", "(");
-            let (by_rust, rust_printed, rust_comments, _) =
+            let (by_rust, rust_printed, rust_comments, _, rust_at) =
                 run(&format!("({rust_text})"), false, false);
             let text = format!("open {program})");
             crate::parse::WORDS_SCANNED.set(0);
-            let (by_logos, logos_printed, logos_comments, read) =
+            crate::parse::REFUSED_AT.set(None);
+            let (by_logos, logos_printed, logos_comments, read, _) =
                 run(&format!("try read(«{text}»)"), true, false);
+            // The byte of the text in which each `open` is a `(`.
+            let logos_at = crate::parse::REFUSED_AT.take().filter(|_| by_logos.is_err());
+            let logos_at = logos_at.map(|at| text[..at].replace("open ", "(").len());
             let scanned = crate::parse::WORDS_SCANNED.get();
             let read_by = crate::parse::READ_BY.take().into_iter();
             let both = BothRuns {
                 given: [by_rust, by_logos],
+                refused_at: [rust_at, logos_at].map(|at| at.map(|at| at.saturating_sub(1))),
                 printed: [rust_printed, logos_printed],
                 comments: [rust_comments, logos_comments],
                 words: (read, words_of(&text)),
@@ -10425,6 +10434,65 @@ fn a_comment_is_the_same_line_of_its_scope_by_both_parsers() {
     });
 }
 
+/// Declarations inside each other's right side run as deep as both parsers read them, and each is
+/// looked through once (›Reading a program takes time in step with its size; no walk runs once per
+/// path‹ [[R170]]).
+#[test]
+fn declarations_inside_each_other_are_looked_through_once_however_deep() {
+    const DEPTHS: [usize; 4] = [3, 12, 21, 200];
+    let nested = |n: usize| {
+        let opens: String = (0..n).map(|i| format!("a{i} := open ")).collect();
+        let ends: String = (0..n).rev().map(|i| format!("), a{i} + 1")).collect();
+        format!("{opens}i32 1{ends}")
+    };
+    let (mut scanned, mut depths) = (Vec::new(), DEPTHS.into_iter());
+    over_identities(DEPTHS.map(nested).to_vec(), move |program, both| {
+        let depth = depths.next().unwrap();
+        let given = Ok(format!("{} : i32", depth + 1));
+        assert_eq!(both.given, [given.clone(), given], "{program}");
+        assert_eq!(both.words.0, both.words.1, "identities/scope.logos reads every word");
+        scanned.push(both.scanned);
+        if let [few, more, most, ..] = scanned[..] {
+            assert_eq!(more - few, most - more, "{scanned:?}");
+        }
+    });
+}
+
+/// What an error in a right side left undeclared is declared anew by a later line of the session,
+/// and a line with no error keeps what it declared.
+#[test]
+fn a_session_declares_again_what_an_error_in_a_right_side_left() {
+    const UNKNOWN: &str = "unknown name `nosuch`";
+    const LINES: &[(&str, &str)] = &[
+        ("x := x + 1", "`x` is used inside its own declaration, before its value is built"),
+        ("x := i32 5, x", "5"),
+        ("y := ( z := nosuch )", UNKNOWN),
+        ("z", "unknown name `z`"),
+        ("y", "unknown name `y`"),
+        ("w := static nosuch", UNKNOWN),
+        ("w := i32 4, w", "4"),
+        ("p := type ( v := pub nosuch )", UNKNOWN),
+        ("p := i32 7, p", "7"),
+        ("f := fn () -> i32 ( nosuch )", UNKNOWN),
+        ("f := i32 8, f", "8"),
+        ("n := mut i32 1, n", "1"),
+        ("n = ( k := nosuch )", UNKNOWN),
+        ("k := i32 3, n = k, n", "3"),
+        ("a := i32 1, b := ( c := ( d := a + nosuch, d ), c ), b", UNKNOWN),
+        ("d := i32 9, c := d + 1, b := c + 1, b", "11"),
+    ];
+    let lines = std::iter::once("i32 0").chain(LINES.iter().map(|&(line, _)| line));
+    let given =
+        in_one_session(vec![], lines.map(String::from).collect(), 1, |_: &mut (), _, _, p| {
+            p.read_lines(crate::parse::LinesEnd::TextEnd)?;
+            Ok(p.finish()?.map(|(_, bits)| bits.to_string()).unwrap_or_default())
+        });
+    for (&(line, wanted), given) in LINES.iter().zip(&given) {
+        let (Ok(given) | Err(given)) = given;
+        assert_eq!(given, wanted, "{line}");
+    }
+}
+
 /// The programs of tests/fixtures/both_parsers.txt, each by both parsers.
 #[test]
 fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
@@ -10441,10 +10509,12 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
     let (mut expected, mut wrong) = (expected.into_iter(), Vec::new());
     let mut left = expected.len();
     over_identities(programs, move |program, both| {
-        let BothRuns { given: [rust, logos], printed, words, read_by, .. } = both;
+        let BothRuns { given: [rust, logos], printed, words, read_by, refused_at, .. } = both;
         let (_, (kind, says)) = expected.next().unwrap();
+        // What is refused only once the text is read to its end has no place in it.
+        let one_place = refused_at[1].is_none_or(|at| refused_at[0] == Some(at));
         let as_expected = match kind {
-            "=" => rust == logos && printed[0] == printed[1],
+            "=" => rust == logos && printed[0] == printed[1] && one_place,
             "~" => rust.is_ok() && logos.is_ok(),
             "?" => [rust, logos].iter().any(|given| given.as_deref() != Ok(says)),
             _ => {
@@ -10454,7 +10524,7 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
         if !as_expected {
             wrong.push(format!(
                 "{program}\n  Rust {rust:?}\n  Logos {logos:?}, {words:?} words, {read_by:?}\n  \
-                 printed {printed:?}"
+                 printed {printed:?}, refused at {refused_at:?}"
             ));
         }
         left -= 1;
