@@ -66,6 +66,8 @@ parse_tape := pub type (
     edits := pub mut u64 0,
     # The first place on the line that was written since the driver put its own here: a word there may have its turn.
     changed := pub mut i32 0,
+    # The last such place.
+    changed_to := pub mut i32 0,
     # What stands on the line before this place has run where a word needed what it gives, until a word there is written.
     ran := pub mut i32 0,
     # What a view read ahead and could not build: its reads give no `!`, so the driver raises it after the `parse`.
@@ -75,7 +77,7 @@ parse_tape := pub type (
     empty := static pub fn () -> parse_tape (
         nodes := mut vec mut node [],
         nothing := _nothing(),
-        return parse_tape (nodes, 0, false, 0, 0, 0, nothing)
+        return parse_tape (nodes, 0, false, 0, 0, 0, 0, nothing)
     ),
     _nothing := static fn () -> void! ( ),
     has_failed := static pub fn () -> bool ( failed catch ( return true ), return false ),
@@ -124,6 +126,7 @@ parse_tape := pub type (
     _edited := static fn (idx := i32) -> void (
         edits = edits + 1,
         if idx < changed ( changed = idx ),
+        if idx > changed_to ( changed_to = idx ),
         if idx < ran ( ran = idx )
     ),
 

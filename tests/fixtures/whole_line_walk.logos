@@ -1,0 +1,38 @@
+    # The word whose turn it is, found on the whole line: the highest `parse_rank`, and of several with that rank the
+    # last one that groups `right`, or else the first.
+    unparsed_highest_rank := static fn (view:=parse_tape_view, start:=i32, end:=i32, walk:=@mut turns_walk) -> i32! (
+        tape := view.tape,
+        best := mut parse_tape.VOID_INDEX,
+        best_rank := mut f64 0,
+        k := mut start,
+        while k != end (
+            if not (tape@.is_parsed_at(k)) (
+                d := tape@.get(k, 0),
+                if not (parse_tape_view.has_parse(d)) (
+                    word := parse_tape_view (tape, k),
+                    try word.stand_alone()
+                ) else (
+                    rank := parse_tape_view.rank(d),
+                    if best == parse_tape.VOID_INDEX or rank > best_rank (
+                        best = k, best_rank = rank
+                    ) else if rank == best_rank (
+                        if (d@.associativity == right) ( best = k )
+                    )
+                )
+            ),
+            k = tape@.index_of(k, 1)
+        ),
+        if best == parse_tape.VOID_INDEX ( return try _wake_bracket(tape, start, end) ),
+        return best
+    ),
+    _wake_bracket := static fn (tape := @mut parse_tape, start := i32, end := i32) -> i32! (
+        k := mut start,
+        while k != end (
+            next := tape@.index_of(k, 1),
+            value := if next == end ( &void ) else ( bracket_wakes(tape@.get(k, 0)) ),
+            if value != &void ( try tape@.set_dyad_at(k, value), return k ),
+            k = next
+        ),
+        return parse_tape.VOID_INDEX
+    )
+)
