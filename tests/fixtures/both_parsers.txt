@@ -510,3 +510,6 @@ c := type ( x := i32, y := static i32 5 ), c.y
 =
 pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type
 x := mut i32 3, open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n:type)
+x := mut i32 3, n := (x = 4, x) * (pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), -(pick(x) 5)), n:type
+open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type )
+x := mut i32 3, m := (pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n ), m:type

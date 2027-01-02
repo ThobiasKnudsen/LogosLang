@@ -10391,6 +10391,10 @@ fn a_point_runs_what_stands_left_of_it_on_every_line_around_it() {
         ("p(1) + open x = p(2), g(3) 5 + x) * p(4) + p(5)", "1 2 g3 4 5", "34 : i32"),
         ("p(1) + open x = p(2), p(3) + open x = p(4), g(5) 5)) + p(6)", "1 2 3 4 g5 6", "15 : i32"),
         ("p(1) + open g(2) 5) * open g(3) 6) + p(4)", "1 g2 g3 4", "35 : i32"),
+        ("open not (p(1) == 2) and not (g(2) == i64))", "1 g2", "true : bool"),
+        ("open not open p(1) == 2) and not open g(2) == i64))", "1 g2", "true : bool"),
+        ("x - (x * x) + open g(2) 4 + x - (x + x))", "g2", "3 : i32"),
+        ("x - open x * x) + open g(2) 4 + x - open x + x))", "g2", "3 : i32"),
         (
             "pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x = 3, \
              open n := (x = 4, x) * -(pick(x) 5), n:type)",
