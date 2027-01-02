@@ -9339,15 +9339,23 @@ fn what_a_default_does_is_told_once_and_only_what_leaves_it() {
     }
 }
 
-/// The names looked at to read what `program` gives for 20 and for 80 of each thing, past those
-/// for none of them. `program` is given what repeats a text, with its number for each `{}`. Each
-/// run on a thread of its own.
-fn names_looked_at(program: impl Fn(&dyn Fn(&str) -> String) -> String) -> [usize; 2] {
+/// What this thread looked at so far for what the defaults of the values it made do: nodes of a
+/// default, things one does, names and facts.
+fn looked_at_for_defaults() -> usize {
+    super::default::DEFAULT_STEPS.with(|n| n.get())
+        + crate::parse::NAMES_CHECKED.with(|n| n.get())
+        + crate::parse::FACT_STEPS.with(|n| n.get())
+}
+
+/// What is looked at ([`looked_at_for_defaults`]) to read what `program` gives for 20 and for 80 of
+/// each thing, past what is for none of them. `program` is given what repeats a text, with its
+/// number for each `{}`. Each run on a thread of its own.
+fn looked_at(program: impl Fn(&dyn Fn(&str) -> String) -> String) -> [usize; 2] {
     let [none, few, many] = [0, 20, 80].map(|times| {
         let src = program(&|text| (0..times).map(|i| text.replace("{}", &i.to_string())).collect());
         on_work_stack(move || {
             assert_eq!(run_in_section(&src), 1, "{src}");
-            crate::parse::NAMES_CHECKED.with(|n| n.get())
+            looked_at_for_defaults()
         })
     });
     [few - none, many - none]
@@ -9360,7 +9368,7 @@ fn names_looked_at(program: impl Fn(&dyn Fn(&str) -> String) -> String) -> [usiz
 fn what_the_functions_of_a_default_read_is_joined_once_for_its_values() {
     for place in ["{}", "f := fn () -> i32 ( {}1 ), z := f(), "] {
         for does in ["", "w = 1, "] {
-            let [few, many] = names_looked_at(|each| {
+            let [few, many] = looked_at(|each| {
                 format!(
                     "w := mut i32 0, {}s := fn () -> i32 ( {}0 ), {}t := type ( y := pub i32 ({}1) ), \
                      {}v := t, v.y",
@@ -9373,7 +9381,7 @@ fn what_the_functions_of_a_default_read_is_joined_once_for_its_values() {
             });
             // Four times the values look at four times the names, and not through four times the
             // functions.
-            assert!(few > 0 && many <= 20 * few, "{place} {does}: {few} for 20, {many} for 80");
+            assert!(few > 0 && many <= 14 * few, "{place} {does}: {few} for 20, {many} for 80");
         }
     }
 }
@@ -9386,7 +9394,7 @@ fn what_the_defaults_a_node_holds_do_is_joined_once_for_its_type() {
     // A node made from `200` fills no field, and each other node one.
     for operand in ["200", "{}"] {
         for does in ["", "w = 1, "] {
-            let [few, many] = names_looked_at(|each| {
+            let [few, many] = looked_at(|each| {
                 format!(
                     "w := mut i32 0, {}s := fn () -> i32 ( {}0 ), {}t := type ( n := pub i32, \
                      {}parse_rank := static pub 60, \
@@ -9400,7 +9408,7 @@ fn what_the_defaults_a_node_holds_do_is_joined_once_for_its_type() {
                     each(&format!("x{{}} := t {operand}, ")),
                 )
             });
-            assert!(few > 0 && many <= 20 * few, "t {operand} {does}: {few} for 20, {many} for 80");
+            assert!(few > 0 && many <= 10 * few, "t {operand} {does}: {few} for 20, {many} for 80");
         }
     }
 }
@@ -9410,7 +9418,14 @@ fn what_the_defaults_a_node_holds_do_is_joined_once_for_its_type() {
 /// for each path to it, and the store grows with the types. Each run on a thread of its own.
 #[test]
 fn what_a_default_does_is_listed_once_whatever_paths_lead_to_it() {
-    for does in ["s := static mut i32 1, s", "m", "m = 1, 1", "b = bag (2), 1", "g(& b), 1"] {
+    for (does, default) in [
+        ("s := static mut i32 1, s", "h()"),
+        ("m", "h()"),
+        ("m", "m"),
+        ("m = 1, 1", "h()"),
+        ("b = bag (2), 1", "h()"),
+        ("g(& b), 1", "h()"),
+    ] {
         let [none, few, many] = [0, 8, 16].map(|levels| {
             let types: String = (1..=levels)
                 .map(|i| {
@@ -9421,23 +9436,36 @@ fn what_a_default_does_is_listed_once_whatever_paths_lead_to_it() {
             let src = format!(
                 "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 9 ) ), \
                  b := mut bag (1), m := mut i32 1, g := fn (v := @ mut bag) -> void ( v@ = bag (3) ), \
-                 h := fn () -> i32 ( {does} ), t0 := type ( a := pub i32 h() ), {types}\
+                 h := fn () -> i32 ( {does} ), t0 := type ( a := pub i32 {default} ), {types}\
                  f := fn () -> i32 ( v := t{levels}, 1 ), i32 1"
             );
             on_work_stack(move || {
                 let (value, bytes) = run_read(&src, true).unwrap();
                 assert_eq!(value, 1, "{src}");
-                let steps = super::default::DEFAULT_STEPS.with(|n| n.get())
-                    + crate::parse::NAMES_CHECKED.with(|n| n.get())
-                    + crate::parse::FACT_STEPS.with(|n| n.get());
-                [steps, bytes]
+                [looked_at_for_defaults(), bytes]
             })
         });
         for (i, what) in ["steps", "bytes"].into_iter().enumerate() {
             let [few, many] = [few[i] - none[i], many[i] - none[i]];
-            assert!(few > 0 && many <= 3 * few, "{does}: {few} {what} for 8 types, {many} for 16");
+            let shown = format!("{default}, {does}: {few} {what} for 8 types, {many} for 16");
+            assert!(few > 0 && many <= 3 * few, "{shown}");
         }
     }
+}
+
+/// Defaults that only read names only read them together too, each once, so a value made with them
+/// asks for nothing but those names.
+#[test]
+fn defaults_that_only_read_names_do_no_more_together() {
+    use super::default::Outside;
+    let (_store, _, core) = new_core();
+    let [a, b] = [core.bool_, core.void_];
+    let reads = |names: &[DyadPtr]| {
+        std::rc::Rc::new(Outside { names: names.to_vec(), ..Outside::default() })
+    };
+    let both = Outside::of_all([reads(&[a]), reads(&[a, b])].into_iter());
+    assert!(both.only_reads());
+    assert_eq!(both.names, [a, b]);
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what

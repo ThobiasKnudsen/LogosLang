@@ -29221,6 +29221,7 @@ fn a_field_takes_the_room_of_the_value_its_line_gives() {
 fn a_name_a_default_reads_is_alive_where_a_value_is_made() {
     let m = "a := mut vec mut i32 [1], w := type ( n := pub i32, free := static pub fn () -> void ( a[0] = a[0] + n ) ), \
              g := fn () -> i32 ( a[0] ), r := type ( y := pub i32 a[0] ), p := fn () -> dyad ( i32 0 ), \
+             rg := type ( y := pub i32 g() ), place := mut g, rp := type ( y := pub i32 place() ), \
              pg := fn () -> dyad ( i32 a[0] ), d := mut dyad i32 0";
     let dead = "`a` is dead here: it was moved or freed above";
     let runs = [
@@ -29235,6 +29236,8 @@ fn a_name_a_default_reads_is_alive_where_a_value_is_made() {
         "( k := g, k() )",
         "( k := mut g, k() )",
         "( v := r, v.y )",
+        "( v := rg, v.y )",
+        "( v := rp, v.y )",
         "( k := fn () -> i32 ( v := r, v.y ), k() )",
     ];
     let held = [
@@ -29411,7 +29414,10 @@ fn a_write_into_a_part_of_a_field_keeps_the_rest_of_its_default() {
          set := static pub fn () -> void ( n = n + 5 ), get := static pub fn () -> i32 ( n ) ), \
          mk := fn () -> pr ( print «made», pr (1, 2) ), t := type ( p := pub mut mk(), {parse} ), \
          two := type ( q := pub mut pr, k := pub mut i32 ), \
-         tw := type ( p := pub mut two (pr (1, 2), 3), {parse} ), \
+         tw := type ( p := pub mut two (pr (1, 2), 3), {parse} ), g := mut pr (1, 2), \
+         on := type ( p := pub mut mk(), parse_rank := static pub 60, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = on, \
+         tape[0].p = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
          un := type union ( b := mut i64, i := mut i32 ), pu := type ( u := pub mut un, m := pub mut i32 ), \
          mu := fn () -> pu ( x := mut pu, x.u.i = 3, x.m = 4, x ), tu := type ( p := pub mut mu(), {parse} ), \
          reads := fn (x := t) -> i32 ( x.p.n ), writes := fn (x := mut t) -> void ( x.p.n = 5 )"
@@ -29437,6 +29443,8 @@ fn a_write_into_a_part_of_a_field_keeps_the_rest_of_its_default() {
             ("v := mut tw, v.p.q.n = 5, print «{v.p.q.n} {v.p.q.m} {v.p.k}»", "5 2 3"),
             ("v := mut tw, v.p.q = pr (7, 8), print «{v.p.q.n} {v.p.q.m} {v.p.k}»", "7 8 3"),
             ("v := mut tu, v.p.u.i = 7, print «{v.p.u.i} {v.p.m}»", "7 4"),
+            // A field that holds an operand writes into what that names.
+            ("v := mut (on g), v.p.n = 5, print «{v.p.n} {v.p.m} {g.n}»", "5 2 5"),
             // A read runs the default again, and leaves the field as it is.
             ("v := mut t, print «{v.p.get()}», print «{v.p.get()}»", "made|1|made|1"),
             ("v := mut t, print «{reads(v)}», print «{reads(v)}»", "made|1|made|1"),
@@ -39932,11 +39940,16 @@ fn a_call_on_an_element_of_a_list_it_may_grow_is_refused() {
     ] {
         assert_refused_on_both_tiers(IN_USE, says, &[body]);
     }
-    // A field's default, which runs for each value `g` makes.
+    // A field's default, which runs for each value `g` makes, and for none in a branch never taken.
+    let defs = format!("{IN_USE}, ty := type ( n := pub mut i32 (grow()) )");
     assert_refused_on_both_tiers(
-        &format!("{IN_USE}, ty := type ( n := pub mut i32 (grow()) )"),
+        &defs,
         "`g` may grow `a` while `a[0]` is in use",
         &["g := fn () -> i32 ( v := ty, 5 ), a[0].put(g)"],
+    );
+    assert_runs_on_both_tiers(
+        &defs,
+        &[("g := fn () -> i32 ( if 1 == 2 v := ty, 5 ), a[0].put(g), print «{a[0].x}»", "5\n")],
     );
 }
 
@@ -40842,6 +40855,7 @@ fn a_call_on_a_value_is_refused_where_a_default_it_runs_ends_the_value() {
         "{ENDED}, e := type ( n := pub i32, free := static pub fn () -> void ( v = bag (n) ) ), \
          bc := type ( y := pub i32 g() ), hc := fn () -> i32 ( q := mut bc, q.y ), \
          bv := type ( y := pub i32 (( v = bag (7), 1 )) ), \
+         bn := type ( y := pub i32 (( q := bc, q.y )) ), \
          be := type ( y := pub i32 (e (6)).n ), \
          br := type ( y := pub i32 gr() ), hr := fn () -> i32 ( q := mut br, q.y ), \
          bw := type ( y := pub i32 (( w = bag (7), 1 )) )"
@@ -40852,6 +40866,7 @@ fn a_call_on_a_value_is_refused_where_a_default_it_runs_ends_the_value() {
             "`( q := mut bc, q.y )` may replace or free `v` while `k` uses it",
         ),
         ("k(v, ( q := mut bv, q.y )).free()", "may replace or free `v` while `k` uses it"),
+        ("k(v, ( q := mut bn, q.y )).free()", "may replace or free `v` while `k` uses it"),
         ("k(v, ( q := mut be, q.y )).free()", "may replace or free `v` while `k` uses it"),
         ("k(v, hc()).free()", "`hc()` may replace or free `v` while `k` uses it"),
         ("kf(v, hc).free()", "`hc` may replace or free `v` while `kf` uses it"),
@@ -40907,9 +40922,11 @@ fn a_call_on_a_value_is_refused_where_a_default_runs_the_function_being_read() {
         "h1 := fn (o := s) -> i32 ( o.step(0) ), h1(s (1))",
         "h1 := fn () -> s ( s (1) ), h2 := fn () -> i32 ( h1().step(0) ), h2()",
         "h1 := fn (h := fn (n := i32) -> i32) -> i32 ( h(0) ), h1(s.step)",
+        "q := t0, q.y",
     ] {
         let s = format!(
             "s := type ( x := pub i32, step := static pub fn (n := i32) -> i32 ( \
+                 t0 := static type ( y := pub i32 step(0) ), \
                  t := static type ( y := pub i32 (( {default} )) ), \
                  if n == 1 ( return k(v, ( q := t, q.y )) ), \
                  v = bag (7), 1 \
