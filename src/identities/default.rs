@@ -7,7 +7,7 @@
 //! what it does there, for the code that makes the value to answer for.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::binding::Binding;
@@ -16,8 +16,8 @@ use super::place::{words_of, Layout};
 use super::read::{self, read_kind, Dispatch, Read};
 use super::start::{self, Starts};
 use super::{
-    array, carried, declare, drop_model, fn_mod, for_mod, gate, meta, mint, pointer, scope, slots,
-    this, union, waiting,
+    array, declare, drop_model, fn_mod, for_mod, gate, meta, mint, pointer, scope, slots, this,
+    union, waiting,
 };
 use crate::binding::Frame;
 use crate::dyad;
@@ -43,20 +43,6 @@ pub(crate) enum Use {
     Unseen,
 }
 
-impl Use {
-    /// The functions, and the places that hold one, it calls or hands on.
-    ///
-    /// # Safety
-    /// It must hold reduced dyads from the store.
-    pub(crate) unsafe fn functions(self, types: &Core) -> Vec<DyadPtr> {
-        match self {
-            Use::Call(callee, _) => vec![callee],
-            Use::Handed(value) => drop_model::functions_in(types, value),
-            _ => Vec::new(),
-        }
-    }
-}
-
 /// What a default does in the code that runs it.
 #[derive(Debug, Default)]
 pub(crate) struct Outside {
@@ -68,10 +54,7 @@ pub(crate) struct Outside {
     pub parts: Vec<Rc<Outside>>,
     /// The names a line or a loop in it declares, which no code outside it meets.
     pub own: HashSet<DyadPtr>,
-    /// Whether a line that waits for the run may run while it does.
-    pub may_wait: bool,
-    /// The function that does its `uses` and `parts`, as far as it was read off them
-    /// ([`crate::parse::Parser::joined`]).
+    /// The function that does its `uses` and `parts` ([`crate::parse::Parser::joined`]).
     pub joined: Cell<Option<DyadPtr>>,
 }
 
@@ -90,9 +73,7 @@ impl Outside {
             }
             parts.retain(|part| !part.only_reads());
         }
-        let may_wait = uses.iter().any(|used| !matches!(used, Use::Line))
-            || parts.iter().any(|part| part.may_wait);
-        Outside { names, uses, parts, own, may_wait, joined: Cell::new(None) }
+        Outside { names, uses, parts, own, joined: Cell::new(None) }
     }
 
     /// Whether it does nothing but read, write or point at names.
@@ -121,38 +102,6 @@ impl Each {
     fn is_new(&mut self, part: &Rc<Outside>) -> bool {
         !(part.names.is_empty() && part.only_reads()) && self.0.insert(Rc::as_ptr(part))
     }
-}
-
-/// Whether `name` is written in the text the run starts with, so no program ends or writes it.
-///
-/// # Safety
-/// `name` must be a binding dyad from the store.
-unsafe fn is_of_start(types: &Core, name: DyadPtr) -> bool {
-    let home = Binding::read(Binding::origin_of(name)).scope;
-    !home.is_null() && scope::section_of(home).is_none_or(|s| carried::is_section(types, s))
-}
-
-/// Whether `f` is a function that does nothing outside a default that declares `own`, kept in
-/// `inside`. One that calls a function still being read, which may yet do more, reads that one's
-/// name, declared outside.
-///
-/// # Safety
-/// `f` must be a dyad from the store.
-unsafe fn stays_inside(
-    types: &Core,
-    own: &HashSet<DyadPtr>,
-    inside: &mut HashMap<DyadPtr, bool>,
-    f: DyadPtr,
-) -> bool {
-    *inside.entry(f).or_insert_with(|| {
-        if !crate::parse::only_reads(types, f) {
-            return false;
-        }
-        let read = crate::parse::fn_outer(f);
-        count_steps(read.len());
-        // SAFETY: a function lists binding dyads from the store.
-        read.iter().all(|name| own.contains(name) || unsafe { is_of_start(types, *name) })
-    })
 }
 
 #[cfg(test)]
@@ -201,18 +150,11 @@ pub(crate) unsafe fn outside(
 ) -> Result<Outside, Unfit> {
     let Asked { found, own, .. } = Asked::of(starts, types, value)?;
     let (mut names, mut uses, mut parts) = (Vec::new(), Vec::new(), Vec::new());
-    let mut inside = HashMap::new();
     for found in found {
         match found {
             Found::Name(name) if own.contains(&name) => {}
             Found::Name(name) => names.push(name),
-            Found::Used(used) => {
-                let called = used.functions(types);
-                let mut inside = |&f: &DyadPtr| stays_inside(types, &own, &mut inside, f);
-                if called.is_empty() || !called.iter().all(&mut inside) {
-                    uses.push(used);
-                }
-            }
+            Found::Used(used) => uses.push(used),
             Found::Made(made) => parts.push(made),
         }
     }

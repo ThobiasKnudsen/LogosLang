@@ -2261,7 +2261,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                     let t = dyad::ty(node);
                     crate::identities::start::read_outside(self.starts(), core, node, t, i)
                 };
-                let this = if runs && held().is_some_and(|held| held.may_wait) {
+                let this = if runs && held().is_some_and(|held| !held.only_reads()) {
                     self.while_running(node, lower)?
                 } else {
                     lower(self)?

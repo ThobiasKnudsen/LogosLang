@@ -221,16 +221,6 @@ impl Start {
         !self.unused.is_empty() || !self.is_nothing()
     }
 
-    /// Whether a line that waits for the run may run while the place is written.
-    fn may_wait(&self) -> bool {
-        match &self.first {
-            First::Nothing | First::EmptyMap => false,
-            First::Default(Default { outside, .. })
-            | First::Node { outside, .. }
-            | First::Record { outside, .. } => outside.may_wait,
-        }
-    }
-
     /// What the defaults it starts with use of the code around them.
     pub(crate) fn outside(&self) -> Rc<Outside> {
         match &self.first {
@@ -790,10 +780,11 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         let start = of_type(lw.starts(), lw.types(), t);
         lower_clear(lw, At::Place(place), &start.unused)?;
         let write = |lw: &mut Lowerer| lower_write(lw, At::Place(place), &start);
-        if start.may_wait() {
-            lw.while_running(node, write)?;
-        } else {
+        if start.outside().only_reads() {
             write(lw)?;
+        } else {
+            // A line that waits may run while it does.
+            lw.while_running(node, write)?;
         }
     }
     Ok(lw.const_i32(0))

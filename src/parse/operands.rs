@@ -2983,8 +2983,8 @@ impl<'a> Parser<'a> {
     /// The function that does what `outside` does but read its names, so that a value made with it
     /// asks what a call of one function asks, whatever number of others it calls (›Reading a
     /// program takes time in step with its size; no walk runs once per path‹ [[R170]]). It is made
-    /// where a value is first made with it, and again once every function it calls has been read,
-    /// where one had not.
+    /// where a value is first made with it, and learns what a function still being read does as any
+    /// other caller of that one.
     ///
     /// # Errors
     /// What refuses one of the things it does here.
@@ -2995,12 +2995,8 @@ impl<'a> Parser<'a> {
         let mut todo = vec![outside.clone()];
         while let Some(next) = todo.last().cloned() {
             let known = todo.len();
-            // SAFETY: a joined function is a function node.
-            let joined = |of: &Outside| unsafe {
-                of.joined.get().is_some_and(|f| fn_built(f) || self.is_unfinished(f))
-            };
-            if !joined(&next) {
-                todo.extend(next.parts.iter().filter(|part| !joined(part)).cloned());
+            if next.joined.get().is_none() {
+                todo.extend(next.parts.iter().filter(|part| part.joined.get().is_none()).cloned());
                 if todo.len() > known {
                     continue;
                 }
@@ -3039,12 +3035,8 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's; `f` is the `FN_SLOTS`-word node made above.
         unsafe {
             self.write_facts(f, read, &statics);
-            let called = outside.uses.iter().flat_map(|used| used.functions(types));
-            let is_function = |&g: &DyadPtr| crate::identities::meta::is_function(g);
-            if called.chain(parts).filter(is_function).all(|g| self.is_read(g)) {
-                // What runs is the default itself.
-                *(dyad::value(f) as *mut DyadPtr).add(FN_BODY) = types.void_;
-            }
+            // What runs is the default itself.
+            *(dyad::value(f) as *mut DyadPtr).add(FN_BODY) = types.void_;
         }
         self.finish_facts(f)?;
         Ok(f)
@@ -3090,14 +3082,6 @@ impl<'a> Parser<'a> {
             self.note_outer_read(callee);
         }
         Ok(())
-    }
-
-    /// Whether the body of `f` has been read, or there is none to read.
-    ///
-    /// # Safety
-    /// `f` must be a function node from the store.
-    unsafe fn is_read(&self, f: DyadPtr) -> bool {
-        fn_built(f) || !self.is_unfinished(f) && !self.waiting_fns.contains_key(&f)
     }
 
     /// Whether a use here may read `binding`: its scope is open, or it is no place of a scope.

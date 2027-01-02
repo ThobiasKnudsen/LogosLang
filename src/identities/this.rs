@@ -1273,12 +1273,12 @@ unsafe fn load(rt: &mut Runtime, node: DyadPtr, this: DyadPtr) -> Result<i64, Ru
             let given = rt.while_running(std::ptr::null_mut(), node, |rt| {
                 read_slot(rt, slot, k, ty, carry, is_fill(rt.types(), node))
             })?;
-            let in_part = *ops.add(4) == rt.types().this.part && matches!(carry, Carry::Bytes(_));
+            let in_part = *ops.add(4) == rt.types().this.part;
             if !in_part || *slot != default_of(dyad::ty(node_of_slot(slot, k)), k) {
                 return Ok(given);
             }
             *slot = holding(rt.store(), ty, carry, given);
-            Ok(dyad::value(*slot) as i64)
+            Ok(super::assign::load(carry, dyad::value(*slot)))
         }
     }
 }
