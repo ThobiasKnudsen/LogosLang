@@ -48,7 +48,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
             return Ok(crate::parse::Constructed::Decline);
         }
         let alone = p.starts_line(tape);
-        let node = p.parse_if(id, alone)?;
+        let node = p.inside_line(tape, |p| p.parse_if(id, alone))?;
         p.if_arms_known(node, alone)?;
         let node = p.settle(node)?;
         tape.place(node);

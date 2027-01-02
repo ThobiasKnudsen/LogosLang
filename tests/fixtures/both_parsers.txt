@@ -1,7 +1,7 @@
 # Programs both parsers read, each a line of its own. After `=` both give the same value, or the same error at the
 # same place, and after `~` each the address of a place of its own; after `!` the parser in identities/scope.logos
 # refuses, with the error that stands there, what the parser built in Rust runs; after `/` both refuse, that one with
-# the error that stands there. After `?` stands what is right, which not both of them give yet.
+# the error that stands there.
 # `open` starts a scope that identities/scope.logos reads itself, where it leaves a `(` to Rust; for the parser built
 # in Rust it is a `(`.
 
@@ -525,6 +525,16 @@ x := mut i32, x = 3, x
 x := pub i32, 1
 n := 64, x := offset n pub i32, 1
 # `=`, into a name, through a pointer, into an item and into a field.
+pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := open x = 4, x) * -open pick(x) 5), n:type
+x := mut i32 3, n := open x = 4, x) * open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), -open pick(x) 5)), n:type
+open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := open x = 4, x) * -open pick(x) 5), n:type )
+x := mut i32 3, open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := open x = 4, x) * -open pick(x) 5), n:type )
+x := mut i32 3, m := open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := open x = 4, x) * -open pick(x) 5), n ), m:type
+pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type
+x := mut i32 3, n := (x = 4, x) * (pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), -(pick(x) 5)), n:type
+(pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type )
+x := mut i32 3, (pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n:type )
+x := mut i32 3, m := (pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n ), m:type
 x := mut i32 1, x = open x = 3, x + 1), x
 x := mut i32 1, x = x = 3
 a := mut i32 1, b := &a, b@ = open b@ + 4), a
@@ -556,14 +566,32 @@ open 1 2) + 3
 v := type ( n := pub i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[0]:type == type) ( tape[0].type = v, tape[0].n = tape[1] ), tape.is_constructed[0] = true, tape.remove(1) ) ), a := v 1, (a) 3 5
 mark := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[1] = true, tape.remove(0) ) ), 2 mark + 3
 
+# An address the pass ran early for leads where the call it stands for does.
+/ `grows() + 1` may grow what holds the value `up` works on while it is in use
+s := type ( n := pub mut i32, up := static pub fn (k := i32) -> void ( n = n + k ) ), a := mut vec mut s [mut s (1)], grows := fn () -> i32 ( for k in 0..50 ( a.append(mut s (9)) ), 1 ), q := fn () -> @ mut s ( &a[0] ), q()@.up(grows() + 1)
+
+/ `set` ends a `dyad`, and the `free` of what that holds may grow what holds the value `set` works on while it is in use
+bag := type ( n := pub mut i32, free := static pub fn () -> void ( ) ), h := type hashmap i32 -> mut dyad, m := mut hashmap i32 -> mut dyad, m.set(1, dyad (bag (1))), ma := mut vec mut h [m], q := fn () -> @ mut h ( &ma[0] ), q()@.set(i32 0 + 1, dyad (i32 5))
+
+=
+x := mut dyad ?, x = i32 5, m := mut hashmap i32 -> mut dyad, m.set(i32 0 + 1, &x), m[i32 0 + 1]@ = i32 7, i32 x
+
 # Stand-in for #1293.
 / this read does not fit the node's type
 c := type ( x := i32, y := static i32 5 ), c.y
 
-# Stand-in for #1309.
-? i64 : type
+=
 pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type
 x := mut i32 3, open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n:type)
+x := mut i32 3, n := (x = 4, x) * (pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), -(pick(x) 5)), n:type
+open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type )
+x := mut i32 3, m := (pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n ), m:type
+# A `lex_rank` written after the name's declaration reaches the words below it only where a point has run it, as `+`
+# does in the first two. In the last two both are wrong, since the write is to be refused: stand-in for #881.
+lex «%)» := i32 7, lex «$(» := i32 5, lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 ), open lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 ), %.:lex_rank = 1, $.:lex_rank = 1, k := i32 1 + 1, open a := i32 ( %) + $( ), a ) )
+lex «%)» := i32 7, lex «$(» := i32 5, lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 ), w := ( lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 ), %.:lex_rank = 1, $.:lex_rank = 1, k := i32 1 + 1, v := ( a := i32 ( %) + $( ), a ), v ), w * 100 + i32 ( %) + $( )
+lex «%)» := i32 7, lex «$(» := i32 5, lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 ), open lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 ), %.:lex_rank = 1, $.:lex_rank = 1, open a := i32 ( %) + $( ), a ) )
+lex «%)» := i32 7, lex «$(» := i32 5, lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 ), w := ( lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 ), %.:lex_rank = 1, $.:lex_rank = 1, v := ( a := i32 ( %) + $( ), a ), v ), w * 100 + i32 ( %) + $( )
 
 # Stand-in for #1312.
 ! error.unconstructed: expected one expression, found more

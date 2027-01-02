@@ -27,6 +27,7 @@ mod in_use;
 mod lex;
 mod mint_key;
 mod operands;
+mod outer_lines;
 mod quotes;
 mod read_in_logos;
 mod scopes;
@@ -53,6 +54,8 @@ pub use operands::PlaceFunctions;
 pub(crate) use operands::TapeRead;
 #[cfg(test)]
 pub(crate) use operands::GROUP_WALKS;
+#[cfg(test)]
+pub(crate) use outer_lines::LINES_RUN;
 pub use quotes::*;
 pub(crate) use read_in_logos::{Beside, LogosStep, Stands};
 #[cfg(test)]
@@ -61,8 +64,6 @@ pub use scopes::*;
 pub use tape::*;
 pub use types::*;
 pub(crate) use waiting::HeldLine;
-#[cfg(test)]
-pub(crate) use waiting::WORDS_SCANNED;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Assoc {
@@ -208,11 +209,10 @@ struct Context<'a> {
     /// The stop mode of the segment being lexed, so a lazy read inside a
     /// constructor stops at the same boundaries the loop would.
     lex_mode: Option<RightSide>,
-    /// Where a bracket of the line being parsed opens that holds a read of what a call that gives
-    /// a `dyad` gives, still ahead: what stands before it runs first (`Parser::note_cuts`).
-    cuts: Vec<usize>,
-    /// Where the source the last such scan covered ends.
-    cuts_end: usize,
+    /// The line each bracket being read stands in, the innermost last.
+    outer_lines: Vec<outer_lines::OuterLine<'a>>,
+    /// The words of the text identities/scope.logos reads, while one of them has its turn.
+    words: read_in_logos::Words,
     /// While an `if` reads a bare branch: the depth of the branch's own scope,
     /// where `else` and `,` end it; a nested bracket reads them as usual.
     else_ends: Option<usize>,
@@ -349,8 +349,8 @@ impl<'a> Context<'a> {
             member_asleep: false,
             reader: std::ptr::null_mut(),
             lex_mode: None,
-            cuts: Vec::new(),
-            cuts_end: 0,
+            outer_lines: Vec::new(),
+            words: read_in_logos::Words::default(),
             else_ends: None,
             feed: None,
             kept: None,

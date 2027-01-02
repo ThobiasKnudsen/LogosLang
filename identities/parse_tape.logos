@@ -38,7 +38,6 @@ DOT := pub (_word(«.»)),
 # one, and is left, by an error too. `side_word` gives it each word a right side was built to.
 scope_line := pub extern «logos_scope_line» fn (line := @dyad) -> void,
 side_word := pub extern «logos_side_word» fn (word := @dyad) -> void,
-scope_ends := pub extern «logos_scope_ends» fn (scope := @dyad) -> void,
 scope_leaves := pub extern «logos_scope_leaves» fn (scope := @dyad) -> void,
 # Whether `d` is anything but a place for a type or a dyad that holds nothing yet, once the lines before it have run.
 # Stand-in for #1270.
@@ -828,13 +827,18 @@ _read_after := fn (lines := @mut parse_tape, idx := i32) -> i32 (
     return next
 ),
 _scope_opens := extern «logos_scope_opens» fn (
-    scope := @dyad, text := u32, byte := u32, side := @dyad, lines := @mut parse_tape, place := i32, ran := @mut i32
-) -> u64,
+    scope := @dyad, text := u32, byte := u32, side := @dyad, lines := @mut parse_tape, place := i32, ran := i32
+) -> void,
 # `scope`, at the origin of `tape`, starts to read the text `text` at `byte`. What stands left of it runs first where a
 # word inside it needs a value. `side` is the function that reads the right side of a word there.
-scope_opens := pub fn (tape := parse_tape_view, scope := @dyad, text := u32, byte := u32, side := @dyad) -> void! (
+scope_opens := pub fn (tape := parse_tape_view, scope := @dyad, text := u32, byte := u32, side := @dyad) -> void (
+    _scope_opens(scope, text, byte, side, tape.tape, tape.origin, tape.tape@.ran)
+),
+_scope_ends := extern «logos_scope_ends» fn (scope := @dyad, ran := @mut i32) -> u64,
+# `scope`, at the origin of `tape`, has read its last line.
+scope_ends := pub fn (tape := parse_tape_view, scope := @dyad) -> void! (
     ran := mut (tape.tape@.ran),
-    count := _scope_opens(scope, text, byte, side, tape.tape, tape.origin, &ran),
+    count := _scope_ends(scope, &ran),
     try _left_has_run(tape.tape, ran, count)
 ),
 # The `parse` every word built in Rust shares, until it is written in Logos: Rust runs its own on a tape that holds this

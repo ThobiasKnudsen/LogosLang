@@ -4,6 +4,7 @@
 //! Bodies: function bodies over a frame, run bodies, blocks and sequences, and the
 //! control flow that reads a body; the fn record's slots and the analysis over a body.
 
+use super::operands::Before;
 use super::*;
 use crate::dyad;
 use crate::identities::drop_model::ExitItem;
@@ -3687,14 +3688,15 @@ impl<'a> Parser<'a> {
     /// The lines of a `(` just lexed, `tape`'s center: a call's argument list when the call
     /// reading it marked its left neighbour as the callee ([`Self::read_arguments`]), else a
     /// cell a reader may yet take as data.
-    pub(crate) fn parse_paren_cell(&mut self, tape: &ParsingTape) -> Result<Cell, ParseError> {
+    pub(crate) fn parse_paren_cell(&mut self, tape: &mut ParsingTape) -> Result<Cell, ParseError> {
         let left = tape.at(-1).map(|c| c.start);
         let lines = match self.cx.open.last().and_then(|o| o.arguments_after) {
             Some((at, callee)) if left == Some(at) => Lines::Arguments(callee),
             _ => Lines::Own,
         };
         self.cx.next_passes_out = self.starts_line(tape);
-        self.parse_block_as(lines, true, LinesEnd::Closer).map(|(_, value)| value)
+        let read = self.inside_line(tape, |p| p.parse_block_as(lines, true, LinesEnd::Closer));
+        read.map(|(_, value)| value)
     }
 
     /// The lines of a `{` just lexed, the scope kept as a value.
@@ -4301,9 +4303,17 @@ impl<'a> Parser<'a> {
     /// the scopes open inside it (›A scope's value is what it evaluates to, and `return` is an
     /// optional early exit from the enclosing function‹ [[R207]]).
     pub fn drain(&mut self) -> Result<Option<(DyadPtr, i64)>, ParseError> {
-        let lists: Vec<_> = self
-            .cx
-            .open
+        // A line of a scope opened inside another line runs after what stands left of it there.
+        if self.lines_wait_inside() && matches!(self.run_outer_lines()?, Before::Waits(_)) {
+            return Err(self.fail_at(self.cx.pos, ParseError::RunsBeforeUnbuilt));
+        }
+        self.drain_to(self.cx.open.len() - 1)
+    }
+
+    /// [`Self::drain`] of the scopes up to the one open at `depth`, what stands before which has
+    /// run.
+    pub(super) fn drain_to(&mut self, depth: usize) -> Result<Option<(DyadPtr, i64)>, ParseError> {
+        let lists: Vec<_> = self.cx.open[..=depth]
             .iter_mut()
             .map(|s| {
                 s.closed_runs.clear();

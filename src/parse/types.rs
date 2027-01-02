@@ -475,8 +475,6 @@ pub(super) struct Reading<'a> {
     pos: usize,
     feed: Option<lex::Feed>,
     kept: Option<waiting::Kept>,
-    cuts: Vec<usize>,
-    cuts_end: usize,
     origin: crate::report::Origin,
     named_to: crate::report::Mark,
     pairs: Pairs<'a>,
@@ -511,8 +509,6 @@ impl<'a> Reading<'a> {
             pos: 0,
             feed: None,
             kept: None,
-            cuts: Vec::new(),
-            cuts_end: 0,
             origin,
             named_to: crate::report::Mark::START,
             pairs: Pairs::new(source),
@@ -524,8 +520,6 @@ impl<'a> Reading<'a> {
         std::mem::swap(&mut self.pos, &mut cx.pos);
         std::mem::swap(&mut self.feed, &mut cx.feed);
         std::mem::swap(&mut self.kept, &mut cx.kept);
-        std::mem::swap(&mut self.cuts, &mut cx.cuts);
-        std::mem::swap(&mut self.cuts_end, &mut cx.cuts_end);
         std::mem::swap(&mut self.origin, &mut cx.origin);
         self.named_to = cx.named_to.replace(self.named_to);
         std::mem::swap(&mut self.pairs, &mut cx.pairs);
@@ -964,7 +958,7 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        let (_, value) = self.parse_kept_block()?;
+        let (_, value) = self.inside_line(tape, |p| p.parse_kept_block())?;
         self.take_closer(self.types.open_curly_)?;
         tape.place(value.value(self.types));
         Ok(Constructed::Placed)
@@ -1678,7 +1672,6 @@ impl<'a> Parser<'a> {
         fields: &mut Vec<DyadPtr>,
         bindings: &mut Vec<DyadPtr>,
     ) -> Result<(), ParseError> {
-        self.note_cuts();
         let outer = self.cx.placed.replace(Vec::new());
         self.cx.open.push(OpenScope::default());
         let held = (self.cx.held_back.len(), self.cx.held_unknown.len());
@@ -1822,7 +1815,6 @@ impl<'a> Parser<'a> {
     /// `fn` written as the value takes the type's value first, and a hole names a field's type
     /// with no place of its own (`field_hole`, the caller's).
     fn read_body_line(&mut self, binding: DyadPtr) -> Result<Settled, ParseError> {
-        self.note_cuts();
         let outer_member = self.cx.member_fn_depth.replace(self.cx.frames.len());
         let settled = self.read_declared(binding, None).and_then(|read| self.settle_declared(read));
         self.cx.member_fn_depth = outer_member;

@@ -958,6 +958,15 @@ impl ParsingTape {
         cell.ran = ran;
     }
 
+    /// What the path of the cell `handle` names runs ahead of its place has run, and `node` is the
+    /// path over what it gave: the cell stays that place, reached as it was.
+    pub(crate) fn path_ran(&mut self, types: &Core, handle: usize, node: DyadPtr) {
+        debug_assert!(self.nodes[handle].linked, "a handle names a cell on the tape");
+        let cell = &mut self.node_mut(handle).cell;
+        cell.ran = cell.path_node(types);
+        cell.dyad = node;
+    }
+
     /// A constructor's splice of the `n` cells left of the center: they and the center become one
     /// constructed cell spanning them all.
     pub fn reduce_left(&mut self, n: isize, dyad: DyadPtr) {

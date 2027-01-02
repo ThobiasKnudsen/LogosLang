@@ -106,16 +106,6 @@ pub(crate) unsafe fn role_index(ty: DyadPtr, name: &str) -> Option<usize> {
         .find(|&i| crate::reflect::text_of(meta::role_of(ty, i)) == name.as_bytes())
 }
 
-/// What a path of names reaches, as the scan of a line follows it before the line is parsed.
-#[derive(Clone, Copy)]
-pub(super) struct Scanned {
-    /// The dyad the path's last name yields.
-    pub(super) node: DyadPtr,
-    /// The binding of the name or `static` member whose place the path lies in; null where the
-    /// path starts at no name.
-    pub(super) root: DyadPtr,
-}
-
 /// The slot `parse` as a type spells it for the tape written in Logos: stand-in for #1100.
 const PARSE_ON: &str = "parse_on";
 
@@ -1780,11 +1770,11 @@ impl<'a> Parser<'a> {
         // The left is read as it stands: an identity's fields are read off the
         // token before its own constructor wakes (DESIGN ›Text is the quote‹),
         // so a callable to the left is the identity itself, not a call in waiting.
-        let Some(left) = tape.at(-1).copied() else {
+        let Some(mut left) = tape.at(-1).copied() else {
             return Err(ParseError::MissingOperand);
         };
-        let read = self.read_operand(left)?;
-        let (lhs, root) = (self.settled_dyad(read), left.binding(self.types));
+        let mut read = self.read_operand(left)?;
+        let (mut lhs, root) = (self.settled_dyad(read), left.binding(self.types));
         // The member is read by its spelling at the offset it was lexed at, so a
         // keyword there (`:type`, `.error`) reads as a name and never wakes.
         self.cx.member_asleep = true;
@@ -1802,6 +1792,12 @@ impl<'a> Parser<'a> {
         // The optional `[i]` or `(…)` after the member, lexed on demand; a
         // bracket is the member's argument list, read before the member it calls.
         self.read_arguments(tape, 2, None)?;
+        // A point in them runs the left first, whose value `.` then reads; `:` reads the
+        // expression (›Reading a path runs nothing‹ [[R273]]).
+        if let Some(ran) = tape.at(-1).copied().filter(|c| !finds && c.ran != left.ran) {
+            (left, read) = (ran, ran.read_node(self.types));
+            lhs = self.settled_dyad(read);
+        }
         let index = self.index_at(tape, 2);
         let bracket = tape.at(2).filter(|c| c.is_bracket()).map(|c| c.node());
         // SAFETY: a bracket cell is a node from the store.
@@ -1900,7 +1896,6 @@ impl<'a> Parser<'a> {
             }
         };
         // The node the tape holds is read as a node a path reached ([`Self::held_tape_node`]).
-        let mut left = left;
         if through {
             left.reached = self.reached_by(lhs, left.reached);
         }
@@ -2226,7 +2221,7 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        let (scope, key) = self.parse_block(true, LinesEnd::Closer)?;
+        let (scope, key) = self.inside_line(tape, |p| p.parse_block(true, LinesEnd::Closer))?;
         let key = key.value(self.types);
         self.take_closer(self.types.open_sq_)?;
         if let Some(left) = self.indexed_cell(tape) {
@@ -3577,48 +3572,6 @@ impl<'a> Parser<'a> {
             Err(e @ ResolveError::Unbuilt(_)) => Err(ParseError::Resolve(e)),
             Err(_) => Ok(None),
         }
-    }
-
-    /// What the `.` before the name at `at`, `len` bytes long, reaches from `owner`: a member of
-    /// the type `owner` names or holds a value of, or a field of that value.
-    ///
-    /// # Safety
-    /// `owner` must hold dyads from the store.
-    pub(super) unsafe fn scanned_member(
-        &self,
-        owner: Scanned,
-        at: usize,
-        len: usize,
-    ) -> Option<Scanned> {
-        use crate::identities::{gate, meta, type_identity_of};
-        let types = self.types;
-        let named = type_identity_of(types, self.settled_type(types.through(owner.node)));
-        let t = gate::under(named.unwrap_or_else(|| types.type_of(owner.node)));
-        if let Some((node, line)) = self.static_member_of(t, &self.cx.source[at..at + len]).ok()? {
-            let root = if gate::name_has(types, line, types.static_) { line } else { owner.root };
-            return Some(Scanned { node, root });
-        }
-        if named.is_some() || !meta::is_record_type(t) {
-            return None;
-        }
-        let (node, _) = self.find_field(t, at, len).ok()?;
-        Some(Scanned { node, root: owner.root })
-    }
-
-    /// Whether the parse needs the type the member `scanned` holds where it is read, so what
-    /// stands before it runs first ([`Self::reads_built_box`]).
-    ///
-    /// # Safety
-    /// `scanned` must be what [`Self::scanned_member`] gave.
-    pub(super) unsafe fn scans_type_box(&self, scanned: Scanned) -> bool {
-        use crate::identities::{hole, read};
-        let types = self.types;
-        let holds_type = if types.is_hole(scanned.node) {
-            hole::type_in(scanned.node) == types.type_
-        } else {
-            read::read_kind(types, scanned.node) == read::Read::Container(types.type_)
-        };
-        holds_type && self.place_changes(scanned.root)
     }
 
     /// # Safety
