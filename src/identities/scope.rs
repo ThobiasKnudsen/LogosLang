@@ -12,8 +12,8 @@
 use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
-use super::drop_model::ExitItem;
-use super::flow::Flow;
+use super::drop_model::{Ends, ExitItem};
+use super::flow::{Flow, ValueRead};
 use super::place::{At, Made, Placed};
 use super::{array, Cx};
 use crate::compile::{CompileError, Lowerer};
@@ -122,13 +122,15 @@ const MOVED: usize = 10;
 /// For a closed block whose lines' value has been read ([`KEPT_VALUE`]), the type of that value,
 /// null where no line gives one (`flow::value_read`).
 const VALUE: usize = 11;
-/// A word, never an address: [`KEPT_MOVED`] and [`KEPT_VALUE`], and above [`MADE_SHIFT`] whether
-/// the kept value is made: 0 neither made nor borrowed, 1 borrowed, 2 made. What is kept is
+/// A word, never an address: [`KEPT_MOVED`], [`KEPT_VALUE`] and [`KEPT_UNLANDED`], and above
+/// [`ENDS_SHIFT`] who owns the kept value, an [`Ends`]. What is kept is
 /// marked here, not by the block's own address, which a copy of the node does not share.
 const KEPT: usize = 12;
 const KEPT_MOVED: usize = 1;
 const KEPT_VALUE: usize = 2;
-const MADE_SHIFT: u32 = 2;
+/// Whether the kept value is `ValueRead::unlanded`.
+const KEPT_UNLANDED: usize = 4;
+const ENDS_SHIFT: u32 = 3;
 /// Null, or the section a scope two or more inside the outermost stands in, once [`section_of`]
 /// asked for it or [`mark_section`] made the scope one.
 const SECTION: usize = 13;
@@ -256,19 +258,16 @@ pub(crate) unsafe fn keep_moved(node: DyadPtr, moved: Option<DyadPtr>) {
     set_kept_word(node, kept_word(node) | KEPT_MOVED);
 }
 
-/// The type of the value the closed block `node`'s lines give, and whether it is made, `None` where
-/// none gives one, if it keeps that.
+/// The value the closed block `node`'s lines give, `None` where none gives one, if it keeps that.
 ///
 /// # Safety
 /// `node` must be a scope node from the store.
-pub(crate) unsafe fn kept_value(node: DyadPtr) -> Option<Option<(DyadPtr, Option<bool>)>> {
+pub(crate) unsafe fn kept_value(node: DyadPtr) -> Option<Option<ValueRead>> {
     let word = kept_word(node);
     let ty = *(dyad::value(node) as *const DyadPtr).add(VALUE);
-    let made = match word >> MADE_SHIFT {
-        0 => None,
-        made => Some(made == 2),
-    };
-    (word & KEPT_VALUE != 0).then(|| (!ty.is_null()).then_some((ty, made)))
+    let ends = [Ends::Neither, Ends::Borrowed, Ends::Made, Ends::Differ][word >> ENDS_SHIFT];
+    let unlanded = word & KEPT_UNLANDED != 0;
+    (word & KEPT_VALUE != 0).then(|| (!ty.is_null()).then_some(ValueRead { ty, ends, unlanded }))
 }
 
 /// Keeps the value the closed block `node`'s lines give, so no read walks them again (›Reading a
@@ -276,11 +275,12 @@ pub(crate) unsafe fn kept_value(node: DyadPtr) -> Option<Option<(DyadPtr, Option
 ///
 /// # Safety
 /// `node` must be a closed scope node from the store, and `value` what its lines give.
-pub(crate) unsafe fn keep_value(node: DyadPtr, value: Option<(DyadPtr, Option<bool>)>) {
-    let (ty, made) = value.unwrap_or((std::ptr::null_mut(), None));
-    *(dyad::value(node) as *mut DyadPtr).add(VALUE) = ty;
-    let made = made.map_or(0, |m| 1 + usize::from(m));
-    set_kept_word(node, (kept_word(node) & KEPT_MOVED) | KEPT_VALUE | (made << MADE_SHIFT));
+pub(crate) unsafe fn keep_value(node: DyadPtr, value: Option<ValueRead>) {
+    *(dyad::value(node) as *mut DyadPtr).add(VALUE) = value.map_or(std::ptr::null_mut(), |v| v.ty);
+    let ends = value.map_or(Ends::Neither, |v| v.ends) as usize;
+    let unlanded = if value.is_some_and(|v| v.unlanded) { KEPT_UNLANDED } else { 0 };
+    let word = (kept_word(node) & KEPT_MOVED) | KEPT_VALUE | unlanded | (ends << ENDS_SHIFT);
+    set_kept_word(node, word);
 }
 
 /// # Safety

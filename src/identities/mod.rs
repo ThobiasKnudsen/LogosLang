@@ -1290,6 +1290,27 @@ pub(crate) unsafe fn land_held(
     land_with(store, types, value, ty, Landing { holder, ..Landing::default() })
 }
 
+/// `value` landed where nothing says a type for it, and the type it then gives: a line held for
+/// the run gives a `dyad`, and a part that gives a `dyad` beside one of a known type is read at
+/// that type ([`flow::land_parts`]). `value` itself stands, its parts written over.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store, parsed just now.
+pub(crate) unsafe fn land_untyped(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+) -> Result<DyadPtr, ParseError> {
+    waiting::lands_in(types, value, types.dyad_);
+    match read::value_type(types, value) {
+        Err(ParseError::ArmsDiffer) => {
+            flow::land_parts(store, types, value)?;
+            read::value_type(types, value)
+        }
+        given => given,
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Landing {
     lossy: bool,
@@ -1330,9 +1351,15 @@ unsafe fn land_with(
     if place != read::Read::Container(types.dyad_) {
         flow::land_unwritten(types, &mut landed, ty);
     }
+    let mut read_at_run = false;
     flow::rewrite_given(types, &mut landed, &mut |leaf| {
-        land_leaf(store, types, leaf, ty, place, how)
+        let leaf = land_leaf(store, types, leaf, ty, place, how)?;
+        read_at_run |= dyad_place::read_at_run(types, leaf);
+        Ok(leaf)
     })?;
+    if read_at_run {
+        drop_model::settle(store, types, &mut landed)?;
+    }
     read::value_type(types, landed)?;
     Ok(landed)
 }
@@ -1536,10 +1563,10 @@ unsafe fn type_name(types: &Core, node: DyadPtr) -> String {
     }
 }
 
-/// A type as an error message names it: a pointer type as it is written, `@` before its
-/// pointee, and `string` and `regex` by name, which the echo leaves to the type's `print` slot
-/// (›A value is shown as the text its type's `print` slot gives back‹ [[R305]]); any other type as
-/// [`type_name`] spells it.
+/// A type as an error message names it: a pointer type as it is written, `@` or `own @` before its
+/// pointee with the pointee's gates, and `string` and `regex` by name, which the echo leaves to the
+/// type's `print` slot (›A value is shown as the text its type's `print` slot gives back‹
+/// [[R305]]); any other type as [`type_name`] spells it.
 ///
 /// # Safety
 /// `node` must be a type identity.
@@ -1548,7 +1575,8 @@ pub(crate) unsafe fn message_type_name(types: &Core, node: DyadPtr) -> String {
         return format!("{words} {}", message_type_name(types, gate::under(node)));
     }
     if numtype::is_pointer_type(node) {
-        return format!("@{}", message_type_name(types, numtype::pointee_of(node)));
+        let own = if drop_model::owning_pointee(node).is_some() { "own " } else { "" };
+        return format!("{own}@{}", message_type_name(types, numtype::gated_pointee_of(node)));
     }
     // These two by name: stand-in for #588.
     if node == types.string_ {
@@ -1558,6 +1586,20 @@ pub(crate) unsafe fn message_type_name(types: &Core, node: DyadPtr) -> String {
         return "regex".to_string();
     }
     type_name(types, node)
+}
+
+/// [`message_type_name`] of `node`; `None` where the type, or what it points to, has no name a
+/// message can give.
+///
+/// # Safety
+/// As [`message_type_name`].
+pub(crate) unsafe fn message_name(types: &Core, node: DyadPtr) -> Option<String> {
+    let mut named = gate::under(node);
+    while numtype::is_pointer_type(named) {
+        named = gate::under(numtype::pointee_of(named));
+    }
+    (named == types.type_ || message_type_name(types, named) != "type")
+        .then(|| message_type_name(types, node))
 }
 
 /// The place type and byte width a value is copied into, by a declaration or `alloc`: the type
@@ -1737,6 +1779,7 @@ pub(crate) unsafe fn resolve_loop_parts(
 ) -> Result<DyadPtr, ParseError> {
     let mut nt: Option<NumType> = None;
     for &p in parts.iter() {
+        land_untyped(store, types, p)?;
         match operand_of(types, p) {
             Operand::Concrete(c) => nt = Some(nt.map_or(Ok(c), |n| joint(types, n, c))?),
             Operand::Literal => {}
@@ -1832,6 +1875,7 @@ pub(crate) unsafe fn land_given(
     ty: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
     let landed = land_held(store, types, value, ty, dyad_place::Holder::Owner)?;
+    dyad_place::take_read(types, landed);
     if read::output_type(types, value) != types.dyad_ || numtype::is_pointer_type(ty) {
         return Ok(landed);
     }

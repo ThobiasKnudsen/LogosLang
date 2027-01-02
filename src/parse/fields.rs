@@ -954,7 +954,7 @@ impl<'a> Parser<'a> {
             && name == mint::STATIC_FIELD
             && read::stores_no_output(self.types, node)
         {
-            return Ok(Some((read::gives(self.types, node)?, 0)));
+            return Ok(Some((read::gives(self.rt.store, self.types, node)?, 0)));
         }
         Ok(member)
     }
@@ -2545,9 +2545,9 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `value` must be a reduced dyad from the store, no place and no hole.
     unsafe fn address_of_value(&mut self, value: DyadPtr) -> Result<DyadPtr, ParseError> {
-        use crate::identities::{operand_of, read::value_type, Operand};
+        use crate::identities::{land_untyped, operand_of, Operand};
         let types = self.types;
-        value_type(types, value)?;
+        land_untyped(self.rt.store, types, value)?;
         if !has_address(types, value) {
             return Err(ParseError::BadAddressOf);
         }
@@ -3015,7 +3015,9 @@ impl<'a> Parser<'a> {
                 declared
             });
         }
-        if let Some(t) = read::known_type(types, lhs, reached, self.cx.member_root, which) {
+        if let Some(t) =
+            read::known_type(self.rt.store, types, lhs, reached, self.cx.member_root, which)
+        {
             return t;
         }
         if which == TypeRead::Own && dyad::ty(lhs) == types.dyad_ {
@@ -3026,7 +3028,7 @@ impl<'a> Parser<'a> {
         }
         let t = match which {
             TypeRead::Own => read::own_type(types, lhs),
-            TypeRead::Gives => read::gives(types, lhs)?,
+            TypeRead::Gives => read::gives(self.rt.store, types, lhs)?,
         };
         if t.is_null() {
             return Err(self.known_at_run());

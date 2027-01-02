@@ -157,6 +157,10 @@ pub enum RunError {
     /// A line built over the node a `dyad` place held found one of another type there when it
     /// ran.
     HeldNodeReplaced,
+    /// A part of a value, an `if`'s arm or a block's line, gave a value of a type known only then,
+    /// not the one another part gives: the names of the two types, that one first, where they have
+    /// one.
+    PartsDiffer(Box<[Option<String>; 2]>),
     /// `lex «…»` under a runtime with no lexer attached; only the parser attaches one.
     NoLexer,
     /// `lex «…»` met text nothing spells; the resolve error's sentence.

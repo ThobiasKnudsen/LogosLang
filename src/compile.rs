@@ -90,6 +90,8 @@ pub enum CompileError {
     NotLowerable(DyadPtr),
     /// A line parsed only when it runs, since a type its parse needs is known only then.
     ParsedAtRun,
+    /// A `dyad` read at a type while only the run knows the type of its node.
+    TypeAtRun,
     /// A null storage address; refused rather than baking a load from address 0.
     Uninitialized,
     /// A frame place compiled outside any call.

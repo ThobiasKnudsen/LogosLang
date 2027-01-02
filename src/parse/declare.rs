@@ -1862,8 +1862,7 @@ impl<'a> Parser<'a> {
         let value = if hole {
             value
         } else {
-            crate::identities::waiting::lands_in(self.types, value, self.types.dyad_);
-            crate::identities::read::value_type(self.types, value)?;
+            crate::identities::land_untyped(self.rt.store, self.types, value)?;
             crate::identities::copy::taken(self.rt.store, self.types, value)
                 .map_err(ParseError::Run)?
         };
@@ -2074,15 +2073,15 @@ impl<'a> Parser<'a> {
         // SAFETY: `value` is a reduced dyad from the store.
         let (node, gates) = unsafe {
             let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);
-            let ty = match crate::identities::read::value_type(types, value) {
-                // Arms of two types give one only when the line runs, and the line does not wait
-                // for it: stand-in for #292.
-                Err(ParseError::ArmsDiffer) => return Err(ParseError::TypeKnownOnlyAtRun),
-                ty => ty?,
+            let store = &mut *self.rt.store;
+            let node = match crate::identities::read::value_type(types, value) {
+                // The arm that runs says the node's type, so each arm makes its own.
+                Err(ParseError::ArmsDiffer) => {
+                    use crate::identities::{dyad_place::Holder, land_held};
+                    land_held(store, types, value, types.dyad_, Holder::Owner)?
+                }
+                ty => crate::identities::dyad_place::build_of_type(store, types, ty?, value)?,
             };
-            let node =
-                crate::identities::dyad_place::build_of_type(self.rt.store, types, ty, value)?;
-            // The node holds the value, and ends it with itself.
             (node, gates)
         };
         // SAFETY: `node` is a node just built.

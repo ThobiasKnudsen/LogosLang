@@ -103,6 +103,14 @@ pub fn render(file: &str, source: &str, offset: usize, message: &str) -> String 
     out
 }
 
+/// The parts of one value give different types; `named` says which, where they are known.
+fn arms_differ(named: &str) -> String {
+    format!(
+        "the arms of this `if`, or the lines that give this block its value, give different \
+         types{named}: convert them to one type, as in `if c (i64 (i32 1)) else (i64 2)`"
+    )
+}
+
 /// `⊆` met two types neither the seed nor the rules settle, at a parse or at a run.
 const UNSETTLED_INCLUSION: &str = "`⊆` answers only for a type and itself, between pointer \
      types, between function signatures, or between number types and `bool`; between other \
@@ -135,11 +143,7 @@ pub fn parse_message(e: &ParseError) -> String {
              (a statement, a `return`, an `error` or an `abort` gives the `if` no value)"
                 .into()
         }
-        ParseError::ArmsDiffer => {
-            "the arms of this `if`, or the lines that give this block its value, give different \
-             types: convert them to one type, as in `if c (i64 (i32 1)) else (i64 2)`"
-                .into()
-        }
+        ParseError::ArmsDiffer => arms_differ(""),
         ParseError::ArmsMakeAndBorrow => {
             "make a value in every arm, or borrow in every arm: one arm of this `if` or `catch`, \
              or one line that gives this block its value, makes its value and another borrows \
@@ -1441,6 +1445,12 @@ pub fn run_message(e: &RunError) -> String {
                  member first"
             ),
         },
+        RunError::PartsDiffer(types) => arms_differ(&match &**types {
+            [Some(here), Some(other)] => format!(", `{here}` here and `{other}` in another"),
+            [Some(here), None] => format!(", `{here}` here"),
+            [None, Some(other)] => format!(", `{other}` in another"),
+            [None, None] => String::new(),
+        }),
         RunError::HeldNodeReplaced => {
             "this line was read for the type of what its `dyad` held, but by the time it reached \
              the `dyad` it held a node of another type"
@@ -1472,6 +1482,11 @@ fn work_stack() -> String {
 pub fn compile_message(e: &CompileError) -> String {
     match e {
         CompileError::NotLowerable(_) => "this cannot be compiled yet".into(),
+        CompileError::TypeAtRun => {
+            "this cannot be compiled yet: what a `dyad` holds is read here, and its type is known \
+             only when the program runs, so the function stays interpreted"
+                .into()
+        }
         CompileError::ParsedAtRun => {
             "a line of this function is parsed only when it runs, since a type it needs is known \
              only then, and compiled code cannot parse: the function stays interpreted"
