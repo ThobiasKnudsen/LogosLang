@@ -43,53 +43,56 @@ scope := pub type (
         address := mut _address,
         address.as_dyad = tape.tape@.get(tape.origin, 0),
         lines := address.as_row@.dyads,
-        line := parse_tape_view (lines, 0),
         here := try tape.tape@.position_after(tape.origin),
         try lines@.start(here),
         scope_opens(address.as_dyad, here.text(), here.byte()),
         defer scope_leaves(address.as_dyad),
-        i := mut (lines@.first()),
         open := mut true,
         while open (
-            if i == parse_tape.VOID_INDEX
-                error.not_closed «this bracket is never closed»,
-            if (lines@.ends_line_at(i)) (
-                k := mut (try unparsed_highest_rank(line, lines@.first(), i)),
-                while k != parse_tape.VOID_INDEX (
-                    word := parse_tape_view (lines, k),
-                    try word.parse_word(),
-                    k = try unparsed_highest_rank(line, lines@.first(), i)
-                ),
-                finished := lines@.size,
-                open = lines@.get(i, 0) != CLOSER,
-                try lines@.end_line(i),
-                if lines@.size == finished ( scope_line(&void) ),
-                # A name that cannot be read is the error, before what stands beside it.
-                for k in finished..lines@.size ( scope_line(try lines@.at(k)) ),
-                if lines@.size > finished + 1
-                    error.unconstructed «expected one expression, found more»,
-                if open ( i = lines@.first() )
-            ) else (
-                turn := _turn_at(lines, i),
-                if turn != parse_tape.VOID_INDEX (
-                    word := parse_tape_view (lines, turn),
-                    lines@.changed = turn,
-                    try word.parse_word(),
-                    # Another word may have its turn now wherever the `parse` wrote, its own place included. The search
-                    # starts there, since from the line's start each word would cost the whole line.
-                    i = if (lines@.is_dyad_at(lines@.changed)) ( lines@.changed ) else ( lines@.first() )
-                ) else (
-                    word := parse_tape_view (lines, i),
-                    if not (lines@.is_parsed_at(i)) ( try word.stand_alone() ),
-                    i = lines@.index_of(i, 1)
-                )
-            )
+            i := try _build_to_end(lines),
+            finished := lines@.size,
+            open = lines@.get(i, 0) != CLOSER,
+            try lines@.end_line(i),
+            if lines@.size == finished ( scope_line(&void) ),
+            # A name that cannot be read is the error, before what stands beside it.
+            for k in finished..lines@.size ( scope_line(try lines@.at(k)) ),
+            if lines@.size > finished + 1
+                error.unconstructed «expected one expression, found more»
         ),
         scope_ends(address.as_dyad),
         try tape.tape@.set_parsed_at(tape.origin, true),
         try tape.tape@.read_on(tape.origin, try lines@.stop())
     ),
 
+    # Builds every word from the line's first one up to the `,` or the `)` that ends it, and gives the place of that.
+    _build_to_end := static fn (lines := @mut parse_tape) -> i32! (
+        line := parse_tape_view (lines, 0),
+        i := mut (lines@.first()),
+        while not (lines@.ends_line_at(i)) (
+            if i == parse_tape.VOID_INDEX
+                error.not_closed «this bracket is never closed»,
+            turn := _turn_at(lines, i),
+            if turn != parse_tape.VOID_INDEX (
+                word := parse_tape_view (lines, turn),
+                lines@.changed = turn,
+                try word.parse_word(),
+                # Another word may have its turn now wherever the `parse` wrote, its own place included. The search
+                # starts there, since from the line's start each word would cost the whole line.
+                i = if (lines@.is_dyad_at(lines@.changed)) ( lines@.changed ) else ( lines@.first() )
+            ) else (
+                word := parse_tape_view (lines, i),
+                if not (lines@.is_parsed_at(i)) ( try word.stand_alone() ),
+                i = lines@.index_of(i, 1)
+            )
+        ),
+        k := mut (try unparsed_highest_rank(line, lines@.first(), i)),
+        while k != parse_tape.VOID_INDEX (
+            word := parse_tape_view (lines, k),
+            try word.parse_word(),
+            k = try unparsed_highest_rank(line, lines@.first(), i)
+        ),
+        return i
+    ),
     # The word whose turn it is as the driver meets the word `i`, else `VOID_INDEX`: `i` where that ranks as high as
     # `(`, or the `&` before it, which waits for the node on its right and the reads after that, as in `&p.x`. Every
     # other word waits for the line's end.
