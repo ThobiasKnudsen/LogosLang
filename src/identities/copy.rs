@@ -155,13 +155,19 @@ pub(crate) unsafe fn field_needs_owner(types: &Core, binding: DyadPtr) -> bool {
     !matches!(field_owned(types, binding, types.type_of(binding)), None | Some(Owned::Map(_)))
 }
 
-/// Whether `node` reads a field that [`field_needs_owner`].
+/// Whether `node` reads a field that [`field_needs_owner`]; one built at run, which names no
+/// binding, where its type is an owning pointer's.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn is_owning_read(types: &Core, node: DyadPtr) -> bool {
-    super::this::field_step(types, node)
-        .is_some_and(|(_, b)| !b.is_null() && field_needs_owner(types, b))
+    super::this::field_step(types, node).is_some_and(|(_, b)| {
+        if b.is_null() {
+            super::drop_model::is_owning_place(types, node)
+        } else {
+            field_needs_owner(types, b)
+        }
+    })
 }
 
 /// The bindings of the fields of the record type `ty` whose values its own `free` must free

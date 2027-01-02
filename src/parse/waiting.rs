@@ -1527,6 +1527,7 @@ impl<'a> Parser<'a> {
             if (lays_out || right_side) && types.is_hole(made) {
                 return crate::identities::dyad_place::lay_out(self.rt.store, types, made);
             }
+            let into = crate::identities::Lands { output: into, copies: false };
             crate::identities::commit_fn_body(self.rt.store, types, line, into)
         });
         built.map_err(|e| match e {

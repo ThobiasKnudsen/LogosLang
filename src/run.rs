@@ -124,8 +124,6 @@ pub enum RunError {
     NotAScope(DyadPtr),
     /// The allocator refused an `alloc`.
     OutOfMemory,
-    /// A teardown of a place whose type carries no destructor.
-    NoDestructor(DyadPtr),
     /// NaN or an infinity converted into an integer type.
     NoWholeNumber,
     /// Arithmetic on `rational_number` values with no value: a division by zero, or past an

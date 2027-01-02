@@ -1598,13 +1598,15 @@ impl<'a> Parser<'a> {
                     }
                 }
             };
-            // An `own` parameter consumes its argument, which no call does yet.
+            // A parameter written `own @T ?` consumes its argument, which no call does yet; one
+            // of a list's element type takes it as any other element's does.
             // SAFETY: `logos` is a type node.
             let owning = unsafe {
                 crate::identities::numtype::is_pointer_type(logos)
                     && !crate::identities::meta::destructor_of(logos).is_null()
             };
-            if list == FieldList::Parameters && owning {
+            let written = || super::bodies::says_own(&self.cx.source[start..self.cx.pos]);
+            if list == FieldList::Parameters && owning && written() {
                 self.cx.pos = start;
                 return Err(ParseError::OwnParameterNotInSeed);
             }

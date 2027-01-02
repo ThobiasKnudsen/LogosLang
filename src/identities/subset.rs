@@ -69,11 +69,11 @@ unsafe fn type_valued(types: &Core, n: DyadPtr, k: Read) -> bool {
 /// Whether every value of `a` is a value of `b`: the one lies-inside test, which a conversion
 /// written or not asks too (DESIGN ›A type's `parse` decides what converts into it; unwritten, a
 /// value converts only into a type that holds it exactly‹); two pointer types by what a pointer
-/// lands in; two function signatures by their parameters' types in order and their output. Each
-/// is read through its top gate node, `mut i32` as `i32`, since a gate changes who reads and
-/// writes a value and not which values the type holds (›Gates are type nodes: `x := mut i32 5`;
-/// the record holds no gates‹ [[R381]]). `None` where DESIGN leaves the answer open: two
-/// different types that are not both pointer types, signatures, number types or `bool`, unless
+/// lands in and whether it owns; two function signatures by their parameters' types in order and
+/// their output. Each is read through its top gate node, `mut i32` as `i32`, since a gate changes
+/// who reads and writes a value and not which values the type holds (›Gates are type nodes: `x :=
+/// mut i32 5`; the record holds no gates‹ [[R381]]). `None` where DESIGN leaves the answer open:
+/// two different types that are not both pointer types, signatures, number types or `bool`, unless
 /// one is a type a Logos `parse` builds, whose values are its own nodes alone.
 ///
 /// # Safety
@@ -84,11 +84,16 @@ pub(crate) unsafe fn includes(types: &Core, a: DyadPtr, b: DyadPtr) -> Option<bo
     if !is_type(a) || !is_type(b) {
         return None;
     }
-    if a == b {
+    // A place of the type `own @dyad` takes and gives a `dyad`.
+    if a == b || a == super::pointer::placed_value(types, b) {
         return Some(true);
     }
     if is_pointer_type(a) && is_pointer_type(b) {
-        return Some(super::pointer::lands_in(types, a, b));
+        // An owner's value has a block of its own to free, which a plain address has not.
+        return Some(
+            super::pointer::lands_in(types, a, b)
+                && !super::drop_model::owns_too_little(types, a, b),
+        );
     }
     let is_signature = |t: DyadPtr| super::fn_mod::signature_under(types, t).is_some();
     if is_signature(a) && is_signature(b) {

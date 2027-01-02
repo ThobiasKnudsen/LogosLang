@@ -2097,17 +2097,12 @@ impl<'a> Parser<'a> {
         cell: &Cell,
         moves: bool,
     ) -> Result<Option<Ended>, ParseError> {
-        use crate::identities::drop_model::{
-            cell_teardown, freeing_holder, is_owning_place, path_borrows,
-        };
+        use crate::identities::drop_model::{cell_teardown, freeing_holder, path_borrows};
         use crate::identities::this::{field_path, FieldPath};
         let (at, held) = (cell.start, self.settled_type(cell.root));
         // SAFETY: `place` is a reduced dyad from the store.
-        let owns = unsafe {
-            self.is_owning_read(place)
-                || is_owning_place(self.types, place)
-                || cell_teardown(self.types, place).is_some()
-        };
+        let owns =
+            unsafe { self.is_owning_read(place) || cell_teardown(self.types, place).is_some() };
         // SAFETY: `place` is a reduced dyad from the store, the cell's root null or a binding.
         let (binding, path) = match unsafe { field_path(self.types, place, cell.root, held) } {
             // A field of a node the parse holds is read as the node its slot holds.
