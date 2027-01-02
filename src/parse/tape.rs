@@ -160,6 +160,15 @@ impl Cell {
         Cell { dyad: group, ..self }
     }
 
+    /// This cell, an opener, once its bracket is built as `built`: over that node, with the facts of
+    /// the line it stands for, where the opener stands.
+    pub(super) fn bracket_over(mut self, built: &Cell) -> Self {
+        self.over(built.dyad);
+        self.bracket = true;
+        self.facts_from(built);
+        self
+    }
+
     /// The cell a native or a reader writes `dyad` into, its facts kept.
     pub(crate) fn set_node(&mut self, dyad: DyadPtr) {
         self.dyad = dyad;
@@ -931,8 +940,9 @@ impl ParsingTape {
 
     /// The group a `(` landed, with the facts of the line it stands for.
     pub fn place_bracket_cell(&mut self, cell: Cell) {
-        self.place_bracket(cell.dyad);
-        self.at_mut(0).expect("placed above").facts_from(&cell);
+        let center = self.at_mut(0).expect("the construct's cell is at the center");
+        *center = center.bracket_over(&cell);
+        self.edits += 1;
     }
 
     /// The cell `handle` names, which the pass ran, stands for the value its run gave: its span,

@@ -1,0 +1,69 @@
+# Words that only the turns of identities/scope.logos are traced over.
+# Gives each word right of it its turn, as a stretch of its own.
+drives := type (
+    parse_rank := static pub f64 72,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        lines := tape.tape,
+        line := parse_tape_view (lines, 0),
+        try lines@.set_parsed_at(tape.origin, true),
+        end := mut (lines@.index_of(tape.origin, 1)),
+        while not (lines@.ends_line_at(end)) ( end = lines@.index_of(end, 1) ),
+        walk := mut (turns_walk.start(lines)),
+        defer walk.end(lines),
+        k := mut (try scope.unparsed_highest_rank(line, lines@.index_of(tape.origin, 1), end, &walk)),
+        while k != parse_tape.VOID_INDEX (
+            word := parse_tape_view (lines, k),
+            print «inner {k}»,
+            try word.parse_word(),
+            k = parse_tape.VOID_INDEX,
+            # A word right of it may have taken it.
+            if (lines@.is_dyad_at(tape.origin)) (
+                k = try scope.unparsed_highest_rank(line, lines@.index_of(tape.origin, 1), end, &walk)
+            )
+        )
+    )
+),
+# The same, built as it is lexed: it reads the rest of the line and gives every word of it its turn.
+finishes := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        try tape.tape@.set_parsed_at(tape.origin, true),
+        end := try scope._build_to_end(tape.tape)
+    )
+),
+# Puts `look`, which comes before every word that waits, in the place `at`.
+puts_look := fn (tape := parse_tape_view, at := i32) -> void! (
+    try tape.tape@.set_dyad_at(at, lexed(«look»)),
+    try tape.tape@.set_parsed_at(at, false),
+    try tape.tape@.set_parsed_at(tape.origin, true)
+),
+# Does so in the line's first place, left of any stretch it stands in.
+before_all := type (
+    parse_rank := static pub f64 60,
+    associativity := static pub left,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try puts_look(tape, tape.tape@.first()) )
+),
+# Does so in the line's last place, past the words that wait.
+after_all := type (
+    parse_rank := static pub f64 60,
+    associativity := static pub left,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        lines := tape.tape,
+        at := mut tape.origin,
+        while not (lines@.ends_line_at(lines@.index_of(at, 1))) ( at = lines@.index_of(at, 1) ),
+        try puts_look(tape, at)
+    )
+),
+# Hands its place on to `look`.
+rises := type (
+    parse_rank := static pub f64 60,
+    associativity := static pub left,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try tape.set_dyad(lexed(«look»)) )
+)
