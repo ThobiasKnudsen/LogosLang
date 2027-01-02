@@ -13,8 +13,9 @@ use crate::run::RunError;
 /// What identities/scope.logos asks of Rust.
 #[derive(Clone, Copy)]
 pub(crate) enum LogosStep {
-    /// `scope` starts to read the listed text `number` at `byte`.
-    Opens { scope: DyadPtr, number: u32, byte: u32 },
+    /// `scope` starts to read the listed text `number` at `byte`. It stands at `place` on the tape
+    /// `lines`, before whose place `ran` all has run already.
+    Opens { scope: DyadPtr, number: u32, byte: u32, lines: *mut (), place: i32, ran: *mut i32 },
     /// The innermost scope has finished `line`.
     Line(DyadPtr),
     /// `scope` has read its last line.
@@ -73,8 +74,8 @@ pub(crate) struct Stands {
     parsed: u32,
 }
 
-/// The word a `parse` runs for, on the line identities/scope.logos reads, for a point where what
-/// stands before it runs first ([`Parser::run_before`]).
+/// The word a `parse` runs for, or a scope opens at, on the line identities/scope.logos reads, for a
+/// point where what stands before it runs first ([`Parser::run_before`]).
 pub(super) struct WordOnLine {
     lines: *mut (),
     place: i32,
@@ -87,6 +88,19 @@ pub(super) struct WordOnLine {
     /// Where the line begins, until its brackets are looked through ([`Parser::cut_at`]).
     cuts_from: Option<usize>,
     words: Words,
+}
+
+impl WordOnLine {
+    /// `others` as the field, the first `lefts` of them left of the word.
+    fn new((lines, place, ran): (*mut (), i32, i32), others: Vec<OnLine>, lefts: usize) -> Self {
+        let words = Words::default();
+        WordOnLine { lines, place, ran, others, lefts, whole: false, cuts_from: None, words }
+    }
+
+    #[cfg(test)]
+    pub(super) fn opens(&self, word: DyadPtr) -> bool {
+        self.words.opener == Some(word)
+    }
 }
 
 /// A word beside the one whose turn it is: its handle on the tape in Rust, its place on the one in
@@ -119,6 +133,10 @@ struct Words {
     number: u32,
     /// Each node Rust built in it, and each scope read in it, with each place it stands at.
     built: HashMap<DyadPtr, Vec<BuiltCell>>,
+    /// The word that starts the text's outermost scope, which starts every other one that
+    /// identities/scope.logos reads itself: stand-in for #1270.
+    #[cfg(test)]
+    opener: Option<DyadPtr>,
 }
 
 impl Words {
@@ -159,6 +177,7 @@ struct LogosScope {
     /// The dyad identities/scope.logos reads it into, and the scope node Rust keeps its lines in.
     scope: DyadPtr,
     block: DyadPtr,
+    opener: Cell,
     line: LogosLine,
     tail: Option<Cell>,
 }
@@ -236,8 +255,11 @@ impl<'a> Parser<'a> {
         let done = unsafe {
             let p = &mut *parser.cast::<Self>();
             match step {
-                LogosStep::Opens { scope, number, byte } => {
-                    p.open_in_logos(scope, number, byte as usize)
+                LogosStep::Opens { scope, number, byte, lines, place, ran } => {
+                    let mut on_line = (lines, place, ran.read_unaligned());
+                    let others = p.open_in_logos(scope, number, byte as usize, &mut on_line);
+                    ran.write_unaligned(on_line.2);
+                    return others.map(|others| others as i64).map_err(refused);
                 }
                 LogosStep::Line(line) => p.in_text(|p, text| p.line_in_logos(text, line)),
                 LogosStep::Ends(scope) => p.end_in_logos(scope),
@@ -295,6 +317,10 @@ impl<'a> Parser<'a> {
         f(parser, text)
     }
 
+    /// `scope` opens, once what stands left of it has run where a point inside it needs that. Gives
+    /// how many words there stand for something else now, each a [`Stands`]. `on_line` holds the
+    /// tape and the place `scope` stands at, and before which place all has run.
+    ///
     /// # Safety
     /// `scope` must be a dyad from the store.
     unsafe fn open_in_logos(
@@ -302,24 +328,74 @@ impl<'a> Parser<'a> {
         scope: DyadPtr,
         number: u32,
         byte: usize,
-    ) -> Result<(), ParseError> {
+        on_line: &mut (*mut (), i32, i32),
+    ) -> Result<usize, ParseError> {
         if self.logos_texts.last().is_none_or(|text| text.words.number != number) {
             let listed = self.rt.store.listed.get(number as usize);
             let source: &'a str =
                 listed.ok_or(ParseError::Run(RunError::NoSuchText(number)))?.text();
             let cx = Some(Context::nested(&self.cx, source, ScopeStack::new()));
-            let words = Words { number, built: HashMap::new() };
+            let words = Words { number, ..Words::default() };
             let (open, stands) = (Vec::new(), Vec::new());
             self.logos_texts.push(LogosText { cx, open, checked: byte, words, stands });
         }
         self.in_text(|p, text| {
             p.check_words(text)?;
+            let opener = p.listed(&text.words).last_before(byte + 1).ok_or(NO_SCOPE)?;
+            #[cfg(test)]
+            if text.open.is_empty() {
+                text.words.opener = Some(p.cell_identity(&opener));
+            }
+            if !text.open.is_empty() {
+                p.cx.pos = byte;
+                p.run_left_of_scope(text, opener, on_line)?;
+            }
             let block = p.open_scope();
             p.cx.open.push(OpenScope::bracket(block));
             let line = LogosLine::new(&p.cx, byte);
-            text.open.push(LogosScope { scope, block, line, tail: None });
-            Ok(())
+            text.open.push(LogosScope { scope, block, opener, line, tail: None });
+            Ok(text.stands.len())
         })
+    }
+
+    /// What stands left of the scope `opener` starts runs where the scope holds a point where the
+    /// parse needs a value, as before a bracket Rust reads ([`Self::cut_at`]).
+    fn run_left_of_scope(
+        &mut self,
+        text: &mut LogosText<'a>,
+        opener: Cell,
+        on_line: &mut (*mut (), i32, i32),
+    ) -> Result<(), ParseError> {
+        let mut tape = ParsingTape::new();
+        tape.origin = Some(self.cx.origin.clone());
+        tape.push(opener);
+        let word = WordOnLine::new(*on_line, Vec::new(), 0);
+        let word =
+            self.on_its_line(text, &mut tape, word, |p, tape| p.cut_at(tape, opener.start))?;
+        on_line.2 = word.ran;
+        text.stands = self.stand_now(&mut text.words, &tape, &word.others);
+        Ok(())
+    }
+
+    /// `f` over `tape`, which holds `word` and some of the words beside it on the innermost open
+    /// scope's line.
+    fn on_its_line(
+        &mut self,
+        text: &mut LogosText<'a>,
+        tape: &mut ParsingTape,
+        mut word: WordOnLine,
+        f: impl FnOnce(&mut Self, &mut ParsingTape) -> Result<(), ParseError>,
+    ) -> Result<WordOnLine, ParseError> {
+        let open = text.open.last_mut().ok_or(NO_SCOPE)?;
+        (word.cuts_from, word.words) = (open.line.cuts_from, std::mem::take(&mut text.words));
+        let outer = std::mem::replace(&mut self.cx.line_tape, std::ptr::from_ref(&*tape));
+        let outer_word = self.cx.in_logos.replace(Box::new(word));
+        let done = f(self, tape);
+        self.cx.line_tape = outer;
+        let word = std::mem::replace(&mut self.cx.in_logos, outer_word);
+        let mut word = *word.expect("a reader puts back what it takes");
+        (open.line.cuts_from, text.words) = (word.cuts_from, std::mem::take(&mut word.words));
+        done.map(|()| word)
     }
 
     /// # Safety
@@ -369,9 +445,12 @@ impl<'a> Parser<'a> {
             let open = text.open.pop().ok_or(NO_SCOPE)?;
             let held = p.cx.held_back.len();
             // SAFETY: `block` is the innermost open block, and `tail` its last line.
-            let (_, mut cell) =
+            let (_, cell) =
                 unsafe { p.end_block(open.block, bodies::BlockValue::Used, true, open.tail) }?;
-            cell.bracket = true;
+            let cell = open.opener.bracket_over(&cell);
+            if !text.open.is_empty() {
+                p.note_runs(&cell);
+            }
             let held_back = p.cx.held_back.split_off(held);
             #[cfg(test)]
             if text.open.is_empty() {
@@ -545,27 +624,14 @@ impl<'a> Parser<'a> {
             right.place = Some(place);
         }
         others.append(&mut rights);
-        let open = text.open.last_mut().ok_or(NO_SCOPE)?;
-        let on_line = WordOnLine {
-            lines: beside.lines,
-            place: beside.place,
-            ran: beside.ran,
-            others,
-            lefts,
-            whole: false,
-            cuts_from: open.line.cuts_from,
-            words: std::mem::take(&mut text.words),
-        };
-        let outer = std::mem::replace(&mut self.cx.line_tape, std::ptr::from_ref(&tape));
-        let outer_word = self.cx.in_logos.replace(Box::new(on_line));
-        let cut = if self.is_opener(id) { self.cut_at(&mut tape, own.start) } else { Ok(()) };
-        let built = cut.and_then(|()| self.run_ctor(construct, id, &mut tape, discovery));
-        self.cx.line_tape = outer;
-        let on_line = std::mem::replace(&mut self.cx.in_logos, outer_word);
-        let WordOnLine { ran, others, lefts, cuts_from, words, .. } =
-            *on_line.expect("a reader puts back what it takes");
-        (text.words, open.line.cuts_from) = (words, cuts_from);
-        built?;
+        let on_line = WordOnLine::new((beside.lines, beside.place, beside.ran), others, lefts);
+        let on_line = self.on_its_line(text, &mut tape, on_line, |p, tape| {
+            if p.is_opener(id) {
+                p.cut_at(tape, own.start)?;
+            }
+            p.run_ctor(construct, id, tape, discovery)
+        })?;
+        let WordOnLine { ran, others, lefts, .. } = on_line;
 
         beside.ran = ran;
         let gone = |side: &[OnLine]| side.iter().filter(|o| !tape.holds(o.handle)).count() as u64;
