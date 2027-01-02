@@ -322,12 +322,14 @@ fn a_value_that_waited_gives_its_room_back_with_its_line() {
     let in_type =
         format!("( t := type ( a := pub i32, r := static pub fn () -> i32 {bracket} ), t.r() )");
     let early = format!("( {made}, q := static (alloc 1 of i32 2).value, q.free(), p@ )");
+    let inner = format!("( {bracket} * ( {made}, r := p@, r ) )");
     for lines in [
         vec![&bracket],
         vec![&in_fn],
         vec![&in_type],
         vec![&early],
-        vec![&bracket, &in_type, &in_fn, &early],
+        vec![&inner],
+        vec![&bracket, &in_type, &in_fn, &early, &inner],
     ] {
         let lines: Vec<String> =
             (0..8).map(|i| format!("s = s + {}", lines[i % lines.len()])).collect();

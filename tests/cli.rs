@@ -3002,6 +3002,14 @@ fn a_value_that_waits_for_its_line_s_end_keeps_its_room() {
         (format!("{value} + g(1, 4096)"), "8\n"),
         (format!("{value} + g(1, 4096) + {value} + g(1, 4096)"), "16\n"),
         (format!("id({value}) + g(1, 4096)"), "8\n"),
+        // An inner line ends while the outer one still holds a value.
+        (
+            format!(
+                "{value} + ( q := static (alloc 1 of i32 2).value, r := q@ + g(1, 4096), \
+                 r + g(1, 4096) ) + g(1, 4096)"
+            ),
+            "12\n",
+        ),
         (format!("( {two}, q.free(), p@ ) + g(1, 4096) + g(1, 4096)"), "3\n"),
         (
             format!(
