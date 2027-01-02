@@ -1,6 +1,7 @@
 # Programs both parsers read, each a line of its own. After `=` both give the same value, and after `~` each
 # the address of a place of its own; after `!` the parser in identities/scope.logos refuses, with the error that
 # stands there, what the parser built in Rust runs; after `/` both refuse, that one with the error that stands there.
+# After `?` stands what is right, which not both of them give yet.
 # `open` starts a scope that identities/scope.logos reads itself, where it leaves a `(` to Rust; for the parser built
 # in Rust it is a `(`.
 
@@ -450,6 +451,24 @@ w := type ( parse_rank := static pub 90.75, parse := static pub fn (tape := pars
 w := type ( parse_rank := static pub 91, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
 w := type ( parse_rank := static pub 92.75, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
 g := fn () -> type ( i32 ), x := mut i32 1, x + x * x + x + g() 5 * x + (x = 2, x) * x + g() 7 * (x = 3, x) + x
+w := type ( parse_rank := static pub f64 90, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ) ), x := i32 7, x w - 2
+far := type ( parse_rank := static pub f64 90, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ), parse_on := static pub fn (tape := parse_tape_view) -> void! ( ahead := tape.index_of(3), try tape.tape@.remove(tape.origin) ) ), t := type ( later := pub i32 ), later := i32 7, open v := t (3), far v.later + 1, later := i32 4, later) + later
+g := fn () -> type ( i32 ), x := mut i32 1, x + x * x + x + g() 5 * x + (x = 2, x) * x + g() 7 * (x = 3, x) + x
+last := type ( parse_rank := static pub 2, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[-3], tape.is_constructed[0] = true, tape.remove(-1), tape.remove(-1), tape.remove(-1) ) ), 7 8 9 last
+g := fn () -> type ( i32 ), zap := type ( parse_rank := static pub 10, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), tape.remove(0) ) ), p := fn (n := i32) -> i32 ( print «{n}», n ), p(1) zap, g() 5
+obs := type ( parse_rank := static pub 4, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = if (tape.is_constructed[1]) (i32 1) else (i32 2), tape.is_constructed[0] = true, tape.remove(1) ) ), mark := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[1] = true, tape.remove(0) ) ), kept := type ( parse_rank := static pub 3, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), obs mark kept
+obs := type ( parse_rank := static pub 4, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = if (tape.is_constructed[1]) (i32 1) else (i32 2), tape.is_constructed[0] = true, tape.remove(1) ) ), gone := type ( parse_rank := static pub 40, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ) ), kept := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), obs gone kept
+pub i32
+d := mut dyad ?, d = i32 5, d + 1
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), x := mut i32 1, x + try e(1) + open x = 10, x + try e(1))
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), open y := i32 1, try y + e(1)) + 1
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), open try e(1)) + 1
+i := i32 7, open i, i := i32 3, i) + i
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), open e(1), 2)
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), x := e(1), 5
+g := fn () -> type ( i32 ), zap := type ( parse_rank := static pub f64 95, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), tape.remove(0) ) ), p := fn (n := i32) -> i32 ( print «{n}», n ), open p(1)) zap g() 5
+r := type ( n := pub mut i32, free := static pub fn () -> void ( print «free {n}» ) ), a := r (3), nosuch
+logos file «nosuch.logos»
 
 ~
 x := mut pub i32 5, a := x:attributes, a
@@ -482,7 +501,14 @@ if.parse_rank == while.parse_rank
 (3) (4)
 f := fn (a := i32) -> i32 ( a ), f 5
 open 1 2) + 3
+v := type ( n := pub i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[0]:type == type) ( tape[0].type = v, tape[0].n = tape[1] ), tape.is_constructed[0] = true, tape.remove(1) ) ), a := v 1, (a) 3 5
+mark := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[1] = true, tape.remove(0) ) ), 2 mark + 3
 
 # Stand-in for #1293.
 / this read does not fit the node's type
 c := type ( x := i32, y := static i32 5 ), c.y
+
+# Stand-in for #1309.
+? i64 : type
+pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type
+x := mut i32 3, open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n:type)

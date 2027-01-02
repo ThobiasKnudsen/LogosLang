@@ -10195,6 +10195,8 @@ struct BothRuns {
     given: [Result<String, String>; 2],
     /// What it printed, in order, the `free` of what it made included.
     printed: [String; 2],
+    /// Of each line its scope holds, whether it is a comment.
+    comments: [Vec<bool>; 2],
     /// How many of the program's words identities/scope.logos read itself, and how many it holds.
     words: (usize, usize),
     /// The words whose `parse`, still Rust's, read on in the program, and how many words each read.
@@ -10248,6 +10250,7 @@ fn run_by_both(
                     .with_places(std::mem::take(&mut places))
                     .with_lower(&core.lower);
             let given = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
+            let mut comments = Vec::new();
             // SAFETY: the scope read last is a block of the pass that has just run.
             let given = given.and_then(|last| unsafe {
                 let last = if by_logos {
@@ -10260,6 +10263,9 @@ fn run_by_both(
                 } else {
                     last
                 };
+                let block = last.map(|(node, _)| node).filter(|&d| dyad::ty(d) == core.scope);
+                let lines = block.and_then(|block| scope::exprs_of(block)).unwrap_or_default();
+                comments.extend(lines.iter().map(|&d| numtype::is_comment_type(dyad::ty(d))));
                 match last.filter(|&(node, _)| read::gives_value(&core, node).unwrap_or(false)) {
                     Some((node, bits)) => {
                         let ty = type_name(&core, read::output_type(&core, node));
@@ -10293,22 +10299,25 @@ fn run_by_both(
             }
             let words = store.listed.last().map_or(0, crate::parse::ListedText::words_read);
             let printed = print::PRINTED.take().expect("set above");
-            (given, String::from_utf8(printed).expect("a program prints text"), words)
+            (given, String::from_utf8(printed).expect("a program prints text"), comments, words)
         };
         for line in &session {
             run(line, false, true).0.unwrap();
         }
         for program in programs {
             let rust_text = program.replace("open ", "(");
-            let (by_rust, rust_printed, _) = run(&format!("({rust_text})"), false, false);
+            let (by_rust, rust_printed, rust_comments, _) =
+                run(&format!("({rust_text})"), false, false);
             let text = format!("open {program})");
             crate::parse::WORDS_SCANNED.set(0);
-            let (by_logos, logos_printed, read) = run(&format!("try read(«{text}»)"), true, false);
+            let (by_logos, logos_printed, logos_comments, read) =
+                run(&format!("try read(«{text}»)"), true, false);
             let scanned = crate::parse::WORDS_SCANNED.get();
             let read_by = crate::parse::READ_BY.take().into_iter();
             let both = BothRuns {
                 given: [by_rust, by_logos],
                 printed: [rust_printed, logos_printed],
+                comments: [rust_comments, logos_comments],
                 words: (read, words_of(&text)),
                 read_by: read_by.map(|(word, read)| (word, words_of(&read))).collect(),
                 scanned,
@@ -10387,6 +10396,35 @@ fn scopes_inside_each_other_are_looked_through_once() {
     });
 }
 
+/// A comment is a line of the scope it stands in, before the line it leads and after any other
+/// (›A scope's `dyads` fill as its lines complete, and hold everything‹ [[R272]]).
+#[test]
+fn a_comment_is_the_same_line_of_its_scope_by_both_parsers() {
+    const LINES: &[(&str, &[bool])] = &[
+        ("# a\n5 # b\n", &[true, false, true]),
+        ("# a\nx := i32 5, # b\nx + # c\n1 # d\n", &[true, false, true, false, true, true]),
+        // A word in Logos reads another text on the way: its comment is no line of this scope.
+        (
+            "w := type (\n    \
+                 parse_rank := static pub f64 90,\n    \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ),\n    \
+                 parse_on := static pub fn (tape := parse_tape_view) -> void! (\n        \
+                     if (lexed(«# b») != &void) ( try tape.tape@.remove(tape.origin) )\n    \
+                 )\n\
+             ),\nw 5 # a\n",
+            &[false, false, true],
+        ),
+    ];
+    let programs = LINES.iter().map(|&(program, _)| program.to_string()).collect();
+    let mut expected = LINES.iter();
+    over_identities(programs, move |program, both| {
+        let (_, lines) = expected.next().unwrap();
+        for by in &both.comments {
+            assert_eq!(by, lines, "{program}: {:?}", both.given);
+        }
+    });
+}
+
 /// The programs of tests/fixtures/both_parsers.txt, each by both parsers.
 #[test]
 fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
@@ -10395,7 +10433,7 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
     for line in include_str!("../../tests/fixtures/both_parsers.txt").lines() {
         match line.split_at_checked(1) {
             None | Some(("#", _)) => {}
-            Some((kind @ ("=" | "~" | "!" | "/"), error)) => group = (kind, error.trim()),
+            Some((kind @ ("=" | "~" | "!" | "/" | "?"), says)) => group = (kind, says.trim()),
             Some(_) => expected.push((line, group)),
         }
     }
@@ -10404,12 +10442,13 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
     let mut left = expected.len();
     over_identities(programs, move |program, both| {
         let BothRuns { given: [rust, logos], printed, words, read_by, .. } = both;
-        let (_, (kind, error)) = expected.next().unwrap();
+        let (_, (kind, says)) = expected.next().unwrap();
         let as_expected = match kind {
             "=" => rust == logos && printed[0] == printed[1],
             "~" => rust.is_ok() && logos.is_ok(),
+            "?" => [rust, logos].iter().any(|given| given.as_deref() != Ok(says)),
             _ => {
-                rust.is_ok() == (kind == "!") && logos.as_ref().is_err_and(|e| e.starts_with(error))
+                rust.is_ok() == (kind == "!") && logos.as_ref().is_err_and(|e| e.starts_with(says))
             }
         };
         if !as_expected {
