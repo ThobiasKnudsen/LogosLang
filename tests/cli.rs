@@ -38086,6 +38086,34 @@ fn a_call_on_an_element_of_a_list_it_may_grow_is_refused() {
     }
 }
 
+/// ›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]: what stands
+/// in the receiver's path as an index or a key runs once, before the arguments, and the place is
+/// found after them, also where an argument needs its value as the line is parsed.
+#[test]
+fn a_receiver_is_found_after_its_arguments_on_every_tier() {
+    const DEFS: &str = "p := fn (n := i32) -> i32 ( print «{n}», n ), \
+         r := type ( n := pub mut i32, up := static pub fn (k := i32) -> void ( n = n + k ) ), \
+         a := mut vec mut r [mut r (1), mut r (50)], q := fn () -> @ mut r ( print «7», &a[0] ), \
+         i := mut i32 0, grows := fn () -> i32 ( for k in 0..50 ( a.append(mut r (9)) ), 1 )";
+    for (body, printed, n) in [
+        ("a[p(0)].up(p(2))", "0\n2\n", 350),
+        ("a[p(0)].up(p(2) + 1)", "0\n2\n", 450),
+        ("q()@.up(p(2) + 1)", "7\n2\n", 450),
+        ("a[i].up((i = 1, i32 2) + 1)", "", 450),
+        ("a[0].up(grows() + 1)", "", 350),
+    ] {
+        for line in [
+            body.to_string(),
+            format!("f := fn () -> void ( {body} ), f()"),
+            format!("f := fn () -> void ( {body} ), f.compile(), f()"),
+        ] {
+            let src = format!("{DEFS}, {line}, a[0].n * 100 + a[1].n");
+            let out = (Some(0), format!("{printed}{n}\n"), String::new());
+            assert_eq!(run_line(&src), out, "{src}");
+        }
+    }
+}
+
 /// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`]: the place named is the list that
 /// moves, however the path steps from it to the value.
 #[test]
