@@ -311,6 +311,44 @@ fn an_unnamed_result_is_scratch_freed_with_its_line() {
     assert_eq!(rt.stack_mark(), before, "no line's scratch outlives the line");
 }
 
+/// The room of a value that waited for its line's end goes back with that line, with the frame of
+/// the constructor that read it, however many lines made one (›A scope lays out its declarations;
+/// a use reaches the offset through its binding‹ [[R294]]).
+#[test]
+fn a_value_that_waited_gives_its_room_back_with_its_line() {
+    let made = "p := static (alloc 1 of i32 1).value";
+    let bracket = format!("( {made}, p@ )");
+    let in_fn = format!("( f := fn () -> i32 {bracket}, f() )");
+    let in_type =
+        format!("( t := type ( a := pub i32, r := static pub fn () -> i32 {bracket} ), t.r() )");
+    let early = format!("( {made}, q := static (alloc 1 of i32 2).value, q.free(), p@ )");
+    let inner = format!("( {bracket} * ( {made}, r := p@, r ) )");
+    for lines in [
+        vec![&bracket],
+        vec![&in_fn],
+        vec![&in_type],
+        vec![&early],
+        vec![&inner],
+        vec![&bracket, &in_type, &in_fn, &early, &inner],
+    ] {
+        let lines: Vec<String> =
+            (0..8).map(|i| format!("s = s + {}", lines[i % lines.len()])).collect();
+        let src = format!("s := mut i32 0, {}, s", lines.join(", "));
+        on_work_stack(move || {
+            let (mut store, mut trie, core) = new_core();
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            let mut p =
+                Parser::new(&src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+            p.read_lines(crate::parse::LinesEnd::TextEnd).expect(&src);
+            let given = p.finish().expect(&src).map(|(_, bits)| bits);
+            assert_eq!(given, Some(8), "{src}");
+            p.end_tail().expect(&src);
+            assert_eq!(p.into_runtime().stack_mark(), (0, 0), "{src}");
+        });
+    }
+}
+
 #[test]
 fn compiles_and_runs_a_fn_with_arguments() {
     let (mut store, mut trie, core) = new_core();
