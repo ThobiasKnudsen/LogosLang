@@ -25,14 +25,25 @@ pub(super) fn read(
     Ok(())
 }
 
-/// `(scope := @dyad, text := u32, byte := u32) -> void`: `scope` starts to read the text `text`
-/// numbers at `byte`.
+/// `(scope := @dyad, text := u32, byte := u32, lines := @mut parse_tape, place := i32,
+/// ran := @mut i32) -> u64`: `scope`, at `place` on `lines`, starts to read the text `text` numbers
+/// at `byte`. Before `ran` all has run, which it moves on where it runs more, and it gives how many
+/// words stand for something else since ([`stands`]).
 ///
 /// # Safety
-/// `scope` must be a dyad from the store.
+/// `scope` must be a dyad from the store, `lines` the live tape it stands on, and `ran` null or the
+/// address of a live `i32`.
 pub(super) unsafe fn scope_opens(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
-    let &[.., scope, text, byte] = args else { panic!("three words, got {}", args.len()) };
-    let step = LogosStep::Opens { scope: scope as DyadPtr, number: text as u32, byte: byte as u32 };
+    let &[.., scope, text, byte, lines, place, ran] = args else {
+        panic!("six words, got {}", args.len())
+    };
+    let ran = ran as *mut i32;
+    if ran.is_null() {
+        return Err(RunError::NullPointer);
+    }
+    let (scope, lines, place) = (scope as DyadPtr, lines as *mut (), place as i32);
+    let step =
+        LogosStep::Opens { scope, number: text as u32, byte: byte as u32, lines, place, ran };
     // SAFETY: the caller's contract.
     unsafe { rt.logos_step(step) }
 }
