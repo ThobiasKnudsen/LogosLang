@@ -203,29 +203,11 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
         lazy: bool,
     ) -> Result<Option<Boundary>, ParseError> {
-        let Some((mut cell, start)) = self.lex_cell(tape)? else {
+        let Some((cell, start)) = self.lex_cell(tape)? else {
             return Ok(Some(Boundary::Eof));
         };
-        if !cell.constructed && !self.after_tight_read(tape) {
-            if self.reads_result_place(&cell) {
-                cell.set_node(self.result_place(start)?);
-            } else {
-                let next = self.peek_token().map(|(id, _)| id);
-                let field = self.own_field(&cell, next);
-                if field.is_err() {
-                    self.cx.pos = start;
-                }
-                if field? {
-                    // Left unbuilt, as a name is, so a value whose type has a parse wakes it:
-                    // `items[1]`.
-                    let name = cell.spelling().trim_start_matches('.');
-                    cell.set_node(self.this_field(name, start)?);
-                }
-            }
-        }
         let id = self.cell_identity(&cell);
         if !cell.constructed {
-            self.check_unwritten(&cell)?;
             if let Some(boundary) = self.boundary_of(id) {
                 self.cx.pos = start;
                 return Ok(Some(boundary));
@@ -248,9 +230,6 @@ impl<'a> Parser<'a> {
         }
         tape.push(cell);
         tape.segment.last_lexed = Some(cell.start);
-        if !cell.constructed && id == self.types.try_.try_ {
-            self.open_try(cell.start);
-        }
         if !cell.constructed {
             if let Some(construct) = self.ctor_of(id) {
                 let prec = self.precedence_of_cell(id);
@@ -364,7 +343,7 @@ impl<'a> Parser<'a> {
     /// [[R335]]), so an outer function or type it names does not wake. A category wakes:
     /// `error`'s own parse reads the `.X := «…»` to its right (›Error values are in v0.1.0; an
     /// error names a category, which is a scoped name‹ [[R143]]).
-    fn declared_name(&mut self, cell: &Cell, side: Option<&Cell>) -> bool {
+    pub(super) fn declared_name(&mut self, cell: &Cell, side: Option<&Cell>) -> bool {
         // SAFETY: a cell's binding is null or a binding dyad from the store.
         if unsafe { crate::identities::error::is_category(self.types, cell.binding(self.types)) } {
             return false;
@@ -554,22 +533,27 @@ impl<'a> Parser<'a> {
         let cells: Vec<Cell> = tape.iter().map(|(_, c)| *c).collect();
         let mut items = Vec::with_capacity(cells.len());
         for cell in cells {
-            // The cell leaves the tape as the operand it reduces to, its facts with it.
-            let mut reduced = cell;
-            let (operand, held_name) = self.as_operand_named(cell)?;
-            match self.under_try(operand, cell.start)? {
-                read if read == operand => {
-                    reduced.set_node(operand);
-                    if let Some(name) = held_name {
-                        reduced.read_name = (operand, name);
-                    }
-                }
-                read => reduced.over(read),
-            }
-            reduced.constructed = true;
+            let reduced = self.reduced(cell)?;
             items.push((reduced, cell.start));
         }
         Ok(Built { items, before, after })
+    }
+
+    /// `cell`, built, as the operand it leaves the tape as, its facts with it.
+    pub(super) fn reduced(&mut self, cell: Cell) -> Result<Cell, ParseError> {
+        let mut reduced = cell;
+        let (operand, held_name) = self.as_operand_named(cell)?;
+        match self.under_try(operand, cell.start)? {
+            read if read == operand => {
+                reduced.set_node(operand);
+                if let Some(name) = held_name {
+                    reduced.read_name = (operand, name);
+                }
+            }
+            read => reduced.over(read),
+        }
+        reduced.constructed = true;
+        Ok(reduced)
     }
 
     /// A segment built inside a line hands its comments to that line: lines of the scope the
@@ -706,7 +690,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `id` must be null or a dyad from the store.
-    unsafe fn signature_of(&self, id: DyadPtr) -> Option<DyadPtr> {
+    pub(super) unsafe fn signature_of(&self, id: DyadPtr) -> Option<DyadPtr> {
         let (record, _) = crate::identities::fn_mod::call_parts(self.types, id)?;
         (!record.is_null()).then_some(record)
     }
@@ -746,7 +730,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The type whose `parse` the value in the cell wakes.
-    fn awake_type(&self, id: DyadPtr) -> Option<DyadPtr> {
+    pub(super) fn awake_type(&self, id: DyadPtr) -> Option<DyadPtr> {
         use crate::identities::meta;
         // SAFETY: `id` is null or a resolved dyad from the store; the trio is read only on a record type.
         unsafe {
@@ -788,7 +772,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Its record's, or its type's for a value running its type's parse.
-    fn assoc_of_cell(&self, id: DyadPtr) -> Assoc {
+    pub(super) fn assoc_of_cell(&self, id: DyadPtr) -> Assoc {
         if let Some(t) = self.awake_type(id) {
             // SAFETY: `awake_type` found `t` a record type.
             return unsafe { crate::identities::meta::assoc_of(self.as_held(t)) };
@@ -1955,6 +1939,7 @@ impl<'a> Parser<'a> {
             named: Self::named_host,
             fn_step: Self::fn_step_host,
             reaches: Self::reaches_host,
+            logos_step: Self::logos_step_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
     }
@@ -2059,9 +2044,16 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// As `mint_host`; `cell` lexed from a text that outlives this call.
-    unsafe fn word_host(parser: *mut (), cell: Cell) -> Result<DyadPtr, crate::run::RunError> {
+    unsafe fn word_host(
+        parser: *mut (),
+        number: u32,
+        cell: Cell,
+    ) -> Result<Option<DyadPtr>, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.word_node(cell).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+        let node = p.word_node(cell).map_err(|e| crate::run::RunError::Parse(Box::new(e)))?;
+        // SAFETY: `node` is the dyad just lexed.
+        let comment = unsafe { crate::identities::numtype::is_comment_type(dyad::ty(node)) };
+        Ok((!comment || !p.comment_in_logos(number, node)).then_some(node))
     }
 
     /// The runtime's way back into the parser running it:

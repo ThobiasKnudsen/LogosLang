@@ -52,8 +52,19 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     write_line(render(rt, node)?)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test's programs print, in place of stdout, while it holds a text.
+    pub(crate) static PRINTED: std::cell::RefCell<Option<Vec<u8>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn write_line(mut line: Vec<u8>) -> Result<i64, RunError> {
     line.push(b'\n');
+    #[cfg(test)]
+    if PRINTED.with_borrow_mut(|to| to.as_mut().map(|to| to.extend_from_slice(&line)).is_some()) {
+        return Ok(0);
+    }
     std::io::stdout()
         .lock()
         .write_all(&line)
