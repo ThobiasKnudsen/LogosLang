@@ -258,6 +258,7 @@ impl<'a> Parser<'a> {
         if !self.runs_line_first() {
             return Ok(());
         }
+        self.note_cuts_in_logos();
         let Some(k) = self.cx.cuts.iter().position(|&c| c == at) else { return Ok(()) };
         self.cx.cuts.swap_remove(k);
         self.run_before(tape, at).map(|_| ())

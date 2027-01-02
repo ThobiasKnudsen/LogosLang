@@ -78,6 +78,7 @@ mod not;
 pub(crate) mod numtype;
 pub(crate) mod ops;
 mod paren;
+pub(crate) mod parse_tape;
 pub(crate) mod place;
 pub(crate) mod pointer;
 pub mod print;
@@ -256,6 +257,11 @@ pub struct Core {
     pub inline: inline::InlineIds,
     pub macro_: DyadPtr,
     pub error: Cell<error::ErrorIds>,
+    /// The `parse` every word built in Rust shares on the tape written in Logos; null until
+    /// identities/parse_tape.logos is read.
+    pub parse_in_rust: Cell<DyadPtr>,
+    /// What gives Rust the word before a place on that tape; null as `parse_in_rust` is.
+    pub word_before: Cell<DyadPtr>,
     pub abort: abort::AbortIds,
     pub union: union::UnionIds,
     pub slots: slots::SlotIds,
@@ -741,6 +747,8 @@ impl Core {
             inline,
             macro_,
             error: Cell::new(error),
+            parse_in_rust: Cell::new(std::ptr::null_mut()),
+            word_before: Cell::new(std::ptr::null_mut()),
             abort,
             union,
             slots,

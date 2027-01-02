@@ -415,6 +415,11 @@ impl OpenScope {
         OpenScope { scope: Some(scope), ..OpenScope::default() }
     }
 
+    /// The scope of a `( … )` that is a cell of the line it stands in.
+    pub(super) fn bracket(scope: DyadPtr) -> Self {
+        OpenScope { cell: true, ..OpenScope::block(scope) }
+    }
+
     /// How many of the scope's lines completed when its end is reached, as
     /// [`ExitItem::held_at`] reads it: up to the line that gave it its value, else all.
     pub(super) fn reached_lines(&self) -> usize {
@@ -3337,20 +3342,9 @@ impl<'a> Parser<'a> {
             let Some(item) = self.next_cell() else {
                 break;
             };
-            let mut line = item?;
-            // SAFETY: a line is a reduced dyad from the store.
-            let prose = unsafe {
-                crate::identities::numtype::is_comment_type(dyad::ty(line.value(self.types)))
-            };
-            if !prose {
-                self.check_line_runs(&mut line, held)?;
-            }
-            // SAFETY: `line` is the line `next_cell` just returned.
-            unsafe { self.close_line(line.value(self.types)) };
-            if !prose {
+            // SAFETY: the line is the one `next_cell` just returned.
+            if let Some(line) = unsafe { self.line_read(item?, held, from) }? {
                 tail = Some((line, self.cx.pos));
-                // SAFETY: as above.
-                unsafe { self.note_part(&line, from) };
                 from = self.cx.pos;
             }
         }
@@ -3361,6 +3355,33 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(tail)
+    }
+
+    /// `line`, read from `from` on, is a line of the innermost scope: checked and closed, and given
+    /// back as it stands there, `None` for prose. `held` is as [`Self::check_line_runs`] takes it.
+    ///
+    /// # Safety
+    /// `line` must hold a reduced dyad this parser built or a driver it runs handed over.
+    pub(super) unsafe fn line_read(
+        &mut self,
+        mut line: Cell,
+        held: (usize, usize),
+        from: usize,
+    ) -> Result<Option<Cell>, ParseError> {
+        // SAFETY: the caller's contract.
+        unsafe {
+            let prose =
+                crate::identities::numtype::is_comment_type(dyad::ty(line.value(self.types)));
+            if !prose {
+                self.check_line_runs(&mut line, held)?;
+            }
+            self.close_line(line.value(self.types));
+            if prose {
+                return Ok(None);
+            }
+            self.note_part(&line, from);
+        }
+        Ok(Some(line))
     }
 
     /// A line that gives the innermost scope its value, starting at `start`: where that scope is a
@@ -3766,7 +3787,6 @@ impl<'a> Parser<'a> {
             ..OpenScope::default()
         };
         self.cx.open.push(open);
-        let array_ = self.types.array_;
         // A hole names a field's type on the field's own line, not in a bracket its value opens.
         let field_hole = self.cx.field_hole.take();
         let taken = arguments.is_some() || list;
@@ -3786,12 +3806,34 @@ impl<'a> Parser<'a> {
         let tail = match read {
             Ok(tail) => tail,
             Err(e) => {
-                self.cx.scopes.pop();
-                let mut open = self.cx.open.pop().expect("pushed above");
-                self.end_after_fault(&mut open);
+                self.leave_block();
                 return Err(e);
             }
         };
+        // SAFETY: `scope` is the block just read, the innermost open one.
+        unsafe { self.end_block(scope, value, cell, tail.map(|(line, _)| line)) }
+    }
+
+    /// The innermost open block is left by an error: what its lines made ends.
+    pub(super) fn leave_block(&mut self) {
+        self.cx.scopes.pop();
+        let mut open = self.cx.open.pop().expect("a block is open");
+        self.end_after_fault(&mut open);
+    }
+
+    /// The end of `scope`, the innermost open block, its lines read and `tail` the last that is no
+    /// prose: the block, and the cell that stands for it, a bracket's where `cell`.
+    ///
+    /// # Safety
+    /// `scope` must be the scope node of the innermost open block, and `tail` one of its lines.
+    pub(super) unsafe fn end_block(
+        &mut self,
+        scope: DyadPtr,
+        value: BlockValue,
+        cell: bool,
+        tail: Option<Cell>,
+    ) -> Result<(DyadPtr, Cell), ParseError> {
+        let array_ = self.types.array_;
         self.cx.scopes.pop();
         // SAFETY: `scope` was minted by `open_scope` with a value, so it has an
         // array; the store outlives the slice and nothing pushes to it below.
@@ -3801,7 +3843,8 @@ impl<'a> Parser<'a> {
         };
         // What the block parsed and did not run runs when the block runs;
         // what it did run stands in the body as its result.
-        let mut closed = self.cx.open.pop().expect("pushed above");
+        let mut closed = self.cx.open.pop().expect("a block is open");
+        let taken = closed.arguments.is_some() || closed.list;
         if let Some((start, e)) = closed.held_back.take() {
             self.rt.hold_back_lines(scope);
             self.cx.held_back.push((scope, start, e));
@@ -3875,7 +3918,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `scope` is the block just read, its line a reduced dyad.
             && (lends || unsafe { self.line_ends_nothing(scope) })
         {
-            let line = tail.map(|(cell, _)| cell).filter(|c| c.value(self.types) == exprs[0]);
+            let line = tail.filter(|c| c.value(self.types) == exprs[0]);
             // SAFETY: `exprs` are reduced dyads from the store.
             let line = line.unwrap_or_else(|| unsafe { Cell::built(exprs[0]) });
             if !cell {

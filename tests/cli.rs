@@ -39941,6 +39941,20 @@ fn a_default_is_answered_for_as_the_same_line_in_the_function_that_makes_the_val
             assert_runs_on_both_tiers(&defs, &[(&format!("{body}, print «{{a[0].x}}»"), "5\n")]);
         }
     }
+    // A node whose `parse` filled the field holds no default of it to run.
+    let node = |fields: &str, fills: &str| {
+        format!(
+            "{IN_USE}, w := type ( {fields}, parse_rank := static pub 60, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = w, \
+             tape[0].{fills} = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )"
+        )
+    };
+    let puts = "g := fn () -> i32 ( v := w 4, 5 ), a[0].put(g)";
+    assert_runs_on_both_tiers(
+        &node("n := pub i32 (grow())", "n"),
+        &[(&format!("{puts}, print «{{a[0].x}}»"), "5\n")],
+    );
+    assert_refused_on_both_tiers(&node("m := pub i32, n := pub i32 (grow())", "m"), grows, &[puts]);
 }
 
 /// As [`a_call_on_an_element_of_a_list_it_may_grow_is_refused`]: the place named is the list that

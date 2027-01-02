@@ -10084,6 +10084,9 @@ const PREFIX: [[&str; 5]; 8] = [
     ],
 ];
 
+/// `open` and `read`, by which a test has identities/scope.logos read a text.
+const SCOPE_WORDS: &str = include_str!("../../tests/fixtures/scope_words.logos");
+
 /// The words of tests/fixtures/driver_words.logos, with those of [`INFIX`] and [`PREFIX`] in their
 /// places.
 fn driver_words() -> String {
@@ -10160,6 +10163,7 @@ fn driver_words() -> String {
         .map(|word| format!("    if kind == named(lexed(«{word}»)) ( return true ),\n"))
         .collect::<String>();
     include_str!("../../tests/fixtures/driver_words.logos")
+        .replace("# SCOPE WORDS\n", &format!("{},\n", SCOPE_WORDS.trim_end()))
         .replace("# INFIX WORDS\n", &INFIX.map(word).concat())
         .replace("# PREFIX WORDS\n", &PREFIX.map(prefix).concat())
         .replace(
@@ -10177,7 +10181,7 @@ fn both_drivers(texts: &[&str]) -> Vec<[Result<String, String>; 2]> {
         .iter()
         .map(|[word, ..]| *word)
         .chain(PREFIX.iter().map(|[word, ..]| *word))
-        .chain(["shy", "look", "wipes", "plants", "by", "gone", "lines"])
+        .chain(["shy", "look", "wipes", "plants", "sows", "by", "gone", "lines"])
         .collect();
     let read = 2 + named.len();
     let scope = include_str!("../../identities/scope.logos");
@@ -10276,6 +10280,7 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         ("pass 3 soon by", "([3 soon by])"),
         ("4 roams adds 9", "([9 roams 9])"),
         ("1 2 plants soon 3", "([[1 soon plants] soon 3])"),
+        ("1 2 sows soon 3", "([[1 soon sows] soon 3])"),
         ("1 lays shy", "(1)"),
         // A word that refuses to stand alone is asked once.
         ("neg 1", "([1 neg 1])"),
@@ -10341,7 +10346,7 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         ("1 + 2 3", MORE, "error.unconstructed: expected one expression, found more"),
         ("(1 + 2", OPEN, "error.not_closed: this bracket is never closed"),
         ("1 + (2, 3", OPEN, "error.not_closed: this bracket is never closed"),
-        ("nope", "unknown name `nope`", "error.unknown_name: unknown name"),
+        ("nope", "unknown name `nope`", "unknown name `nope`"),
         ("5mango", MANGO, "error.unreadable_word: 1:6: unknown name `5mango`"),
         ("1 + 5mango", MANGO, "error.unreadable_word: 1:10: unknown name `5mango`"),
         ("stuck 2", UNFINISHED, NEITHER),
@@ -10354,6 +10359,7 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
         // What cannot be read ahead is the error, whatever the word that read it made of it.
         ("1 soon 5mango", MANGO, "error.unreadable_word: 1:13: unknown name `5mango`"),
         ("soon 5mango", MANGO, "error.unreadable_word: 1:11: unknown name `5mango`"),
+        ("pass 5mango soon 3", MANGO, "error.unreadable_word: 1:11: unknown name `5mango`"),
         ("soon (1 +)", RUST_SIDES, SIDES),
         ("views (, 1 2) 2", MORE, "error.unconstructed: expected one expression, found more"),
         ("views (, 5mango) 2", MANGO, "error.unreadable_word: 1:19: unknown name `5mango`"),
@@ -10441,11 +10447,224 @@ fn tape_files(names: &str) -> Vec<carried::File> {
             "identities/parse_node.logos",
             include_str!("../../identities/parse_node.logos"),
         ),
-        carried::File::plain(
-            "identities/parse_tape.logos",
-            format!("{tape},\n{LEXER},\n{names}").leak(),
-        ),
+        carried::File {
+            after: Some(parse_tape::read),
+            ..carried::File::plain(
+                "identities/parse_tape.logos",
+                format!("{tape},\n{LEXER},\n{names}").leak(),
+            )
+        },
     ]
+}
+
+/// What a program gives, or its refusal, by the parser built in Rust, then by the driver in
+/// identities/scope.logos.
+struct BothRuns {
+    given: [Result<String, String>; 2],
+    /// What it printed, in order, the `free` of what it made included.
+    printed: [String; 2],
+    /// How many of the program's words identities/scope.logos read itself, and how many it holds.
+    words: (usize, usize),
+    /// The words whose `parse`, still Rust's, read on in the program, and how many words each read.
+    read_by: Vec<(String, usize)>,
+}
+
+/// How many words `text` holds, a quote and a number each being one.
+fn words_of(text: &str) -> usize {
+    let (mut words, mut chars) = (0, text.chars().peekable());
+    let is_part = |c: &char| c.is_alphanumeric() || *c == '_';
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        words += 1;
+        if is_part(&c) {
+            while chars.next_if(is_part).is_some() {}
+        } else if "()[]{},".contains(c) {
+        } else {
+            while chars.next_if(|c| !is_part(c) && !" ()[]{},".contains(*c)).is_some() {}
+        }
+    }
+    words
+}
+
+/// Runs each of `programs` as a line of its own by both parsers, over `files` and `scope`, the text of
+/// identities/scope.logos. It reads itself what stands after an `open`, for the other parser a `(`.
+fn run_by_both(
+    files: Vec<carried::File>,
+    scope: &str,
+    programs: Vec<String>,
+    mut each: impl FnMut(&str, &BothRuns) + Send + 'static,
+) {
+    let scope = scope.lines().filter(|line| !line.starts_with("import "));
+    let session = [scope.collect::<Vec<_>>().join("\n"), SCOPE_WORDS.to_string()];
+    on_work_stack(move || {
+        let (mut store, mut trie, core) = new_core();
+        carried::read_after_start(&mut store, &mut trie, &core, &files).unwrap();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let mut places = Default::default();
+        let mut run = |line: &str, by_logos: bool, kept: bool| {
+            print::PRINTED.set(Some(Vec::new()));
+            // SAFETY: the open scope is the root, or a session's.
+            unsafe { scopes.open_new(&mut store, core.scope) };
+            let around = scopes.depth();
+            let mut p =
+                Parser::new(line, &mut store, &mut trie, &core, std::mem::take(&mut scopes))
+                    .with_places(std::mem::take(&mut places))
+                    .with_lower(&core.lower);
+            let given = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
+            // SAFETY: the scope read last is a block of the pass that has just run.
+            let given = given.and_then(|last| unsafe {
+                let last = if by_logos {
+                    let (block, refused) =
+                        crate::parse::LAST_READ.take().expect("the text was read to its end");
+                    match refused {
+                        Some(e) => return Err(e),
+                        None => Some((block, p.value_of(block)?)),
+                    }
+                } else {
+                    last
+                };
+                match last.filter(|&(node, _)| read::gives_value(&core, node).unwrap_or(false)) {
+                    Some((node, bits)) => {
+                        let ty = type_name(&core, read::output_type(&core, node));
+                        let value = display_value(&core, node, bits).map_err(ParseError::Run)?;
+                        Ok(format!("{value} : {ty}"))
+                    }
+                    None => Ok("nothing".to_string()),
+                }
+            });
+            let given = given.map_err(|e| match e {
+                ParseError::Run(e) => crate::report::run_message(&e),
+                e => crate::report::parse_message(&e),
+            });
+            let freed = if given.is_ok() {
+                p.hand_exit();
+                Vec::new()
+            } else {
+                let freed = p.end_failed_earlier_holds();
+                p.exit_after_fault();
+                freed
+            };
+            places = p.take_places();
+            scopes = p.into_scopes();
+            if given.is_ok() {
+                scopes.commit();
+            } else {
+                scopes.rollback(&mut trie, &freed);
+            }
+            if !kept {
+                scopes.truncate(around - 1);
+            }
+            let words = store.listed.last().map_or(0, crate::parse::ListedText::words_read);
+            let printed = print::PRINTED.take().expect("set above");
+            (given, String::from_utf8(printed).expect("a program prints text"), words)
+        };
+        for line in &session {
+            run(line, false, true).0.unwrap();
+        }
+        for program in programs {
+            let rust_text = program.replace("open ", "(");
+            let (by_rust, rust_printed, _) = run(&format!("({rust_text})"), false, false);
+            let text = format!("open {program})");
+            let (by_logos, logos_printed, read) = run(&format!("try read(«{text}»)"), true, false);
+            let read_by = crate::parse::READ_BY.take().into_iter();
+            let both = BothRuns {
+                given: [by_rust, by_logos],
+                printed: [rust_printed, logos_printed],
+                words: (read, words_of(&text)),
+                read_by: read_by.map(|(word, read)| (word, words_of(&read))).collect(),
+            };
+            each(&program, &both);
+        }
+    });
+}
+
+/// Both parsers over the identity files as they are, each program's outcome given to `each`.
+fn over_identities(programs: Vec<String>, each: impl FnMut(&str, &BothRuns) + Send + 'static) {
+    let names = "lexed := pub fn (text := string) -> @dyad (\n    \
+                 byte := mut u32 0,\n    \
+                 return lex_next(text_number(text), &byte, &void)\n\
+              )";
+    run_by_both(tape_files(names), include_str!("../../identities/scope.logos"), programs, each);
+}
+
+/// A word built in Rust runs from identities/scope.logos through the one `parse` all such words
+/// share: the lines before it have run where it needs what they give, a value that ended reaches the
+/// word after it, and an error leaves nothing behind for the next text (›An identity whose work
+/// is still done in Rust is written in Logos and calls Rust over the C ABI‹ [[R410]]; ›The pass runs
+/// only as far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn the_driver_written_in_logos_runs_the_words_built_in_rust() {
+    const RUNS: &[(&str, &str)] = &[
+        ("n := mut u64 8, n = 64, t := type ( a := offset n pub i32 ), t.size_bytes", "12 : u64"),
+        ("p := type ( a := pub i32, b := pub i32 ), v := p (7, 9), v.b - 1", "8 : i32"),
+        (
+            "p := type ( a := pub i32, b := pub i32 ), v := p (7, 9), \
+             if v.a < v.b (v.b) else (v.a)",
+            "9 : i32",
+        ),
+        ("x := i32 5, y := nosuch", "unknown name `nosuch`"),
+        ("x := i32 5, x + 1", "6 : i32"),
+        ("# before\nx := i32 5, # between\nx + # inside\n1 # after\n", "6 : i32"),
+        ("x := mut i32 1, x = 2, x", "2 : i32"),
+        ("(i32) 3", "3 : i32"),
+        ("x := array i32 [1, 2], x[1]", "2 : i32"),
+        ("g := fn (t := type) -> type ( t ), g(i32) 3", "3 : i32"),
+        ("in_scope := fn () -> i32 ( 1 ), in_scope()", "1 : i32"),
+        ("vec := 5, vec", "5 : type"),
+        ("a := pub i32, pub i32", "pub i32 : type"),
+        (
+            "x := i32, x",
+            "`x` is read before it is written: give it a value with `x = …` in the same block first",
+        ),
+    ];
+    let programs = RUNS.iter().map(|&(program, _)| program.to_string()).collect();
+    let mut given = RUNS.iter();
+    over_identities(programs, move |program, both| {
+        let (_, given) = given.next().unwrap();
+        for by in &both.given {
+            let (Ok(by) | Err(by)) = by;
+            assert_eq!(by, given, "{program}");
+        }
+    });
+}
+
+/// The programs of tests/fixtures/both_parsers.txt, each by both parsers.
+#[test]
+fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
+    let mut expected = Vec::new();
+    let mut group = ("=", "");
+    for line in include_str!("../../tests/fixtures/both_parsers.txt").lines() {
+        match line.split_at_checked(1) {
+            None | Some(("#", _)) => {}
+            Some((kind @ ("=" | "~" | "!" | "/"), error)) => group = (kind, error.trim()),
+            Some(_) => expected.push((line, group)),
+        }
+    }
+    let programs = expected.iter().map(|&(program, _)| program.to_string()).collect();
+    let (mut expected, mut wrong) = (expected.into_iter(), Vec::new());
+    let mut left = expected.len();
+    over_identities(programs, move |program, both| {
+        let BothRuns { given: [rust, logos], printed, words, read_by } = both;
+        let (_, (kind, error)) = expected.next().unwrap();
+        let as_expected = match kind {
+            "=" => rust == logos && printed[0] == printed[1],
+            "~" => rust.is_ok() && logos.is_ok(),
+            _ => {
+                rust.is_ok() == (kind == "!") && logos.as_ref().is_err_and(|e| e.starts_with(error))
+            }
+        };
+        if !as_expected {
+            wrong.push(format!(
+                "{program}\n  Rust {rust:?}\n  Logos {logos:?}, {words:?} words, {read_by:?}\n  \
+                 printed {printed:?}"
+            ));
+        }
+        left -= 1;
+        assert!(left > 0 || wrong.is_empty(), "{}", wrong.join("\n"));
+    });
 }
 
 /// The tape written in Logos gives the answers written in tests/fixtures/parse_tape_cases.logos

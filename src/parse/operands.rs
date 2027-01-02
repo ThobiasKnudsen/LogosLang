@@ -1437,8 +1437,10 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
         at: usize,
     ) -> Result<Before, ParseError> {
+        self.read_line_before(tape)?;
         self.take_held_before(tape, at)?;
-        let standing = self.standing_runs(tape, at);
+        let mut standing = self.standing_runs(tape, at);
+        standing.retain(|&(handle, ..)| !self.ran_before(tape, handle));
         let groups = self.group_cells(tape, at);
         let spans = standing.iter().map(|&(_, from, to, _)| (from, to)).chain(groups);
         let spans: Vec<(usize, usize)> = spans.collect();
@@ -1478,6 +1480,7 @@ impl<'a> Parser<'a> {
             }
             self.ran_through(tape, handle);
         }
+        self.line_ran_to(tape, at);
         Ok(Before::Ran)
     }
 
@@ -1550,7 +1553,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether `cell` holds a group, built on its line or held by a name.
-    fn holds_group(&self, cell: &Cell) -> bool {
+    pub(super) fn holds_group(&self, cell: &Cell) -> bool {
         let node = if cell.constructed { cell.value(self.types) } else { cell.binding(self.types) };
         // SAFETY: a constructed cell holds a node from the store, and a binding the resolver
         // found is a binding dyad.
