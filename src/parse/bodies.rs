@@ -29,8 +29,8 @@ pub(super) struct OpenFn {
     pub(super) result: DyadPtr,
     /// Where the first of the body's lines that gives the body its value starts.
     pub(super) gives_at: Option<usize>,
-    /// The writable `static`s declared in the body so far, a function's written in it among them:
-    /// the function's `FN_STATICS` list.
+    /// The function's `FN_STATICS` list, as far as its body has been read: a `static` declared in
+    /// a function written in it is in it too.
     pub(super) statics: Vec<DyadPtr>,
 }
 
@@ -549,8 +549,9 @@ pub const FN_RECEIVER: usize = 6;
 /// seed's own slot, past [`FN_FIELDS`], so no program reads it.
 pub const FN_EFFECT: usize = 7;
 
-/// An `array` of the bindings of the writable `static`s the body declares, or null: what a call
-/// reads besides its arguments and its outer names. The seed's own slot, as [`FN_EFFECT`] is.
+/// An `array` of what a call reads besides its arguments and its outer names, each once, or null:
+/// the bindings of the writable `static`s the body declares, and each function the body calls that
+/// has such a list, asked in turn. The seed's own slot, as [`FN_EFFECT`] is.
 pub const FN_STATICS: usize = 8;
 
 /// The first `?` written in place of code that a call of the function may reach, in its body
@@ -763,7 +764,7 @@ pub unsafe fn fn_outer<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
     }
 }
 
-/// Empty for a function that declares none, and for one whose body is still being parsed.
+/// What [`FN_STATICS`] holds; empty for a function whose body is still being parsed.
 ///
 /// # Safety
 /// As [`fn_outer`].
@@ -2078,18 +2079,12 @@ impl<'a> Parser<'a> {
 
         let frame = self.frame_leaf(frame_size);
         // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above, and `read` its own.
-        unsafe { self.write_facts(node, read) };
-        let statics = if statics.is_empty() {
-            std::ptr::null_mut()
-        } else {
-            crate::identities::array::build(self.rt.store, self.types.array_, &statics)
-        };
+        unsafe { self.write_facts(node, read, &statics) };
         // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above, nothing else's.
         unsafe {
             let slots = dyad::value(node) as *mut DyadPtr;
             *slots.add(FN_BODY) = body;
             *slots.add(FN_FRAME) = frame;
-            *slots.add(FN_STATICS) = statics;
         }
         Ok(node)
     }

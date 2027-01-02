@@ -2351,10 +2351,14 @@ fn a_node_over_literals_waits_for_the_run_where_its_run_reads_or_does_what_can_c
     let read = "r := fn () -> i32 ( n )";
     let count = "c := static mut i32 0, c = c + 1, c";
     // `w`, an operation like `q` whose `run` is `run`, for `q`'s own `run` to use.
-    let inner = |run: &str| {
-        let made = over_literals("i32", run).replace("plus", "inner").replace("q := ", "w := ");
+    let giving = |out: &str, run: &str| {
+        let made = over_literals(out, run).replace("plus", "inner").replace("q := ", "w := ");
         made.replace("parse_rank := static pub 50", "parse_rank := static pub 60")
     };
+    let inner = |run: &str| giving("i32", run);
+    // The place of a writable `static`, which the code that reads it never names.
+    let place = "s := static mut i32 0, &s";
+    let of_hp = format!("hp := fn () -> @ mut i32 ( {place} ), t := type ( a := pub i32 hp()@ )");
     let mut cases = Vec::new();
     for (before, out, run, calls, want) in [
         (number.into(), "i32", "lhs + n", twice, "6\n1\n"),
@@ -2383,6 +2387,35 @@ fn a_node_over_literals_waits_for_the_run_where_its_run_reads_or_does_what_can_c
         (number.into(), "i32", count, thrice, "1\n2\n3\n"),
         (format!("r := fn () -> i32 ( {count} )"), "i32", "r()", thrice, "1\n2\n3\n"),
         (inner(count), "i32", "lhs w rhs", thrice, "1\n2\n3\n"),
+        (
+            giving("@ mut i32", place),
+            "i32",
+            "(3 w 4)@ + lhs",
+            "print «{f()}», (3 w 4)@ = 5, print «{f()}»",
+            "1\n6\n",
+        ),
+        // Through a field's default, and through the default of a value that one makes.
+        (
+            of_hp.clone(),
+            "i32",
+            "v := t, v.a + lhs",
+            "print «{f()}», hp()@ = 5, print «{f()}»",
+            "1\n6\n",
+        ),
+        (
+            format!("{of_hp}, u := type ( b := pub i32 (( v := t, v.a )) )"),
+            "i32",
+            "v := u, v.b + lhs",
+            "print «{f()}», hp()@ = 5, print «{f()}»",
+            "1\n6\n",
+        ),
+        (
+            format!("{of_hp}, r := fn () -> i32 ( v := t, v.a )"),
+            "i32",
+            "r() + lhs",
+            "print «{f()}», hp()@ = 5, print «{f()}»",
+            "1\n6\n",
+        ),
         (
             "t := type ( x := pub i32, c := pub static mut i32 0 )".into(),
             "i32",
@@ -37663,6 +37696,29 @@ fn a_type_s_build_records_what_its_construction_reads() {
     assert!(stderr.contains("this value's type has no field `effect`"), "{stderr}");
 }
 
+/// A `static` a function ends is a name of that function alone: what calls it, by its name, by an
+/// operation's `run` or through a field's default, uses no dead name (›A call is a use of every outer
+/// name the callee's body reads‹ [[R71]]).
+#[test]
+fn a_static_a_function_ends_is_no_name_of_what_calls_it() {
+    let ends =
+        "bag := type ( n := pub i32, free := static pub fn () -> void ( print «end {n}» ) ), \
+                mk := fn () -> i32 ( s := static mut bag (3), free s, 1 )";
+    for (defs, call, want) in [
+        (ends.into(), "mk()", "end 3\n1\n"),
+        (over_literals("i32", "s := static mut i32 1, move s"), "3 q 4", "1\n"),
+        (format!("{ends}, t := type ( a := pub i32 mk() )"), "v := t, v.a", "end 3\n1\n"),
+    ] {
+        for compile in ["", "h.compile(), "] {
+            let src = format!(
+                "{defs}, g := fn () -> i32 ( {call} ), h := fn () -> i32 ( g() ), {compile}\
+                 print «{{h()}}»"
+            );
+            assert_eq!(run_line(&src), (Some(0), want.to_string(), String::new()), "{src}");
+        }
+    }
+}
+
 /// What a line with an effect reads is in the key of a held `type ( … )`, and the writable
 /// `static`s of a function it calls are among those reads, as its outer names are ([[R297]],
 /// [[R383]]): where a counter has moved, the line gives another value, so a later line that reads
@@ -37808,6 +37864,26 @@ fn a_called_function_s_writable_static_is_read_by_the_construction() {
                 tier(&["uid"])
             ),
             "1 2 false\n",
+        ));
+        // One read through a field's default.
+        cases.push((
+            format!(
+                "c := mut i32 0, {uid}, w := type ( a := pub i32 uid() ), \
+                 bump := fn () -> i32 ( v := w, c = v.a, 7 ), {}mk := fn () -> type ( type ( \
+                 b := static pub i32 bump(), g := static pub i32 c ) ), {twice}",
+                tier(&["uid", "bump"])
+            ),
+            "1 2 false\n",
+        ));
+        cases.push((
+            format!(
+                "hp := fn () -> @ mut i32 ( k := static mut i32 0, &k ), \
+                 w := type ( a := pub i32 hp()@ ), get := fn () -> i32 ( v := w, v.a ), {}\
+                 mk := fn () -> type ( type ( g := static pub i32 get(), f := static pub f64 0.5 ) ), \
+                 x := type mk(), hp()@ = 2, y := type mk(), print «{{x.g}} {{y.g}} {{x == y}}»",
+                tier(&["hp", "get"])
+            ),
+            "0 2 false\n",
         ));
         cases.push((
             format!(

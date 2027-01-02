@@ -5265,16 +5265,17 @@ fn run_in_pass(src: &str) -> i64 {
 
 /// [`run_in_pass`], or the error that stopped the program.
 fn run_in_pass_result(src: &str) -> Result<i64, ParseError> {
-    run_read(src, false)
+    run_read(src, false).map(|(value, _)| value)
 }
 
 /// [`run_in_pass`] of a program in a section of its own, as `main` reads one: without it, the
 /// program's names count as the start's.
 fn run_in_section(src: &str) -> i64 {
-    run_read(src, true).unwrap()
+    run_read(src, true).unwrap().0
 }
 
-fn run_read(src: &str, in_section: bool) -> Result<i64, ParseError> {
+/// The program's value, and how many bytes the store then holds.
+fn run_read(src: &str, in_section: bool) -> Result<(i64, usize), ParseError> {
     let (mut store, mut trie, core) = new_core();
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -5288,7 +5289,7 @@ fn run_read(src: &str, in_section: bool) -> Result<i64, ParseError> {
     // SAFETY: `node` is the line that gave the program its value, `bits` that value.
     let value = unsafe { rational::as_number(&core, node, bits) };
     p.end_tail()?;
-    Ok(value)
+    Ok((value, store.stats().total_bytes()))
 }
 
 /// Runs `f` on the work stack, as `main` runs every program: a deep recursion then meets
@@ -9406,7 +9407,7 @@ fn what_the_defaults_a_node_holds_do_is_joined_once_for_its_type() {
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
 /// a default's function does is listed once for types that each make two of the one before, not once
-/// for each path to it. Each run on a thread of its own.
+/// for each path to it, and the store grows with the types. Each run on a thread of its own.
 #[test]
 fn what_a_default_does_is_listed_once_whatever_paths_lead_to_it() {
     for does in ["s := static mut i32 1, s", "m", "m = 1, 1", "b = bag (2), 1", "g(& b), 1"] {
@@ -9424,14 +9425,18 @@ fn what_a_default_does_is_listed_once_whatever_paths_lead_to_it() {
                  f := fn () -> i32 ( v := t{levels}, 1 ), i32 1"
             );
             on_work_stack(move || {
-                assert_eq!(run_in_section(&src), 1, "{src}");
-                super::default::DEFAULT_STEPS.with(|n| n.get())
+                let (value, bytes) = run_read(&src, true).unwrap();
+                assert_eq!(value, 1, "{src}");
+                let steps = super::default::DEFAULT_STEPS.with(|n| n.get())
                     + crate::parse::NAMES_CHECKED.with(|n| n.get())
-                    + crate::parse::FACT_STEPS.with(|n| n.get())
+                    + crate::parse::FACT_STEPS.with(|n| n.get());
+                [steps, bytes]
             })
         });
-        let [few, many] = [few - none, many - none];
-        assert!(few > 0 && many <= 3 * few, "{does}: {few} steps for 8 types, {many} for 16");
+        for (i, what) in ["steps", "bytes"].into_iter().enumerate() {
+            let [few, many] = [few[i] - none[i], many[i] - none[i]];
+            assert!(few > 0 && many <= 3 * few, "{does}: {few} {what} for 8 types, {many} for 16");
+        }
     }
 }
 

@@ -2573,6 +2573,12 @@ impl<'a> Parser<'a> {
         let awaited = self.await_facts(callee, facts::EFFECT | facts::MOVES);
         self.note_moves_through(callee, hands, awaited);
         self.hear_call(callee);
+        if crate::identities::meta::is_function(callee)
+            && bits & EFFECT_UNSEEN == 0
+            && !(fn_built(callee) && fn_statics(callee).is_empty())
+        {
+            self.note_called(callee);
+        }
     }
 
     /// An `=` writes `place`, as `=` read it: what a caller sees where the place lies outside the
@@ -3027,28 +3033,17 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's.
         let done = unsafe { self.do_each(&outside.uses, &parts) };
         self.done_there = around;
-        self.cx.frames.pop();
+        let OpenFn { statics, .. } = self.cx.frames.pop().expect("pushed above");
         let read = self.unfinished.close(f);
         done?;
         // SAFETY: as this function's; `f` is the `FN_SLOTS`-word node made above.
         unsafe {
-            self.write_facts(f, read);
+            self.write_facts(f, read, &statics);
             let called = outside.uses.iter().flat_map(|used| used.functions(types));
             let is_function = |&g: &DyadPtr| crate::identities::meta::is_function(g);
-            let mut met = HashSet::new();
-            let called = called.chain(parts).filter(is_function).filter(|&g| met.insert(g));
-            let called: Vec<DyadPtr> = called.collect();
-            if called.iter().all(|&g| self.is_read(g)) {
-                let statics = called.iter().flat_map(|&g| fn_statics(g)).copied();
-                let statics = statics.inspect(|_| crate::identities::default::count_steps(1));
-                let statics: Vec<DyadPtr> = statics.filter(|&name| met.insert(name)).collect();
-                let slots = dyad::value(f) as *mut DyadPtr;
-                if !statics.is_empty() {
-                    *slots.add(FN_STATICS) =
-                        crate::identities::array::build(self.rt.store, types.array_, &statics);
-                }
+            if called.chain(parts).filter(is_function).all(|g| self.is_read(g)) {
                 // What runs is the default itself.
-                *slots.add(FN_BODY) = types.void_;
+                *(dyad::value(f) as *mut DyadPtr).add(FN_BODY) = types.void_;
             }
         }
         self.finish_facts(f)?;

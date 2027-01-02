@@ -287,16 +287,28 @@ impl<'a> Parser<'a> {
         Err(self.fail_at_spot(&spot, error))
     }
 
-    /// The body of `f` has ended, read as `read` says: its slots hold what is known of it.
+    /// The code being read calls `callee`, whose [`FN_STATICS`] may hold something: the innermost
+    /// open function lists the call itself, so no list is copied from function to function
+    /// (›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]).
+    pub(super) fn note_called(&mut self, callee: DyadPtr) {
+        let Some(open) = self.cx.frames.last_mut().filter(|open| open.below > 0) else { return };
+        let Some(own) = self.unfinished.facts.get_mut(&open.frame) else { return };
+        if own.seen.insert(callee) {
+            open.statics.push(callee);
+        }
+    }
+
+    /// The body of `f` has ended, read as `read` says, its [`FN_STATICS`] as `statics` does: its
+    /// slots hold what is known of it.
     ///
     /// # Safety
     /// `f` must be a function node of `FN_SLOTS` words, `read` what [`Unfinished::close`] took.
-    pub(super) unsafe fn write_facts(&mut self, f: DyadPtr, read: Facts<'a>) {
-        let outer = if read.outer.is_empty() {
-            std::ptr::null_mut()
-        } else {
-            crate::identities::array::build(self.rt.store, self.types.array_, &read.outer)
+    pub(super) unsafe fn write_facts(&mut self, f: DyadPtr, read: Facts<'a>, statics: &[DyadPtr]) {
+        let mut list = |items: &[DyadPtr]| match items {
+            [] => std::ptr::null_mut(),
+            items => crate::identities::array::build(self.rt.store, self.types.array_, items),
         };
+        let (outer, statics) = (list(&read.outer), list(statics));
         let effect = self.effect_leaf(read.effect);
         let moves = if read.moves.is_empty() {
             std::ptr::null_mut()
@@ -311,6 +323,7 @@ impl<'a> Parser<'a> {
             let slots = dyad::value(f) as *mut DyadPtr;
             *slots.add(FN_MOVES) = moves;
             *slots.add(FN_OUTER) = outer;
+            *slots.add(FN_STATICS) = statics;
             *slots.add(FN_EFFECT) = effect;
             *slots.add(FN_UNKNOWN) = read.unknown;
         }
