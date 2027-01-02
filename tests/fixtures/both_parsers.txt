@@ -450,6 +450,8 @@ w := type ( parse_rank := static pub 90.75, parse := static pub fn (tape := pars
 w := type ( parse_rank := static pub 91, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
 w := type ( parse_rank := static pub 92.75, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
 g := fn () -> type ( i32 ), x := mut i32 1, x + x * x + x + g() 5 * x + (x = 2, x) * x + g() 7 * (x = 3, x) + x
+obs := type ( parse_rank := static pub 4, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = if (tape.is_constructed[1]) (i32 1) else (i32 2), tape.is_constructed[0] = true, tape.remove(1) ) ), mark := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[1] = true, tape.remove(0) ) ), kept := type ( parse_rank := static pub 3, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), obs mark kept
+obs := type ( parse_rank := static pub 4, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = if (tape.is_constructed[1]) (i32 1) else (i32 2), tape.is_constructed[0] = true, tape.remove(1) ) ), gone := type ( parse_rank := static pub 40, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ) ), kept := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), obs gone kept
 
 ~
 x := mut pub i32 5, a := x:attributes, a

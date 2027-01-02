@@ -648,11 +648,8 @@ impl<'a> Parser<'a> {
         if let Some(cell) = cell {
             beside.node = cell.node();
             beside.parsed = u64::from(cell.constructed);
-            if cell.node() != word {
-                text.words.keep(cell.node(), cell.into());
-            } else if cell.constructed && cell.len != 0 {
-                // It stands as its own value, for the word beside it that takes it.
-                self.rt.store.listed[text.words.number as usize].note_read(cell);
+            if cell.node() != word || cell.constructed {
+                self.keep_standing(&mut text.words, own, cell);
             }
         }
         #[cfg(test)]
@@ -708,16 +705,21 @@ impl<'a> Parser<'a> {
             if (cell.node(), cell.constructed) == (was.node(), was.constructed) {
                 continue;
             }
-            let listed = &mut self.rt.store.listed[words.number as usize];
-            if was.len != 0 && listed.last_before(was.end() + 1) == Some(was) {
-                listed.note_read(cell);
-            } else {
-                words.keep(cell.node(), cell.into());
-            }
+            self.keep_standing(words, was, cell);
             let parsed = u32::from(cell.constructed);
             stand.push(Stands { node: cell.node(), place, parsed });
         }
         stand
+    }
+
+    /// `cell`, which stands now where `was` did, for the word that takes it: in the place of the
+    /// text's own word too, since another word of its node may stand unchanged elsewhere.
+    fn keep_standing(&mut self, words: &mut Words, was: Cell, cell: Cell) {
+        let listed = &mut self.rt.store.listed[words.number as usize];
+        if listed.last_before(was.end() + 1) == Some(was) {
+            listed.note_read(cell);
+        }
+        words.keep(cell.node(), cell.into());
     }
 
     /// Whether `tape` holds a word of a line identities/scope.logos reads, and those beside it.
