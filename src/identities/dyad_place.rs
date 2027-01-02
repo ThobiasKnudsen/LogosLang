@@ -723,7 +723,7 @@ unsafe fn empty_type(types: &Core, value: DyadPtr) -> Option<DyadPtr> {
 /// `t` must be a valid dyad from the store.
 unsafe fn node_carry(types: &Core, t: DyadPtr) -> Option<Carry> {
     carry_of(types, t).or_else(|| {
-        let empty = super::read::is_built(t)
+        let empty = super::meta::built(t)
             && meta::run_entry_of(t) == meta::RunRead::Unit
             && meta::size_bytes_of(t) == 0
             && meta::node_words_of(t) == 0;

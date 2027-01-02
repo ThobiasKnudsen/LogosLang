@@ -368,7 +368,7 @@ impl FieldList {
 pub(super) unsafe fn still_building(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
     use crate::identities::{meta, read};
     let left = |t: DyadPtr| meta::kind_of(t).is_some() && meta::given_up(t);
-    read::type_under(types, t).filter(|&t| !read::is_built(t) && !left(t))
+    read::type_under(types, t).filter(|&t| !meta::built(t) && !left(t))
 }
 
 /// Whether a value of `t` holds one of `own`, a type still being built, in its own bytes: it is
@@ -631,7 +631,7 @@ unsafe fn lay_out_fields(
 /// `t` must be null or a type node from the store.
 unsafe fn field_width(types: &Core, t: DyadPtr) -> Result<u64, ParseError> {
     use crate::identities::{meta, read};
-    if let Some(unbuilt) = read::type_under(types, t).filter(|&t| !read::is_built(t)) {
+    if let Some(unbuilt) = read::type_under(types, t).filter(|&t| !meta::built(t)) {
         return Err(meta::why_unbuilt(unbuilt));
     }
     Ok(crate::identities::by_copy::place_width(types, t) as u64)

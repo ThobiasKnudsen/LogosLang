@@ -2225,7 +2225,10 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             self.leave_at_fault()?;
             r
         } else if !crate::identities::meta::is_function(callee) {
-            let fn_node = self.read_place(callee, types::I64)?;
+            let fn_node = match crate::identities::type_member::output_of(core, callee) {
+                Some(_) => self.lower(callee)?,
+                None => self.read_place(callee, types::I64)?,
+            };
             self.guard_non_null(fn_node, types::I64, |s| {
                 let (argv, argc) = s.hand_value(fn_node, argv, argc, dest);
                 let outer = Some(s.list_call(fn_node, node));

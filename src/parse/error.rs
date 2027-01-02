@@ -369,6 +369,9 @@ pub enum ParseError {
         /// The fully rendered inner report (file:line:col, caret and all).
         rendered: String,
     },
+    /// A member read out of a type known only when the line runs, where that type declares it as
+    /// another type than `type` declares its own; carries the name.
+    MemberOfOtherForm(Box<String>),
     /// A reflection read that does not fit the node's type, an unknown member
     /// on a view, or a read whose honest answer is undefined (a null
     /// constructor slot).
@@ -448,8 +451,9 @@ pub enum ParseError {
     FreeOfBorrow,
     /// `x.free()` ending a name in an arm without brackets: stand-in for #544.
     BareArmEnd,
-    /// `x.free` where `x`'s type declares no `free`, whose default is no value yet: stand-in for #602.
-    DefaultFreeRead,
+    /// `x.free` or `t.parse` where the type declares no such slot, whose default is no value yet:
+    /// stand-in for #602.
+    DefaultSlotRead(SlotKind),
     /// `move p.f` or `move p@` of a field or cell that owns nothing. stand-in for #66
     MoveOfUnownedPath,
     /// `move` or `free` of a field the parse cannot follow back to a name that holds it:

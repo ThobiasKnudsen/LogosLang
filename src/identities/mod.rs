@@ -96,6 +96,7 @@ pub mod tape;
 pub mod this;
 #[path = "try.rs"]
 pub(crate) mod try_mod;
+pub(crate) mod type_member;
 pub(crate) mod type_mint;
 #[path = "type.rs"]
 pub(crate) mod type_mod;
@@ -250,6 +251,7 @@ pub struct Core {
     /// The first word of a type written as a value, never spelled.
     pub type_value: DyadPtr,
     pub this: this::ThisIds,
+    pub type_member: type_member::TypeMemberIds,
     pub place: place::PlaceIds,
     pub lex: lex::LexIds,
     pub print: print::PrintIds,
@@ -555,6 +557,7 @@ impl Core {
         let held_type = held_type::register(&mut cx, &callables);
         let type_value = type_value::register(&mut cx);
         let this = this::register(&mut cx, &callables);
+        let type_member = type_member::register(&mut cx, &callables);
         let place = place::register(&mut cx, &callables);
         let lex = lex::register(&mut cx, &callables);
         let print = print::register(&mut cx, &callables);
@@ -740,6 +743,7 @@ impl Core {
             held_type,
             type_value,
             this,
+            type_member,
             place,
             lex,
             print,

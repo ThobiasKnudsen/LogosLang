@@ -1114,12 +1114,13 @@ pub(crate) unsafe fn keep_align_bytes(id: DyadPtr, bytes: u64) {
     std::ptr::write_unaligned(dyad::head(id).add(ALIGN_OFF) as *mut u64, bytes);
 }
 
-/// Whether the `parse` that makes the type `id` has ended: every type built has an alignment.
+/// Whether the `parse` that makes the type `id` has ended: a type still being defined may carry no
+/// record yet, and every type built has an alignment.
 ///
 /// # Safety
-/// `id` must carry a record.
+/// `id` must be a valid dyad from the store.
 pub(crate) unsafe fn built(id: DyadPtr) -> bool {
-    align_bytes_of(id) != 0
+    kind_of(id).is_some() && align_bytes_of(id) != 0
 }
 
 /// Whether the `parse` that stamped the type `id` left it without building it.
@@ -1148,7 +1149,7 @@ pub(crate) unsafe fn why_unbuilt(id: DyadPtr) -> crate::parse::ParseError {
 /// it.
 ///
 /// # Safety
-/// `id` must carry a record.
+/// `id` must be a type node, and carry a record where `at` is its `origin`'s.
 pub(crate) unsafe fn settled(id: DyadPtr, at: usize) -> bool {
     at == ORIGIN_OFF || built(id)
 }

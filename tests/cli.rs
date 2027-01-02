@@ -2767,6 +2767,7 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
         ("e := type ( ), e.size_bytes", "0"),
         ("f := fn (t := type) -> u64 ( t.size_bytes ), f(void)", "0"),
         ("f := fn (t := type) -> u64 ( t.size_bytes ), f(type)", "8"),
+        ("f := fn (t := type) -> u64 ( t.size_bytes ), f.compile(), f(void)", "0"),
         ("f := fn () -> u64 ( type.size_bytes + void.size_bytes ), f.compile(), f()", "8"),
         ("f := fn () -> u64 ( rational_number.size_bytes ), f.compile(), f()", "16"),
         ("f := fn () -> u64 ( scope.size_bytes + fn.align_bytes ), f.compile(), f()", "16"),
@@ -2775,10 +2776,10 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
         assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), printed, "{src}");
     }
-    // A type parameter's fields are read when the line runs, so its function stays interpreted
+    // A member of no one form is found when the line runs, so its function stays interpreted
     // (›A type known only when the program runs still works; what needs it is parsed when its line
     // runs‹ [[R377]]).
-    let src = "f := fn (t := type) -> u64 ( t.size_bytes ), f.compile(), f(void)";
+    let src = "f := fn (t := type) -> void ( b := t.body ), f.compile(), f(void)";
     let out = logos().arg(src).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -44760,6 +44761,399 @@ fn a_write_slot_that_raises_stops_the_run_where_another_words_parse_made_the_typ
     }
 }
 
+/// `p` has slots of its own, `r` none, `y` a `parse`, `h` a slot no other scope may read, `w` a
+/// `free`, and `s` a field named like one of `type`'s.
+const SLOTTED: &str = "\
+    p := type ( n := pub i32, parse_rank := static pub 60, associativity := static pub right ), \
+    r := type ( n := pub i32 ), \
+    y := type ( n := pub i32, parse := static pub fn (tape := parsing_tape) -> void! ( \
+    tape.is_constructed[0] = true ) ), \
+    h := type ( n := pub i32, parse_rank := static 61 ), \
+    w := type ( n := pub i32, free := static pub fn () -> void ( print «f» ) ), \
+    s := type ( size_bytes := pub i32 )";
+
+/// `g` with `params` and `body`, then `calls`: interpreted, and with `g` compiled first.
+fn calls_of_g(params: &str, body: &str, calls: &str) -> [String; 2] {
+    ["", "g.compile(), "].map(|compiled| {
+        format!("{SLOTTED}, g := fn ({params}) -> void ( {body} ), {compiled}{calls}")
+    })
+}
+
+/// ›A type known only when the program runs still works; what needs it is parsed when its line
+/// runs‹ [[R377]]: a member every type has in one form needs no particular type, so a line that
+/// reads it is parsed where it is written and compiles, wherever the type is held.
+#[test]
+fn a_member_of_one_form_is_read_out_of_a_type_known_only_at_run() {
+    let holds = [
+        ("", "t"),
+        ("m := mut type, m = t, ", "m"),
+        ("m := { k := pub type t }, ", "m.k"),
+        ("m := mut vec type [], m.append(t), ", "m[0]"),
+        ("m := &t, ", "m@"),
+    ];
+    let reads = "print «{X.parse_rank} {X.associativity} {X.associativity == right} \
+                 {X.size_bytes} {X.align_bytes}», \
+                 q := X.parse_rank, print «{(q + 1.0) * 2.0}», \
+                 if X.parse_rank < 90.0 ( print «low» ) else ( print «high» )";
+    let want = "82.0 right true 4 4\n166.0\nlow\n60.0 right true 4 4\n122.0\nlow\n\
+                91.0 left false 4 4\n184.0\nhigh\n";
+    let mut cases = Vec::new();
+    for (before, held) in holds {
+        let body = format!("{before}{}", reads.replace('X', held));
+        cases.extend(calls_of_g("t := type", &body, "g(i32), g(p), g(r)").map(|c| (c, want)));
+    }
+    let rows = [
+        // The type a name holds, written between two reads and between two calls.
+        (
+            "t := type",
+            "m := mut type, m = t, print «{m.parse_rank}», m = p, print «{m.parse_rank}»",
+            "g(i32), g(r)",
+            "82.0\n60.0\n91.0\n60.0\n",
+        ),
+        (
+            "t := type",
+            "print «{t.parse_rank}»",
+            "a := mut type, a = i32, g(a), a = p, g(a)",
+            "82.0\n60.0\n",
+        ),
+        // A `(` that opens a branch or a loop, not a call.
+        (
+            "t := type",
+            "if 60.0 < t.parse_rank ( print «high» ) else ( print «low» ), \
+             if 4 == t.size_bytes ( print «four» ), \
+             i := mut f64 80.0, while i < t.parse_rank ( i = i + 1.0 ), print «{i}», \
+             n := mut u64 0, while n < t.size_bytes ( n = n + 1 ), print «{n}»",
+            "g(i32), g(p)",
+            "high\nfour\n82.0\n4\nlow\nfour\n80.0\n4\n",
+        ),
+        // A type with a mark has the size of the one under it.
+        (
+            "t := type",
+            "print «{t.size_bytes} {t.align_bytes}»",
+            "g(mut i64), g(pub i32)",
+            "8 8\n4 4\n",
+        ),
+        // A type made after `g` was compiled.
+        (
+            "t := type",
+            "print «{t.parse_rank}»",
+            "late := type ( n := i32, parse_rank := static pub 43 ), g(late)",
+            "43.0\n",
+        ),
+        (
+            "t := type, u := type",
+            "print «{t.parse_rank < u.parse_rank}»",
+            "g(i32, r), g(r, p)",
+            "true\nfalse\n",
+        ),
+        ("t := type", "print «{t.parse == t.parse} {t.parse == y.parse}»", "g(y)", "true true\n"),
+        ("t := type, u := type", "print «{t.free == u.free}»", "g(w, w)", "true\n"),
+        // A function read out of a type, handed on and called.
+        (
+            "t := type",
+            "k := fn (f := fn () -> void) -> void ( f() ), k(t.free), q := t.free, q()",
+            "g(w)",
+            "f\nf\n",
+        ),
+        ("t := type", "t.free(), print «after»", "g(w), g(i32)", "after\nafter\n"),
+    ];
+    for (params, body, calls, want) in rows {
+        cases.extend(calls_of_g(params, body, calls).map(|c| (c, want)));
+    }
+    // The value a call gives is ended after its slot is read.
+    let bag = "bag := type ( n := pub i32, parse_rank := static pub 92, \
+               free := static pub fn () -> void ( print «freed» ) ), \
+               pick := fn () -> dyad ( bag (1) )";
+    // A number read out of a type, placed on a tape by a `parse` that then writes another type.
+    let placed = "last := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+                  t := mut type i32, t = r, tape[0] = (t.parse_rank + 1), t = p, \
+                  tape.is_constructed[0] = true ) )";
+    for compiled in ["", "f.compile(), "] {
+        cases.push((
+            format!(
+                "{bag}, f := fn () -> void ( print «{{pick().parse_rank}}», print «end» ), \
+                 {compiled}f(), f()"
+            ),
+            "92.0\nfreed\nend\n92.0\nfreed\nend\n",
+        ));
+        cases.push((
+            format!("{SLOTTED}, {placed}, f := fn () -> void ( print «{{last}}» ), {compiled}f()"),
+            "92.0\n",
+        ));
+    }
+    // Outside a body the line has its value already, whose own field answers.
+    cases.push((
+        "s := { parse_rank := pub «hi» }, m := mut dyad ?, m = s, print «{m.parse_rank}»".into(),
+        "hi\n",
+    ));
+    // A slot only its own scope may read, read there.
+    for compiled in ["", "o.rank.compile(), "] {
+        cases.push((
+            format!(
+                "o := type ( n := pub i32, parse_rank := static 60, \
+                 rank := static pub fn (t := type) -> f64 ( t.parse_rank ) ), \
+                 {compiled}print «{{o.rank(o)}}»"
+            ),
+            "60.0\n",
+        ));
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
+/// A `dyad` answers with the slot of the type it holds, or of the type of the value it holds
+/// (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn a_slot_read_out_of_a_dyad_is_the_answering_type_s() {
+    let rank = "print «{d.parse_rank}»";
+    let mut cases = Vec::new();
+    for (body, calls, want) in [
+        (rank, "g(i32), g(p), g(r)", "82.0\n60.0\n91.0\n"),
+        (rank, "g(p (1)), g(r (1))", "60.0\n91.0\n"),
+        // A node a `parse` built, which gives no value.
+        (
+            rank,
+            "q := type ( parse_rank := static pub 62, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             tape[0].type = q, tape.is_constructed[0] = true ) ), g(q)",
+            "62.0\n",
+        ),
+        (rank, "v := { a := pub 3 }, g(v)", "91.0\n"),
+        (rank, "v := { parse_rank := pub f64 3.0 }, g(v)", "3.0\n"),
+        ("u := d, print «{u.parse_rank}»", "g(i32), g(p)", "82.0\n60.0\n"),
+        ("print «{d.associativity == right}»", "g(i32), g(r (1))", "true\nfalse\n"),
+    ] {
+        cases.extend(calls_of_g("d := dyad", body, calls).map(|c| (c, want)));
+    }
+    // The word a tape holds, read by the `parse` it stands before.
+    cases.push((
+        "o := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+         print «{tape[1].parse_rank}», tape[0].type = o, tape.remove(1), \
+         tape.is_constructed[0] = true ) ), a := o i32, b := o f64"
+            .to_string(),
+        "82.0\n82.0\n",
+    ));
+    // An operator's node answers with its own type's slot.
+    for (word, want) in [("(1 + 2)", "92.0\n"), ("(-1)", "92.0\n"), ("[1, 2]", "0.0\n")] {
+        cases.push((
+            format!(
+                "show := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 print «{{tape[1].parse_rank}}», tape.remove(1), tape[0] = i32 1, \
+                 tape.is_constructed[0] = true ) ), c := show {word}"
+            ),
+            want,
+        ));
+    }
+    // A field a `parse` filled, read by the type's own `run`.
+    for compiled in ["", "f.compile(), "] {
+        cases.push((
+            format!(
+                "{SLOTTED}, holds := type ( lhs := pub dyad, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape[0].type = holds, tape[0].lhs = tape[1], tape.remove(1), \
+                 tape.is_constructed[0] = true ), \
+                 run := static pub fn () -> void ( print «{{lhs.parse_rank}}» ) ), \
+                 f := fn () -> void ( holds i32, holds p ), {compiled}f()"
+            ),
+            "82.0\n60.0\n",
+        ));
+    }
+    // A value's own field answers before its type's, so no one form is known.
+    let [size, compiled] = calls_of_g("d := dyad", "print «{d.size_bytes}»", "g(s (5)), g(i32)");
+    cases.push((size, "5\n4\n"));
+    assert_runs_on_any_heap(&cases);
+    assert_refused(&[(&compiled, "compiled code cannot parse")]);
+}
+
+/// What a type lacks, hides or declares in another form is refused when the line runs, in the
+/// same words on both tiers.
+#[test]
+fn a_slot_a_type_does_not_give_is_refused_when_the_line_runs() {
+    let other = |name: &str| {
+        format!("the `{name}` of this type is not declared as `type` declares its own")
+    };
+    let rows = [
+        ("t := type", "print «{t.parse_rank}»", "g(h)", "`parse_rank`".to_string()),
+        (
+            "t := type",
+            "print «{t.parse_rank}»",
+            "v := { parse_rank := pub «hi» }, g(v:type)",
+            other("parse_rank"),
+        ),
+        (
+            "d := dyad",
+            "print «{d.parse_rank}»",
+            "v := { parse_rank := pub «hi» }, g(v)",
+            other("parse_rank"),
+        ),
+        (
+            "d := dyad",
+            "print «{d.parse_rank}»",
+            "v := { parse_rank := pub 3 }, g(v)",
+            other("parse_rank"),
+        ),
+        ("d := dyad", "print «{d.parse_rank}»", "g(i32 5)", "`parse_rank`".into()),
+        ("d := dyad", "print «{d.parse_rank}»", "g(«hi»)", "`parse_rank`".into()),
+    ];
+    // stand-in for #602: the default `parse` and `free` are no values yet.
+    let default = |slot: &str| {
+        format!("the default `{slot}` of a type that declares none is not a value in the seed yet")
+    };
+    let defaults = [
+        ("t := type", "q := t.parse", "g(r)", default("parse")),
+        ("t := type", "q := t.parse", "g(string)", default("parse")),
+        ("t := type", "q := t.parse", "g(@i32)", default("parse")),
+        ("t := type", "q := t.parse", "g(fn () -> i32)", default("parse")),
+        ("t := type", "print «{t.parse == ?}»", "g(i32)", default("parse")),
+        ("t := type", "q := t.free", "g(r)", default("free")),
+        ("t := type", "q := t.free", "g(i32)", default("free")),
+        ("d := dyad", "q := d.free", "g(r (1))", default("free")),
+        ("d := dyad", "q := d.free", "g(i32 5)", default("free")),
+    ];
+    assert_refused(&[(
+        &calls_of_g("t := type", "print «{t.parse_rank(1)}»", "g(i32)")[0],
+        "expected one expression, found more",
+    )]);
+    // A field whose `read` gives an error raises it.
+    let failing = "error.bad := «bad», u := type ( t := pub mut type, \
+                   read := static pub fn (member := u64) -> void! ( error.bad «no» ) )";
+    for src in calls_of_g("x := u", "print «{x.t.parse_rank}»", "g(u (i32))") {
+        assert_refused(&[(&format!("{failing}, {src}"), "error.bad: no")]);
+    }
+    for (params, body, calls, says) in rows.into_iter().chain(defaults) {
+        let refusals = calls_of_g(params, body, calls).map(|src| {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(&says), "{src}: stderr: {stderr}");
+            stderr
+        });
+        assert_eq!(refusals[0], refusals[1], "{params}: {body}: {calls}");
+    }
+}
+
+/// `t.parse(tape)` is parsed once with the signature `type` gives its own `parse`, so it runs the
+/// `parse` of the type `t` then holds and passes its error on, as a call through a known type does.
+#[test]
+fn a_type_s_parse_is_called_through_a_type_known_only_at_run() {
+    let defs = "error.bad := «bad», \
+        a := type ( n := pub i32, parse := static pub fn (tape := parsing_tape) -> void! ( print «in a» ) ), \
+        b := type ( n := pub i32, parse := static pub fn (tape := parsing_tape) -> void! ( error.bad «no» ) ), \
+        go := fn (t := type) -> void! ( l := lex «1 2», try t.parse(l) )";
+    let (code, stdout, stderr) = run_line(&format!("{defs}, try go(a)"));
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert!(stdout.ends_with("in a\n"), "{stdout}");
+    assert_refused(&[
+        (&format!("{defs}, try go(b)"), "error.bad: no"),
+        (
+            &format!("{defs}, try go(i32)"),
+            "the default `parse` of a type that declares none is not a value in the seed yet",
+        ),
+    ]);
+}
+
+/// Two functions compare by address, whichever expression gives them.
+#[test]
+fn a_function_a_call_gives_compares_by_address() {
+    let defs =
+        "k := fn () -> i32 ( 1 ), j := fn () -> i32 ( 1 ), mk := fn () -> (fn () -> i32) ( k )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[("print «{mk() == k} {k == mk()} {mk() == j} {mk() == mk()}»", "true true false true\n")],
+    );
+    let refused = "this operator cannot compute over these operands";
+    assert_refused(&[
+        ("a := fn () -> string ( «x» ), print «{a() == a()}»", refused),
+        ("a := fn () -> (vec i32) ( vec i32 [1] ), print «{a() == a()}»", refused),
+    ]);
+}
+
+/// ›`.` reads the fields a value's type declares and `:type` its type, each with every mark seen
+/// through; …‹ [[R279]]: the word a tape holds may name a writable place, whose type is what the
+/// place holds when the line runs.
+#[test]
+fn a_slot_is_read_through_a_writable_name_on_the_tape() {
+    let names = [
+        ("m := type r", "91.0 false 4\n", "91.0 false\n"),
+        ("m := mut type r", "91.0 false 4\n", "91.0 false\n"),
+        ("m := mut type ?, m = r", "91.0 false 4\n", "91.0 false\n"),
+        ("m := mut dyad ?, m = r", "91.0 false 4\n", "91.0 false\n"),
+        ("n := mut type r, m := mut dyad ?, m = n", "91.0 false 4\n", "91.0 false\n"),
+        ("m := mut type i32, m = p", "60.0 true 4\n", "60.0 true\n"),
+    ];
+    let ranks = "rank := fn (d := dyad) -> void ( \
+        print «{d.parse_rank} {d.associativity == right}» )";
+    let shows = |reads: &str, end: &str| {
+        format!(
+            "show := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+             {reads}, tape.remove({end}), tape[0] = i32 1, tape.is_constructed[0] = true ) )"
+        )
+    };
+    let mut cases = Vec::new();
+    for (name, want, short) in names {
+        for at in ["tape[1]", "tape[-1]", "tape[1].dyads[0]"] {
+            let (end, line) = match at {
+                "tape[-1]" => ("-1", "c := m show"),
+                "tape[1]" => ("1", "c := show m"),
+                _ => ("1", "c := show [m, i32]"),
+            };
+            let direct = format!(
+                "print «{{{at}.parse_rank}} {{{at}.associativity == right}} {{{at}.size_bytes}}»"
+            );
+            cases.push((format!("{SLOTTED}, {name}, {}, {line}", shows(&direct, end)), want));
+            for compiled in ["", "rank.compile(), "] {
+                let called = shows(&format!("rank({at})"), end);
+                cases.push((
+                    format!("{SLOTTED}, {ranks}, {compiled}{name}, {called}, {line}"),
+                    short,
+                ));
+            }
+        }
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
+/// ›A function in a type's body may build, take and give values of that type by the type's own name‹
+/// [[R413]]: the name stands for the type before its last line is read, and a slot read through it
+/// then is refused in the same words on both tiers.
+#[test]
+fn a_slot_of_a_type_still_being_defined_is_refused() {
+    let unbuilt = "the `parse` that makes this type has not ended";
+    for slot in [
+        "parse_rank",
+        "associativity == right",
+        "parse == ?",
+        "free == ?",
+        "size_bytes",
+        "align_bytes",
+    ] {
+        for (param, held, read) in [("type", "z", "t"), ("dyad", "z", "t"), ("@dyad", "&z", "t@")] {
+            // A value's own field answers `size_bytes` first, so over a `dyad` its line waits.
+            if param != "type" && slot.ends_with("_bytes") {
+                continue;
+            }
+            let refusals = ["", "ask.compile(), "].map(|compiled| {
+                let src = format!(
+                    "ask := fn (t := {param}) -> i32 ( print «{{{read}.{slot}}}», i32 3 ), {compiled}\
+                     z := type ( n := pub i32, a := static pub ask({held}) ), print «{{z.a}}»"
+                );
+                let (code, stdout, stderr) = run_line(&src);
+                assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+                assert!(stderr.contains(unbuilt), "{src}: stderr: {stderr}");
+                stderr
+            });
+            assert!(!refusals[1].contains("compile() failed"), "{}", refusals[1]);
+        }
+    }
+    // `vec` and `array` ask the size of the type they hold.
+    for body in [
+        "kids := pub vec z",
+        "kids := pub array z",
+        "m := static pub fn (v := vec z) -> i32 ( 1 )",
+        "y := type ( k := pub vec z )",
+    ] {
+        assert_refused(&[(&format!("z := type ( n := pub i32, {body} ), print «end»"), unbuilt)]);
+    }
+}
+
 /// `made_row` gives a node of three words by its address, as one the parser written in Logos builds:
 /// a `word` runs a `parse` and has no end, a `plain` has no `parse`, and a `bag` has both a `parse`
 /// and an end, which prints.
@@ -44960,6 +45354,42 @@ fn a_chain_of_dyad_names_reads_as_its_last() {
         assert_eq!(code, Some(1), "{read}: {stderr}");
         assert!(stderr.contains(says), "{read}: {stderr}");
     }
+}
+
+/// A slot read through the address of a `dyad` name is the one of what the name holds when the line
+/// runs, on both tiers (›A type known only when the program runs still works; what needs it is parsed
+/// when its line runs‹ [[R377]]).
+#[test]
+fn a_slot_is_read_through_the_address_of_a_dyad_name() {
+    let program = |compiled: &str, body: &str| {
+        format!(
+            "k := mut dyad ?, {ADDRESS_OF_A_NAME}, {SLOTTED}, \
+             rank := fn (d := @dyad) -> f64 ( d@.parse_rank ), \
+             held := fn (d := dyad) -> f64 ( d.parse_rank ), \
+             leans := fn (d := @dyad) -> bool ( d@.associativity == right ), {compiled}{body}"
+        )
+    };
+    let compiled = "rank.compile(), held.compile(), leans.compile(), ";
+    let mut cases = Vec::new();
+    for tier in ["", compiled] {
+        for (body, want) in [
+            ("k = i32, print «{rank(e)} {held(e@)} {leans(e)}»", "82.0 82.0 true\n"),
+            ("k = p (1), print «{rank(e)} {held(e@)} {leans(e)}»", "60.0 60.0 true\n"),
+            ("k = i32, print «{rank(e)}», k = r (1), print «{rank(e)}»", "82.0\n91.0\n"),
+            ("k = p (1), j := mut dyad ?, j = e@, print «{held(j)} {j.parse_rank}»", "60.0 60.0\n"),
+        ] {
+            cases.push((program(tier, body), want));
+        }
+        for (body, says) in [
+            ("print «{rank(e)}»", "`k` is read before it is written"),
+            ("k = e@, print «{rank(e)}»", "known only when the program runs"),
+        ] {
+            let (code, stdout, stderr) = run_line(&program(tier, body));
+            assert_eq!((code, &*stdout), (Some(1), ""), "{body}: stderr: {stderr}");
+            assert!(stderr.contains(says), "{body}: stderr: {stderr}");
+        }
+    }
+    assert_runs_on_any_heap(&cases);
 }
 
 /// A `while` condition over a name that holds a type is read on every pass (›A call stays a call in

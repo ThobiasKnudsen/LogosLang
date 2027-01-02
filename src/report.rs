@@ -435,6 +435,10 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::ImportFailed { path, rendered } => {
             format!("reading `{path}` as Logos failed:\n{rendered}")
         }
+        ParseError::MemberOfOtherForm(name) => format!(
+            "the `{name}` of this type is not declared as `type` declares its own, so it is read \
+             only where the type is known when the line is parsed"
+        ),
         ParseError::BadReflectRead => {
             "this read does not fit the node's type".into()
         }
@@ -810,10 +814,12 @@ pub fn parse_message(e: &ParseError) -> String {
              the arm yet: write this arm in brackets, as in `if c (a.free()) else ( … )`"
                 .into()
         }
-        ParseError::DefaultFreeRead => {
-            "the default `free` of a type that declares none is not a value in the seed yet; \
-             `x.free()` runs it"
-                .into()
+        ParseError::DefaultSlotRead(kind) => {
+            let runs = if *kind == SlotKind::Free { "; `x.free()` runs it" } else { "" };
+            format!(
+                "the default `{}` of a type that declares none is not a value in the seed yet{runs}",
+                kind.spelling()
+            )
         }
         ParseError::OwnNeedsPointer => {
             "`own` stands only before a pointer, `own @T ?`, `-> own @T` or `@ own @T`; a value of \

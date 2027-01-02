@@ -1937,6 +1937,7 @@ impl<'a> Parser<'a> {
             own_type: Self::own_type_host,
             word: Self::word_host,
             named: Self::named_host,
+            type_member: Self::type_member_host,
             fn_step: Self::fn_step_host,
             reaches: Self::reaches_host,
             logos_step: Self::logos_step_host,
@@ -2095,6 +2096,20 @@ impl<'a> Parser<'a> {
     unsafe fn reaches_host(parser: *mut (), node: DyadPtr) -> bool {
         let p = &mut *parser.cast::<Self>();
         p.on_tape_host(|p| p.check_capture(node).is_ok())
+    }
+
+    /// The runtime's way back into the parser running it ([`Parser::member_of_held`]).
+    ///
+    /// # Safety
+    /// As `mint_host`; `held` a live node and `scope` null or a scope node, from the store.
+    unsafe fn type_member_host(
+        parser: *mut (),
+        held: DyadPtr,
+        name: &str,
+        scope: DyadPtr,
+    ) -> Result<crate::identities::type_member::TypeMember, crate::run::RunError> {
+        let p = &mut *parser.cast::<Self>();
+        p.member_of_held(held, name, scope).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
     /// The runtime's way back into the parser running it: parse what waits for the run.
