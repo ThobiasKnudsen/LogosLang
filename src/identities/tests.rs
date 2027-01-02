@@ -5265,9 +5265,23 @@ fn run_in_pass(src: &str) -> i64 {
 
 /// [`run_in_pass`], or the error that stopped the program.
 fn run_in_pass_result(src: &str) -> Result<i64, ParseError> {
+    run_read(src, false)
+}
+
+/// [`run_in_pass`] of a program in a section of its own, as `main` reads one: without it, the
+/// program's names count as the start's.
+fn run_in_section(src: &str) -> i64 {
+    run_read(src, true).unwrap()
+}
+
+fn run_read(src: &str, in_section: bool) -> Result<i64, ParseError> {
     let (mut store, mut trie, core) = new_core();
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
+    if in_section {
+        // SAFETY: the root scope is a scope node from the store.
+        unsafe { scopes.open_new(&mut store, core.scope) };
+    }
     let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
     p.read_lines(crate::parse::LinesEnd::TextEnd)?;
     let (node, bits) = p.finish()?.expect("the program gives a value");
@@ -9324,63 +9338,69 @@ fn what_a_default_does_is_told_once_and_only_what_leaves_it() {
     }
 }
 
-/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
-/// the functions a default calls read is joined once for the default, so each value made with it
-/// looks at those names once, not once for each function. Each run on a thread of its own.
+/// The names looked at to read what `program` gives for 20 and for 80 of each thing, past those
+/// for none of them. `program` is given what repeats a text, with its number for each `{}`. Each
+/// run on a thread of its own.
+fn names_looked_at(program: impl Fn(&dyn Fn(&str) -> String) -> String) -> [usize; 2] {
+    let [none, few, many] = [0, 20, 80].map(|times| {
+        let src = program(&|text| (0..times).map(|i| text.replace("{}", &i.to_string())).collect());
+        on_work_stack(move || {
+            assert_eq!(run_in_section(&src), 1, "{src}");
+            crate::parse::NAMES_CHECKED.with(|n| n.get())
+        })
+    });
+    [few - none, many - none]
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: the
+/// names that the functions a default calls read are joined once for all its values, whether the
+/// functions only read or write too.
 #[test]
 fn what_the_functions_of_a_default_read_is_joined_once_for_its_values() {
     for place in ["{}", "f := fn () -> i32 ( {}1 ), z := f(), "] {
-        let [none, few, many] = [0, 10, 40].map(|times| {
-            let each = |text: &str| -> String {
-                (0..times).map(|i| text.replace("{}", &i.to_string())).collect()
-            };
-            let src = format!(
-                "{}s := fn () -> i32 ( {}0 ), {}t := type ( y := pub i32 ({}1) ), {}v := t, v.y",
-                each("k{} := mut i32 0, "),
-                each("k{} + "),
-                each("g{} := fn () -> i32 ( s() ), "),
-                each("g{}() + "),
-                place.replace("{}", &each("x{} := t, ")),
-            );
-            on_work_stack(move || {
-                assert_eq!(run_in_pass(&src), 1, "{src}");
-                crate::parse::NAMES_CHECKED.with(|n| n.get())
-            })
-        });
-        // Four times the values look at four times the names.
-        let shown = format!("{place}: {none} names looked at for 0, {few} for 10, {many} for 40");
-        assert!(few > none && many - none <= 20 * (few - none), "{shown}");
+        for does in ["", "w = 1, "] {
+            let [few, many] = names_looked_at(|each| {
+                format!(
+                    "w := mut i32 0, {}s := fn () -> i32 ( {}0 ), {}t := type ( y := pub i32 ({}1) ), \
+                     {}v := t, v.y",
+                    each("k{} := mut i32 0, "),
+                    each("k{} + "),
+                    each(&format!("g{{}} := fn () -> i32 ( {does}s() ), ")),
+                    each("g{}() + "),
+                    place.replace("{}", &each("x{} := t, ")),
+                )
+            });
+            // Four times the values look at four times the names, and not through four times the
+            // functions.
+            assert!(few > 0 && many <= 20 * few, "{place} {does}: {few} for 20, {many} for 80");
+        }
     }
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
-/// the defaults a node still holds do is joined once for all nodes that hold them all, and for
-/// nodes that each hold all but another one by halves they share. Each run on a thread of its own.
+/// the defaults a node still holds do is joined once for all nodes that hold them all, and by
+/// halves they share for nodes that each hold all but another one.
 #[test]
 fn what_the_defaults_a_node_holds_do_is_joined_once_for_its_type() {
     // A node made from `200` fills no field, and each other node one.
     for operand in ["200", "{}"] {
-        let [few, many] = [10, 80].map(|times| {
-            let each = |text: &str| -> String {
-                (0..times).map(|i| text.replace("{}", &i.to_string())).collect()
-            };
-            let src = format!(
-                "{}{}t := type ( n := pub i32, {}parse_rank := static pub 60, \
-                 parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = t, \
-                 tape[0].n = tape[1], {}tape.is_constructed[0] = true, tape.remove(1) ) ), {}1",
-                each("k{} := mut i32 0, "),
-                each("g{} := fn () -> i32 ( k{} ), "),
-                each("y{} := pub mut i32 g{}(), "),
-                each("if tape[0].n == {} ( tape[0].y{} = i32 9 ), "),
-                each(&format!("x{{}} := t {operand}, ")),
-            );
-            on_work_stack(move || {
-                assert_eq!(run_in_pass(&src), 1, "{src}");
-                super::default::DEFAULT_STEPS.with(|n| n.get())
-            })
-        });
-        let shown = format!("t {operand}: {few} steps at 10, {many} at 80");
-        assert!(few > 0 && many <= 8 * few, "{shown}");
+        for does in ["", "w = 1, "] {
+            let [few, many] = names_looked_at(|each| {
+                format!(
+                    "w := mut i32 0, {}s := fn () -> i32 ( {}0 ), {}t := type ( n := pub i32, \
+                     {}parse_rank := static pub 60, \
+                     parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = t, \
+                     tape[0].n = tape[1], {}tape.is_constructed[0] = true, tape.remove(1) ) ), {}1",
+                    each("k{} := mut i32 0, "),
+                    each("k{} + "),
+                    each(&format!("g{{}} := fn () -> i32 ( {does}s() ), ")),
+                    each("y{} := pub mut i32 g{}(), "),
+                    each("if tape[0].n == {} ( tape[0].y{} = i32 9 ), "),
+                    each(&format!("x{{}} := t {operand}, ")),
+                )
+            });
+            assert!(few > 0 && many <= 20 * few, "t {operand} {does}: {few} for 20, {many} for 80");
+        }
     }
 }
 
