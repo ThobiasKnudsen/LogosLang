@@ -3035,10 +3035,13 @@ impl<'a> Parser<'a> {
             self.write_facts(f, read);
             let called = outside.uses.iter().flat_map(|used| used.functions(types));
             let is_function = |&g: &DyadPtr| crate::identities::meta::is_function(g);
-            let called: Vec<DyadPtr> = called.chain(parts).filter(is_function).collect();
+            let mut met = HashSet::new();
+            let called = called.chain(parts).filter(is_function).filter(|&g| met.insert(g));
+            let called: Vec<DyadPtr> = called.collect();
             if called.iter().all(|&g| self.is_read(g)) {
                 let statics = called.iter().flat_map(|&g| fn_statics(g)).copied();
-                let statics: Vec<DyadPtr> = statics.collect();
+                let statics = statics.inspect(|_| crate::identities::default::count_steps(1));
+                let statics: Vec<DyadPtr> = statics.filter(|&name| met.insert(name)).collect();
                 let slots = dyad::value(f) as *mut DyadPtr;
                 if !statics.is_empty() {
                     *slots.add(FN_STATICS) =

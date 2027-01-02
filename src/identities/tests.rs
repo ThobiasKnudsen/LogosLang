@@ -9405,6 +9405,37 @@ fn what_the_defaults_a_node_holds_do_is_joined_once_for_its_type() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a default's function does is listed once for types that each make two of the one before, not once
+/// for each path to it. Each run on a thread of its own.
+#[test]
+fn what_a_default_does_is_listed_once_whatever_paths_lead_to_it() {
+    for does in ["s := static mut i32 1, s", "m", "m = 1, 1", "b = bag (2), 1", "g(& b), 1"] {
+        let [none, few, many] = [0, 8, 16].map(|levels| {
+            let types: String = (1..=levels)
+                .map(|i| {
+                    let makes = |w: &str| format!("{w} := pub i32 (( {w} := t{}, {w}.a ))", i - 1);
+                    format!("t{i} := type ( {}, {} ), ", makes("a"), makes("b"))
+                })
+                .collect();
+            let src = format!(
+                "bag := type ( x := pub mut i32, free := static pub fn () -> void ( x = 9 ) ), \
+                 b := mut bag (1), m := mut i32 1, g := fn (v := @ mut bag) -> void ( v@ = bag (3) ), \
+                 h := fn () -> i32 ( {does} ), t0 := type ( a := pub i32 h() ), {types}\
+                 f := fn () -> i32 ( v := t{levels}, 1 ), i32 1"
+            );
+            on_work_stack(move || {
+                assert_eq!(run_in_section(&src), 1, "{src}");
+                super::default::DEFAULT_STEPS.with(|n| n.get())
+                    + crate::parse::NAMES_CHECKED.with(|n| n.get())
+                    + crate::parse::FACT_STEPS.with(|n| n.get())
+            })
+        });
+        let [few, many] = [few - none, many - none];
+        assert!(few > 0 && many <= 3 * few, "{does}: {few} steps for 8 types, {many} for 16");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
 /// a field owns is asked without going over the other fields of its record, where a value of it is
 /// made. Each run on a thread of its own.
 #[test]
