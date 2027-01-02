@@ -2984,6 +2984,57 @@ fn a_type_s_fields_are_the_lines_of_its_body() {
     }
 }
 
+/// A value that waits for its line's end keeps its room until then, so no later call on the line
+/// puts its arguments there, and each ends once, in the order they were made (›Holding is decided
+/// at the binding site, parameters included‹ [[R61]]).
+#[test]
+fn a_value_that_waits_for_its_line_s_end_keeps_its_room() {
+    let defs =
+        "g := fn (a := u64 ?, b := u64 ?) -> i32 ( 1 ), id := fn (v := i32 ?) -> i32 ( v ), \
+                s := mut i32 0, d := fn () -> dyad ( dyad (i32 5) ), \
+                bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «freed {n}» ) ), \
+                mk := fn (n := i32 ?) -> bag! ( bag (n) )";
+    let value = "( p := static (alloc 1 of i32 7).value, p@ )";
+    let two = "p := static (alloc 1 of i32 1).value, q := static (alloc 1 of i32 2).value";
+    let many = (0..19).map(|i| format!("a{i} := u64 ?")).collect::<Vec<_>>().join(", ");
+    for (line, printed) in [
+        (format!("{value} + g(1, 4096)"), "8\n"),
+        (format!("{value} + g(1, 4096) + {value} + g(1, 4096)"), "16\n"),
+        (format!("id({value}) + g(1, 4096)"), "8\n"),
+        (format!("( {two}, q.free(), p@ ) + g(1, 4096) + g(1, 4096)"), "3\n"),
+        (
+            format!(
+                "( t := type ( a := pub i32, r := static pub fn () -> i32 {value} ), t.r() ) \
+                 + g(1, 4096)"
+            ),
+            "8\n",
+        ),
+        (format!("for 0..3 ( s = s + {value} + g(1, 4096) ), s"), "24\n"),
+        (format!("( for 0..3 ( s = s + {value} + d() ), s ) + g(1, 4096)"), "37\n"),
+        (
+            format!(
+                "w := fn ({many}, x := u64 ?, y := u64 ?) -> u64 ( 1 ), \
+                 h := fn (p := @i32 ?) -> void ( print «h {{p@}}» ), \
+                 (type ( a := pub u8, macro h((alloc 1 of i32 7).value) )).size_bytes \
+                 + w({}1, 4096)",
+                "0, ".repeat(19)
+            ),
+            "h 7\n2\n",
+        ),
+        (
+            "x := ( p := static (mk(1)).value.n, q := static (mk(2)).value.n, p + q ) \
+             + g(1, 4096), print «end {x}»"
+                .into(),
+            "freed 1\nfreed 2\nend 4\n",
+        ),
+    ] {
+        let src = format!("{defs}, {line}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
 /// A field's `?` node holds `[type, default]`, none of the operands of the type it stands for
 /// (›A dyad is a type and a value: one block, the type word first, and its identity is its
 /// address‹ [[R151]]), so the parse of `type` places a gated hole of `if` or `fn` without reading

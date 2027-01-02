@@ -1208,6 +1208,7 @@ pub(crate) unsafe fn end_stood(rt: &mut Runtime, nodes: &[DyadPtr]) -> Result<()
         if rt.take_stood(node) {
             end_value(rt, node, super::ran::word(node))?;
         }
+        rt.stood_over(node);
     }
     Ok(())
 }

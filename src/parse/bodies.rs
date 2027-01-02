@@ -4409,6 +4409,7 @@ impl<'a> Parser<'a> {
                     unsafe { (end_line(&mut self.rt, held, ran), end_stood(&mut self.rt, stood)) };
                 ended.and(left_over).map_err(ParseError::Run)?;
                 self.rt.stack_release(mark);
+                debug_assert!(self.rt.stack_mark() <= mark, "a value outlives its line");
                 return Ok(());
             }
         };

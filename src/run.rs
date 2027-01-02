@@ -7,7 +7,7 @@
 //! DESIGN ›The callable ground is `@exec`‹.
 
 use std::borrow::Borrow;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
@@ -438,6 +438,30 @@ struct FrameStack {
     chunk: usize,
     /// Byte offset of the next free byte in the current chunk.
     cursor: usize,
+    /// The rooms of the values with an end of their own the pass ran early, each as the node
+    /// standing in its place (`identities::ran`), oldest first; their tops only rise.
+    rooms: Vec<Room>,
+    /// Which of them is the last one of a node's.
+    room_of: HashMap<DyadPtr, usize>,
+}
+
+/// The room of a value that waits for its line's end.
+struct Room {
+    node: DyadPtr,
+    stood: Stood,
+    /// Where the stack ended when the value began to wait.
+    top: StackMark,
+    /// The lowest mark asked for while it waited: nothing but waiting values lies between.
+    back: StackMark,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stood {
+    Waits,
+    /// Something took it, which may hold it to its line's end.
+    Taken,
+    /// Its line has ended.
+    Over,
 }
 
 /// The (chunk, cursor) to restore when a call or a line is done; held on the Rust stack
@@ -446,7 +470,13 @@ pub(crate) type StackMark = (usize, usize);
 
 impl FrameStack {
     fn new() -> Self {
-        FrameStack { chunks: Vec::new(), chunk: 0, cursor: 0 }
+        FrameStack {
+            chunks: Vec::new(),
+            chunk: 0,
+            cursor: 0,
+            rooms: Vec::new(),
+            room_of: HashMap::new(),
+        }
     }
 
     fn mark(&self) -> StackMark {
@@ -481,9 +511,49 @@ impl FrameStack {
         base
     }
 
-    fn release(&mut self, (chunk, cursor): StackMark) {
-        self.chunk = chunk;
-        self.cursor = cursor;
+    /// Gives back the room above `mark`, but for what a value that still waits lies in, whose
+    /// room goes once its line has ended (›A scope lays out its declarations; a use reaches the
+    /// offset through its binding‹ [[R294]]).
+    #[inline]
+    fn release(&mut self, mark: StackMark) {
+        let to = if self.rooms.is_empty() { mark } else { self.above_waiting(mark) };
+        (self.chunk, self.cursor) = to;
+    }
+
+    /// Where a release to `mark` goes back to, the rooms it gives back forgotten.
+    fn above_waiting(&mut self, mut mark: StackMark) -> StackMark {
+        while let Some(room) = self.rooms.last_mut() {
+            if mark > room.top {
+                break;
+            }
+            match room.stood {
+                Stood::Waits => {
+                    room.back = room.back.min(mark);
+                    return room.top;
+                }
+                Stood::Taken if mark == room.top => break,
+                Stood::Taken => {}
+                Stood::Over => mark = mark.min(room.back),
+            }
+            let node = room.node;
+            self.rooms.pop();
+            if self.room_of.get(&node) == Some(&self.rooms.len()) {
+                self.room_of.remove(&node);
+            }
+        }
+        mark
+    }
+
+    /// The value `node` stands for waits for its line's end, in room below where the stack ends.
+    fn stand(&mut self, node: DyadPtr) {
+        let top = self.mark();
+        self.room_of.insert(node, self.rooms.len());
+        self.rooms.push(Room { node, stood: Stood::Waits, top, back: top });
+    }
+
+    fn stood(&mut self, node: DyadPtr) -> Option<&mut Stood> {
+        let &at = self.room_of.get(&node)?;
+        Some(&mut self.rooms[at].stood)
     }
 }
 
@@ -623,10 +693,6 @@ pub struct Runtime<'a> {
     /// which takes it instead of running again. All are taken before a body on the path runs, so
     /// one that reaches the same line again finds none.
     ahead: Vec<(DyadPtr, Ran)>,
-    /// The values with an end of their own the pass ran early that nothing has taken yet, each
-    /// as the node standing in its place (`identities::ran`): a node's being here is all that says
-    /// its value still stands.
-    stood: HashSet<DyadPtr>,
     /// The brackets whose lines a refusal waits on, until a reader takes them as data.
     unread_lines: Vec<DyadPtr>,
     /// The lines that are `?` alone of brackets a reader may yet take as data, each the bracket's
@@ -757,7 +823,6 @@ impl<'a> Runtime<'a> {
             plans: Vec::new(),
             line_values: Vec::new(),
             ahead: Vec::new(),
-            stood: HashSet::new(),
             unread_lines: Vec::new(),
             unwritten_lines: Vec::new(),
             written_lines: Vec::new(),
@@ -881,19 +946,33 @@ impl<'a> Runtime<'a> {
     /// `node` stands for a value with an end of its own the pass ran early, which nothing has
     /// taken yet.
     pub(crate) fn stand(&mut self, node: DyadPtr) {
-        self.stood.insert(node);
+        self.stack.stand(node);
     }
 
     /// Whether nothing has taken the value `node` stands for yet.
     pub(crate) fn stands(&self, node: DyadPtr) -> bool {
         #[cfg(test)]
         STANDS_ASKED.with(|n| n.set(n.get() + 1));
-        self.stood.contains(&node)
+        self.stack.room_of.get(&node).is_some_and(|&at| self.stack.rooms[at].stood == Stood::Waits)
     }
 
     /// Something takes the value `node` stands for: `false` where something took it already.
     pub(crate) fn take_stood(&mut self, node: DyadPtr) -> bool {
-        self.stood.remove(&node)
+        match self.stack.stood(node) {
+            Some(stood @ Stood::Waits) => {
+                *stood = Stood::Taken;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The line `node` stood in has ended, and the value with it: its room goes with the next
+    /// release that reaches it.
+    pub(crate) fn stood_over(&mut self, node: DyadPtr) {
+        if let Some(stood) = self.stack.stood(node) {
+            *stood = Stood::Over;
+        }
     }
 
     /// The line being run holds to its end each value `nodes` stand for that nothing took, as
