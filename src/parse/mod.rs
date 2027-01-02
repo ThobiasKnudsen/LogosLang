@@ -61,6 +61,8 @@ pub use scopes::*;
 pub use tape::*;
 pub use types::*;
 pub(crate) use waiting::HeldLine;
+#[cfg(test)]
+pub(crate) use waiting::WORDS_SCANNED;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Assoc {
