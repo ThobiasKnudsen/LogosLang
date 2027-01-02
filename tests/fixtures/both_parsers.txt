@@ -1,6 +1,7 @@
 # Programs both parsers read, each a line of its own. After `=` both give the same value, and after `~` each
 # the address of a place of its own; after `!` the parser in identities/scope.logos refuses, with the error that
 # stands there, what the parser built in Rust runs; after `/` both refuse, that one with the error that stands there.
+# After `?` stands what is right, which not both of them give yet.
 # `open` starts a scope that identities/scope.logos reads itself, where it leaves a `(` to Rust; for the parser built
 # in Rust it is a `(`.
 
@@ -318,7 +319,7 @@ g := fn () -> type ( i32 ), c := mut i32 0, h := fn () -> i32 ( c = c + 1, c ), 
 g := fn () -> type ( i32 ), c := mut i32 0, h := fn () -> i32 ( c = c + 1, c ), h() == g() 1
 x := mut i32 1, x + ( x = 10, x + 1 )
 x := mut i32 1, z := x + ( x = 10, x + 1 ) * 2, z
-p := mut type ( x := pub mut i32 1 ), x := mut i32 1, x + ( x = 10, x + 1 ) * 2
+p := type ( x := pub mut i32 ), q := mut p (1), q.x + ( q.x = 10, q.x + 1 ) * 2
 x := i32 5, x * 2 + x * 3
 x := i32 5, x * 2 + 3 * 4
 x := i32 5, x * 2 + 3
@@ -386,6 +387,29 @@ t := mut type ?, open t) 5
 open 1, ) + 2
 open return 5), 6
 x := i32 5, open &x) == &x
+x := mut i32 1, x + open x = 10, x + 1)
+x := mut i32 1, x + open x = 10, x + 1) * 2
+x := mut i32 1, x + open x + 1, x = 10, x)
+x := mut i32 1, x + open x = 10, x + 1, x)
+x := mut i32 1, x + open x = 10, x + open x = 20, x + 1))
+x := mut i32 1, x + open x = 10, x + open x = 20, x + open x = 30, x + 1)))
+x := mut i32 1, x + open x = 10, open x = 20, x + 1))
+x := mut i32 1, x + open x = 10, x + (x = 20, x + 1))
+x := mut i32 1, open x = 2, x + 1) + x * open x = 10, x + 1)
+x := mut i32 1, open x = 2, x) * open x = 10, x + 1) + open x = 20, x + 1)
+p := fn (n := i32) -> i32 ( print «{n}», n ), p(1) + open p(2), p(3) + p(4)) * open p(5) + 1)
+p := fn (n := i32) -> i32 ( print «{n}», n ), g := fn () -> type ( print «g», i32 ), p(1) + open p(2), p(3) + p(4)) * open p(5) + g() 5)
+p := fn (n := i32) -> i32 ( print «{n}», n ), p(1) + open p(2), p(3) + open p(4), p(5) + 1) * p(6)) + p(7)
+p := fn (n := i32) -> i32 ( print «{n}», n ), p(1) + open p(2) + open p(3) + open p(4) + 1))) + p(5)
+p := fn (n := i32) -> i32 ( print «{n}», n ), open p(1) + open p(2) + 1)) * open p(3), p(4) * open p(5) + 1))
+p := fn (n := i32) -> i32 ( print «{n}», n ), p(1) + (p(2) + 1) * open p(3) + 1) + p(4)
+x := i32 1, open x + 1) * open x + 2)
+x := i32 1, (x + 1) * open x + 2)
+x := i32 1, open y := x + 1, y * 2) * open x + 2)
+a := array i32 [1, 2, 3], open a[0] + a[1]) * a[2]
+f := fn (n := i32) -> i32 ( n ), open f(1) + f(2)) * f(3)
+f := fn (n := i32) -> i32 ( n ), open f(1), f(2) + 1) * f(3)
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), try open e(1)) + open 1 + 1)
 vec := 5, open vec) + 1
 gone := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(1), tape.remove(0) ) ), x := mut i32 1, f := fn (a := i32) -> i32 ( x = x + a, x ), gone f(1), x + (x = 10, x)
 gone := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(1), tape.remove(0) ) ), x := mut i32 1, f := fn (a := i32) -> i32 ( x = x + a, x ), gone f(1), x + f(2) * 2
@@ -415,12 +439,36 @@ x := array i32 [1, 2], (x)[1]
 x := mut i32 ?, f := fn () -> i32 ( x := i32 5, x ), f()
 x := mut i32 ?, ( x := i32 5, x )
 a := array i32 [1, 2, 3], &a[1] == &a[1]
-a := array i32 [1, 2, 3], &a[1] == &a[2]
+a := array i32 [1, 1], &a[0] == &a[1]
 a := mut array i32 [1, 2, 3], c := mut i32 0, f := fn () -> i32 ( c = c + 1, print «f», 1 ), &a[f()] == &a[f()]
 a := array i32 [1, 2, 3], g := fn () -> type ( i32 ), &a[1] == &a[g() 1]
 x := i32 5, & & x == & & x
 x := i32 5, f := fn (p := @i32) -> i32 ( p@ ), f(&x) + f(&x)
 r := type ( x := pub i32, y := pub i32 ), q := r (5, 6), q.x.free(), q.y
+q := type ( x := pub i32 ), o := q (4), &o.x == &o.x and o.x == 4
+x := i32 5, p := &x, & & p@ == &p
+w := type ( parse_rank := static pub 90.75, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
+w := type ( parse_rank := static pub 91, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
+w := type ( parse_rank := static pub 92.75, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = dyad (tape[-1]:type == i32), tape.is_constructed[0] = true, tape.remove(-1) ) ), x := i32 5, &x w
+g := fn () -> type ( i32 ), x := mut i32 1, x + x * x + x + g() 5 * x + (x = 2, x) * x + g() 7 * (x = 3, x) + x
+w := type ( parse_rank := static pub f64 90, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ) ), x := i32 7, x w - 2
+far := type ( parse_rank := static pub f64 90, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ), parse_on := static pub fn (tape := parse_tape_view) -> void! ( ahead := tape.index_of(3), try tape.tape@.remove(tape.origin) ) ), t := type ( later := pub i32 ), later := i32 7, open v := t (3), far v.later + 1, later := i32 4, later) + later
+g := fn () -> type ( i32 ), x := mut i32 1, x + x * x + x + g() 5 * x + (x = 2, x) * x + g() 7 * (x = 3, x) + x
+last := type ( parse_rank := static pub 2, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[-3], tape.is_constructed[0] = true, tape.remove(-1), tape.remove(-1), tape.remove(-1) ) ), 7 8 9 last
+g := fn () -> type ( i32 ), zap := type ( parse_rank := static pub 10, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), tape.remove(0) ) ), p := fn (n := i32) -> i32 ( print «{n}», n ), p(1) zap, g() 5
+obs := type ( parse_rank := static pub 4, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = if (tape.is_constructed[1]) (i32 1) else (i32 2), tape.is_constructed[0] = true, tape.remove(1) ) ), mark := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[1] = true, tape.remove(0) ) ), kept := type ( parse_rank := static pub 3, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), obs mark kept
+obs := type ( parse_rank := static pub 4, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = if (tape.is_constructed[1]) (i32 1) else (i32 2), tape.is_constructed[0] = true, tape.remove(1) ) ), gone := type ( parse_rank := static pub 40, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ) ), kept := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), obs gone kept
+pub i32
+d := mut dyad ?, d = i32 5, d + 1
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), x := mut i32 1, x + try e(1) + open x = 10, x + try e(1))
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), open y := i32 1, try y + e(1)) + 1
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), open try e(1)) + 1
+i := i32 7, open i, i := i32 3, i) + i
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), open e(1), 2)
+error.big := «big», e := fn (n := i32) -> i32! ( if n > 1 ( error.big «x» ), n ), x := e(1), 5
+g := fn () -> type ( i32 ), zap := type ( parse_rank := static pub f64 95, parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), tape.remove(0) ) ), p := fn (n := i32) -> i32 ( print «{n}», n ), open p(1)) zap g() 5
+r := type ( n := pub mut i32, free := static pub fn () -> void ( print «free {n}» ) ), a := r (3), nosuch
+logos file «nosuch.logos»
 
 ~
 x := mut pub i32 5, a := x:attributes, a
@@ -428,6 +476,11 @@ t := type offset 32 pub i32, a := t.:start.rhs.:attributes, a
 u := type ( a := i64, s := pub static fn () -> i64 ( a ) ), t := type ( n := pub mut i64, inner := pub u, k := pub static fn () -> i64 ( 1 ), get := pub static fn () -> i64 ( n ), bump := pub static fn () -> i64 ( n = n + 10, n ) ), p := try alloc 2 of mut t (i64 3, u (i64 7)), p
 q := type ( element_type := static type i32, v := i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = (alloc 1 of tape[0].element_type 9).value, tape.is_constructed[0] = true ) ), q
 d := mut dyad, d = i64 5, p := &d, e := dyad p, e
+
+! expected one expression, found more
+# `:=` still reads its right side in Rust, to which `open` is no bracket: stand-in for #1270.
+x := mut i32 1, x + open x = 10, y := open x = 20, x + 1), y)
+p := fn (n := i32) -> i32 ( print «{n}», n ), y := p(1) + open p(2) + 1) * 2, y + p(3)
 
 ! error.not_a_position: reading has started already, or it was given no position
 # `scope` names the type whose `parse_on` reads a `(`, so it runs where no `(` stands.
@@ -448,7 +501,14 @@ if.parse_rank == while.parse_rank
 (3) (4)
 f := fn (a := i32) -> i32 ( a ), f 5
 open 1 2) + 3
+v := type ( n := pub i32, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[0]:type == type) ( tape[0].type = v, tape[0].n = tape[1] ), tape.is_constructed[0] = true, tape.remove(1) ) ), a := v 1, (a) 3 5
+mark := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[1] = true, tape.remove(0) ) ), 2 mark + 3
 
 # Stand-in for #1293.
 / this read does not fit the node's type
 c := type ( x := i32, y := static i32 5 ), c.y
+
+# Stand-in for #1309.
+? i64 : type
+pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type
+x := mut i32 3, open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n:type)

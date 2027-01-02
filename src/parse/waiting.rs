@@ -16,6 +16,13 @@ use crate::identities::meta::prec;
 use crate::identities::read::{read_kind, Read};
 use crate::start_graph::{Carry, In, Out};
 
+#[cfg(test)]
+thread_local! {
+    /// How many words [`Parser::scan_level`] looked at in texts identities/scope.logos reads, on
+    /// this thread.
+    pub(crate) static WORDS_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What the scan of a line found where the pass runs it.
 #[derive(Default)]
 struct Found {
@@ -355,6 +362,10 @@ impl<'a> Parser<'a> {
             let at = self.cx.pos;
             let ends_here = at >= self.cx.source.len();
             let r = if ends_here { None } else { Some(self.token_at(at, true)?) };
+            #[cfg(test)]
+            if self.cx.in_logos.is_some() {
+                WORDS_SCANNED.set(WORDS_SCANNED.get() + 1);
+            }
             let id = r.as_ref().map(|r| self.stands_for(r.binding, r.identity));
             let boundary = ends_here
                 || id.is_some_and(|id| {
