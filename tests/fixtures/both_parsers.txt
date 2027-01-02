@@ -1,6 +1,7 @@
 # Programs both parsers read, each a line of its own. After `=` both give the same value, and after `~` each
 # the address of a place of its own; after `!` the parser in identities/scope.logos refuses, with the error that
 # stands there, what the parser built in Rust runs; after `/` both refuse, that one with the error that stands there.
+# After `?` stands what is right, which not both of them give yet.
 # `open` starts a scope that identities/scope.logos reads itself, where it leaves a `(` to Rust; for the parser built
 # in Rust it is a `(`.
 
@@ -506,3 +507,8 @@ mark := type ( parse_rank := static pub 60, parse := static pub fn (tape := pars
 # Stand-in for #1293.
 / this read does not fit the node's type
 c := type ( x := i32, y := static i32 5 ), c.y
+
+# Stand-in for #1309.
+? i64 : type
+pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x := mut i32 3, n := (x = 4, x) * -(pick(x) 5), n:type
+x := mut i32 3, open pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), n := (x = 4, x) * -(pick(x) 5), n:type)

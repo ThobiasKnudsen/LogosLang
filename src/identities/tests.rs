@@ -10433,7 +10433,7 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
     for line in include_str!("../../tests/fixtures/both_parsers.txt").lines() {
         match line.split_at_checked(1) {
             None | Some(("#", _)) => {}
-            Some((kind @ ("=" | "~" | "!" | "/"), error)) => group = (kind, error.trim()),
+            Some((kind @ ("=" | "~" | "!" | "/" | "?"), says)) => group = (kind, says.trim()),
             Some(_) => expected.push((line, group)),
         }
     }
@@ -10442,12 +10442,13 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
     let mut left = expected.len();
     over_identities(programs, move |program, both| {
         let BothRuns { given: [rust, logos], printed, words, read_by, .. } = both;
-        let (_, (kind, error)) = expected.next().unwrap();
+        let (_, (kind, says)) = expected.next().unwrap();
         let as_expected = match kind {
             "=" => rust == logos && printed[0] == printed[1],
             "~" => rust.is_ok() && logos.is_ok(),
+            "?" => [rust, logos].iter().any(|given| given.as_deref() != Ok(says)),
             _ => {
-                rust.is_ok() == (kind == "!") && logos.as_ref().is_err_and(|e| e.starts_with(error))
+                rust.is_ok() == (kind == "!") && logos.as_ref().is_err_and(|e| e.starts_with(says))
             }
         };
         if !as_expected {
