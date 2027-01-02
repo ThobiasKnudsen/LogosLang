@@ -146,6 +146,15 @@ impl Cell {
         (!name.is_null() && self.value(types) == node).then_some(name)
     }
 
+    /// The cell of a word lexed on its own, which `node` stands for: built where that is no longer
+    /// the dyad it was lexed as.
+    pub(crate) fn standing_as(mut self, node: DyadPtr) -> Self {
+        if node != self.dyad {
+            self.over(node);
+        }
+        self
+    }
+
     /// The cell over `group`, the node a `(` landed, with the facts of this cell, its line.
     pub(super) fn grouped(self, group: DyadPtr) -> Self {
         Cell { dyad: group, ..self }
@@ -876,6 +885,21 @@ impl ParsingTape {
         let n = self.alloc(cell);
         self.link_before(None, n);
         self.center = Some(n);
+    }
+
+    /// `cell` stands first from now on, for a line some of whose words the tape was given: no edit
+    /// of a constructor's. Gives its handle.
+    pub(super) fn push_first(&mut self, cell: Cell) -> usize {
+        let edits = self.edits;
+        let n = self.alloc(cell);
+        self.link_before(self.head, n);
+        self.edits = edits;
+        n
+    }
+
+    /// Whether the cell `handle` names stands on the tape.
+    pub(super) fn holds(&self, handle: usize) -> bool {
+        self.nodes[handle].linked
     }
 
     /// The center cell's text while unconstructed: how an atom constructor

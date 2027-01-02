@@ -28,6 +28,7 @@ mod lex;
 mod mint_key;
 mod operands;
 mod quotes;
+mod read_in_logos;
 mod scopes;
 mod tape;
 mod types;
@@ -53,6 +54,9 @@ pub(crate) use operands::TapeRead;
 #[cfg(test)]
 pub(crate) use operands::GROUP_WALKS;
 pub use quotes::*;
+pub(crate) use read_in_logos::{Beside, LogosStep, Stands};
+#[cfg(test)]
+pub(crate) use read_in_logos::{LAST_READ, READ_BY};
 pub use scopes::*;
 pub use tape::*;
 pub use types::*;
@@ -74,6 +78,8 @@ pub struct Parser<'a> {
     /// For each constructor written in Logos that is running, innermost last: where it was
     /// handed its tape, which is lexed on and read there ([`Parser::lex_on`]).
     tape_hosts: Vec<Handed>,
+    /// Each text identities/scope.logos is reading, innermost last.
+    logos_texts: Vec<read_in_logos::LogosText<'a>>,
     trie: &'a mut RegexTrie,
     types: &'a Core,
     imports: Imports,
@@ -292,6 +298,8 @@ struct Context<'a> {
     /// The tape the innermost scope's line being read is built on, compared by address only: a
     /// reader's right side is built on a tape of its own.
     line_tape: *const tape::ParsingTape,
+    /// What `line_tape` holds of a line identities/scope.logos reads; `None` for any other.
+    in_logos: Option<Box<read_in_logos::WordOnLine>>,
     /// The line that gave the program its value, with the value.
     program_value: Option<(DyadPtr, i64)>,
     /// Each `( … )` cell closed with a line refused as a line of a scope, where that line starts
@@ -372,6 +380,7 @@ impl<'a> Context<'a> {
             next_fenced: false,
             next_passes_out: false,
             line_tape: std::ptr::null(),
+            in_logos: None,
             program_value: None,
             held_back: Vec::new(),
             held_unknown: Vec::new(),
@@ -435,18 +444,7 @@ impl Drop for Entered<'_, '_> {
     fn drop(&mut self) {
         let outer = self.0.outer.pop().expect("pushed by enter");
         let inner = std::mem::replace(&mut self.0.cx, outer);
-        let (rt, open) = (&self.0.rt, self.0.cx.open.last_mut().expect("the root scope is open"));
-        // What was taken since goes, so the list of a line that runs many times does not grow.
-        while open.stood.len() > open.stood_from
-            && open.stood.last().is_some_and(|&n| !rt.stands(n))
-        {
-            open.stood.pop();
-        }
-        // A value the sub-parse ran early stands in what it built, which may run after it.
-        let stood = inner.open.into_iter().flat_map(|mut o| o.take_stood());
-        open.stood.extend(stood.filter(|&n| rt.stands(n)));
-        #[cfg(test)]
-        LONGEST_STOOD.with(|n| n.set(n.get().max(open.stood.len())));
+        self.0.leave_context(inner);
     }
 }
 
@@ -503,6 +501,7 @@ impl<'a> Parser<'a> {
             cx: Context { open: vec![OpenScope::program()], ..Context::top(source, scopes) },
             outer: Vec::new(),
             tape_hosts: Vec::new(),
+            logos_texts: Vec::new(),
             rt,
             trie,
             types,
@@ -549,6 +548,23 @@ impl<'a> Parser<'a> {
         let outer = std::mem::replace(&mut self.cx, cx);
         self.outer.push(outer);
         Entered(self)
+    }
+
+    /// The sub-parse in `inner` has ended: what it ran early that still stands does so in what the
+    /// parse around it reads now.
+    fn leave_context(&mut self, inner: Context<'a>) {
+        let (rt, open) = (&self.rt, self.cx.open.last_mut().expect("the root scope is open"));
+        // What was taken since goes, so the list of a line that runs many times does not grow.
+        while open.stood.len() > open.stood_from
+            && open.stood.last().is_some_and(|&n| !rt.stands(n))
+        {
+            open.stood.pop();
+        }
+        // A value the sub-parse ran early stands in what it built, which may run after it.
+        let stood = inner.open.into_iter().flat_map(|mut o| o.take_stood());
+        open.stood.extend(stood.filter(|&n| rt.stands(n)));
+        #[cfg(test)]
+        LONGEST_STOOD.with(|n| n.set(n.get().max(open.stood.len())));
     }
 
     /// So an imported file's top-level `f.compile()` runs under the nested
