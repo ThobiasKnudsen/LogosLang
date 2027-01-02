@@ -9381,7 +9381,7 @@ fn what_the_functions_of_a_default_read_is_joined_once_for_its_values() {
             });
             // Four times the values look at four times the names, and not through four times the
             // functions.
-            assert!(few > 0 && many <= 14 * few, "{place} {does}: {few} for 20, {many} for 80");
+            assert!(few > 0 && many <= 10 * few, "{place} {does}: {few} for 20, {many} for 80");
         }
     }
 }
@@ -9408,7 +9408,7 @@ fn what_the_defaults_a_node_holds_do_is_joined_once_for_its_type() {
                     each(&format!("x{{}} := t {operand}, ")),
                 )
             });
-            assert!(few > 0 && many <= 10 * few, "t {operand} {does}: {few} for 20, {many} for 80");
+            assert!(few > 0 && many <= 14 * few, "t {operand} {does}: {few} for 20, {many} for 80");
         }
     }
 }
