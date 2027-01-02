@@ -10,7 +10,7 @@ use super::read_in_logos::WordOnLine;
 use super::{ParseError, Parser, ParsingTape};
 
 /// A line a bracket being read stands in.
-pub(super) struct OuterLine {
+pub(super) struct OuterLine<'a> {
     tape: LineTape,
     /// Where the bracket starts.
     at: usize,
@@ -21,7 +21,7 @@ pub(super) struct OuterLine {
     once: (Option<usize>, usize),
     /// What the parse held of the line as the bracket opened.
     line_tape: *const ParsingTape,
-    in_logos: Option<Box<WordOnLine>>,
+    in_logos: Option<Box<WordOnLine<'a>>>,
     /// All that stands before the bracket on this line, and on those around it, has run.
     ran: bool,
 }
@@ -54,9 +54,9 @@ thread_local! {
     pub(crate) static LINES_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-impl OuterLine {
+impl<'a> OuterLine<'a> {
     /// The line a scope identities/scope.logos reads stands on, as a point inside it left it.
-    pub(super) fn left(self) -> Option<(ParsingTape, WordOnLine)> {
+    pub(super) fn left(self) -> Option<(ParsingTape, WordOnLine<'a>)> {
         match (self.tape, self.in_logos) {
             (LineTape::Own(tape), Some(word)) => Some((*tape, *word)),
             _ => None,
@@ -76,17 +76,34 @@ impl<'a> Parser<'a> {
             return read(self);
         };
         let in_logos = self.cx.in_logos.take();
-        self.push_line(LineTape::Lent(tape), at, in_logos);
+        let line_tape = self.cx.line_tape;
+        self.push_line(LineTape::Lent(tape), at, line_tape, in_logos);
         let lending = Lending(self);
         read(&mut *lending.0)
     }
 
-    /// The line `word` stands on opens a scope at `opener`, which identities/scope.logos reads.
-    pub(super) fn open_line(&mut self, tape: ParsingTape, at: usize, word: WordOnLine) {
-        self.push_line(LineTape::Own(Box::new(tape)), at, Some(Box::new(word)));
+    /// The line `word` stands on opens a scope at `at`, which identities/scope.logos reads; `whole`
+    /// where that line is no right side on another.
+    pub(super) fn open_line(
+        &mut self,
+        tape: ParsingTape,
+        at: usize,
+        word: WordOnLine<'a>,
+        whole: bool,
+    ) {
+        let tape = Box::new(tape);
+        let held = std::ptr::from_ref(&*tape);
+        let line_tape = if whole { held } else { self.cx.line_tape };
+        self.push_line(LineTape::Own(tape), at, line_tape, Some(Box::new(word.on(held))));
     }
 
-    fn push_line(&mut self, tape: LineTape, at: usize, in_logos: Option<Box<WordOnLine>>) {
+    fn push_line(
+        &mut self,
+        tape: LineTape,
+        at: usize,
+        line_tape: *const ParsingTape,
+        in_logos: Option<Box<WordOnLine<'a>>>,
+    ) {
         let cx = &mut self.cx;
         cx.outer_lines.push(OuterLine {
             tape,
@@ -94,7 +111,7 @@ impl<'a> Parser<'a> {
             depth: cx.open.len() - 1,
             frames: cx.frames.len(),
             once: (cx.once_at, cx.once_open),
-            line_tape: cx.line_tape,
+            line_tape,
             in_logos,
             ran: false,
         });
@@ -132,7 +149,7 @@ impl<'a> Parser<'a> {
         ran
     }
 
-    fn run_outer_line(&mut self, line: &mut OuterLine) -> Result<Before, ParseError> {
+    fn run_outer_line(&mut self, line: &mut OuterLine<'a>) -> Result<Before, ParseError> {
         let cx = &mut self.cx;
         let (at, depth) = (line.at, line.depth);
         // The line is read as where the bracket opened: what is open inside it is set aside.
@@ -147,7 +164,6 @@ impl<'a> Parser<'a> {
             LineTape::Lent(tape) => *tape,
             LineTape::Own(tape) => {
                 let tape = own.insert(std::mem::replace(tape, Box::new(ParsingTape::new())));
-                cx.line_tape = std::ptr::from_ref(&**tape);
                 std::ptr::from_mut(&mut **tape)
             }
         };

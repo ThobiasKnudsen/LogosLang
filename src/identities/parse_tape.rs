@@ -25,19 +25,21 @@ pub(super) fn read(
     Ok(())
 }
 
-/// `(scope := @dyad, text := u32, byte := u32, lines := @mut parse_tape, place := i32,
-/// ran := i32) -> void`: `scope`, at `place` on `lines`, before whose place `ran` all has run, starts
-/// to read the text `text` numbers at `byte`.
+/// `(scope := @dyad, text := u32, byte := u32, side := @dyad, lines := @mut parse_tape,
+/// place := i32, ran := i32) -> void`: `scope`, at `place` on `lines`, before whose place `ran` all
+/// has run, starts to read the text `text` numbers at `byte`, where `side` reads a word's right side.
 ///
 /// # Safety
-/// `scope` must be a dyad from the store, and `lines` the tape it stands on, live until it is left.
+/// `scope` must be a dyad from the store, `side` a function `(lines := @mut parse_tape,
+/// origin := i32) -> void!`, and `lines` the tape `scope` stands on, live until it is left.
 pub(super) unsafe fn scope_opens(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
-    let &[.., scope, text, byte, lines, place, ran] = args else {
-        panic!("six words, got {}", args.len())
+    let &[.., scope, text, byte, side, lines, place, ran] = args else {
+        panic!("seven words, got {}", args.len())
     };
-    let (scope, lines, place) = (scope as DyadPtr, lines as *mut (), place as i32);
+    let (scope, side) = (scope as DyadPtr, side as DyadPtr);
     let (number, byte, ran) = (text as u32, byte as u32, ran as i32);
-    let step = LogosStep::Opens { scope, number, byte, lines, place, ran };
+    let (lines, place) = (lines as *mut (), place as i32);
+    let step = LogosStep::Opens { scope, number, byte, side, lines, place, ran };
     // SAFETY: the caller's contract.
     unsafe { rt.logos_step(step) }
 }
@@ -51,6 +53,17 @@ pub(super) unsafe fn scope_line(rt: &mut Runtime, args: &[i64]) -> Result<i64, R
     let &[.., line] = args else { panic!("one word, got {}", args.len()) };
     // SAFETY: the caller's contract.
     unsafe { rt.logos_step(LogosStep::Line(line as DyadPtr)) }
+}
+
+/// `(word := @dyad) -> void`: the right side being read was built to `word`, after those given
+/// before.
+///
+/// # Safety
+/// `word` must be a dyad from the store.
+pub(super) unsafe fn side_word(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let &[.., word] = args else { panic!("one word, got {}", args.len()) };
+    // SAFETY: the caller's contract.
+    unsafe { rt.logos_step(LogosStep::SideWord(word as DyadPtr)) }
 }
 
 /// `(scope := @dyad, ran := @mut i32) -> u64`: `scope` has read its last line. Where what stands

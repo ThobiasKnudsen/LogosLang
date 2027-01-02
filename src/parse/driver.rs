@@ -249,12 +249,7 @@ impl<'a> Parser<'a> {
                 {
                     let opener = self.is_opener(id);
                     if opener && !lazy && !self.reads_element(tape) {
-                        self.skip_bracket(id)?;
-                        let signature = tape.iter_back().nth(1).is_some_and(|c| {
-                            !c.constructed && self.cell_identity(c) == self.types.fn_type
-                        });
-                        self.skip_return_and_body(signature)?;
-                        tape.at_mut(0).expect("pushed above").held = Some(self.cx.pos);
+                        self.hold_bracket(tape, id)?;
                     } else {
                         if opener {
                             self.build_held_first(tape, cell.start)?;
@@ -598,12 +593,21 @@ impl<'a> Parser<'a> {
         self.one_of(items)
     }
 
-    /// [`Self::parse_expression_cell`] over the right side of a write that places it
-    /// (`place::build`).
-    pub(crate) fn parse_placed_side(&mut self) -> Result<Cell, ParseError> {
+    /// What stands from the cursor to the next `,` or closer, built, for the word at the center of
+    /// `tape`, whose right side it is: by identities/scope.logos on a line that reads, else here.
+    /// `None` for a line whose word has no tape.
+    pub(crate) fn right_side(&mut self, tape: Option<&ParsingTape>) -> Result<Cell, ParseError> {
+        match tape.is_some_and(|tape| self.on_logos_line(tape)) {
+            true => self.right_side_in_logos(),
+            false => self.parse_expression_cell(),
+        }
+    }
+
+    /// [`Self::right_side`] of a write that places it (`place::build`).
+    pub(crate) fn placed_right_side(&mut self, tape: &ParsingTape) -> Result<Cell, ParseError> {
         let side = self.cx.open.len() - 1;
         let was = self.cx.placed_side.replace(side);
-        let value = self.parse_expression_cell();
+        let value = self.right_side(Some(tape));
         self.cx.placed_side = was;
         value
     }
@@ -1018,6 +1022,22 @@ impl<'a> Parser<'a> {
         let gated =
             unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, built) };
         gated.map_err(|e| self.fail_at(at, e))
+    }
+
+    /// The bracket `id` opens at the center of `tape`, the cursor behind its opener, is paired and
+    /// held, unbuilt, until a word takes it, with the `-> T ( … )` after the one of a `fn`.
+    pub(super) fn hold_bracket(
+        &mut self,
+        tape: &mut ParsingTape,
+        id: DyadPtr,
+    ) -> Result<(), ParseError> {
+        self.skip_bracket(id)?;
+        let signature = tape
+            .at(-1)
+            .is_some_and(|c| !c.constructed && self.cell_identity(c) == self.types.fn_type);
+        self.skip_return_and_body(signature)?;
+        tape.at_mut(0).expect("its opener stands there").held = Some(self.cx.pos);
+        Ok(())
     }
 
     /// The bracket held at `k` of `tape`, built as the word beside it takes it: its lines are read
@@ -1830,7 +1850,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `at` must hold a value of `fallible`, a `void!`.
-    unsafe fn read_given(
+    pub(super) unsafe fn read_given(
         &mut self,
         fallible: DyadPtr,
         at: *const u8,

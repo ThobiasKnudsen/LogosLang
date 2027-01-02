@@ -1453,7 +1453,7 @@ impl<'a> Parser<'a> {
         if let Some(at) = tape.at(0).map(|c| c.start) {
             self.runs_inside(tok.start, at);
         }
-        let node = self.declare_value(&name, pattern, tok.start)?;
+        let node = self.declare_value(&name, pattern, tok.start, tape)?;
         tape.remove(-1); // the name token, consumed
         tape.place(node);
         Ok(Constructed::Placed)
@@ -1485,6 +1485,7 @@ impl<'a> Parser<'a> {
         name: &str,
         pattern: bool,
         at: usize,
+        tape: &ParsingTape,
     ) -> Result<DyadPtr, ParseError> {
         // The binding is the name's home before its node exists (DESIGN ›An unknown spelling is
         // a node of type `unknown_name`; `:=` makes the binding, and the node comes with the
@@ -1498,13 +1499,18 @@ impl<'a> Parser<'a> {
                 return Err(e);
             }
         };
-        let read = self.read_declared(binding)?;
+        let read = self.read_declared(binding, Some(tape))?;
         let settled = self.settle_declared(read)?;
         self.land_declared(binding, settled, at)
     }
 
-    /// The right side of the declaration of `binding`, read from the cursor.
-    pub(super) fn read_declared(&mut self, binding: DyadPtr) -> Result<DeclaredRead, ParseError> {
+    /// The right side of the declaration of `binding`, read from the cursor; `tape` as
+    /// [`Self::right_side`] takes it.
+    pub(super) fn read_declared(
+        &mut self,
+        binding: DyadPtr,
+        tape: Option<&ParsingTape>,
+    ) -> Result<DeclaredRead, ParseError> {
         // A `fn` literal opening the value points the binding at its node before its body
         // parses; the binding is also the one a `lex_rank = …` line in the value writes.
         self.cx.pending_binding = binding;
@@ -1512,7 +1518,7 @@ impl<'a> Parser<'a> {
         unsafe { self.cx.scopes.begin_building(binding, Some(self.cx.pos)) };
         self.skip_whitespace();
         let (from, prose) = (self.cx.pos, self.cx.open.last().map(OpenScope::prose_mark));
-        let cell = self.parse_expression_cell();
+        let cell = self.right_side(tape);
         self.cx.scopes.end_building();
         self.cx.pending_binding = std::ptr::null_mut();
         Ok(DeclaredRead { cell: cell?, from, prose: prose.unwrap_or_default() })

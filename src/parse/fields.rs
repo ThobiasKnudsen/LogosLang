@@ -110,6 +110,15 @@ pub(crate) unsafe fn role_index(ty: DyadPtr, name: &str) -> Option<usize> {
 const PARSE_ON: &str = "parse_on";
 
 impl<'a> Parser<'a> {
+    /// Whether the type `id` has a `parse` for the tape written in Logos.
+    ///
+    /// # Safety
+    /// `id` must be a type node from the store.
+    pub(super) unsafe fn parses_in_logos(&mut self, id: DyadPtr) -> Result<bool, ParseError> {
+        // SAFETY: the caller's contract.
+        Ok(unsafe { self.static_member_of(id, PARSE_ON) }?.is_some())
+    }
+
     /// The cell before is an unbuilt `.`, `:` or `.:`, whose right side is a spelling.
     pub(super) fn after_tight_read(&self, tape: &ParsingTape) -> bool {
         tape.last().is_some_and(|l| self.is_unbuilt_tight_read(l))
