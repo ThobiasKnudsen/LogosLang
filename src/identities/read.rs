@@ -1710,7 +1710,10 @@ pub(crate) unsafe fn addresses_kept(
     let mut kept = Vec::new();
     // Whether a function further along the path may follow a pointer that a place keeps.
     let mut asks = true;
+    // Whether the step before follows `at` to a `dyad` that a name holds.
+    let mut to_name = false;
     for (at, goes) in path(types, node) {
+        let of_name = std::mem::take(&mut to_name);
         if once == Some(at) {
             kept.push(at);
             break;
@@ -1720,16 +1723,17 @@ pub(crate) unsafe fn addresses_kept(
                 let pointer = super::binary::step_base(types, super::pointer::deref_parts(at).0);
                 // `&` gives the address of a `dyad` only where a name holds it, which nothing
                 // moves: stand-in for #794.
-                let of_name = super::gate::under(output_type(types, at)) == types.dyad_
+                to_name = super::gate::under(output_type(types, at)) == types.dyad_
                     && may_hold(ends, types, pointer).is_none();
-                if !of_name && is_kept_pointer(types, pointer) {
+                if !to_name && is_kept_pointer(types, pointer) {
                     kept.push(pointer);
                 }
             }
             Goes::Value if super::numtype::is_pointer_type(output_type(types, at)) => kept.push(at),
             // An address the pass ran early for, which stands as what the run gave.
             Goes::Place
-                if place_by(types, at, |_| None).is_none()
+                if !of_name
+                    && place_by(types, at, |_| None).is_none()
                     && super::numtype::is_pointer_type(output_type(types, at)) =>
             {
                 kept.push(at);

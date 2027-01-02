@@ -510,6 +510,9 @@ s := type ( n := pub mut i32, up := static pub fn (k := i32) -> void ( n = n + k
 / `set` ends a `dyad`, and the `free` of what that holds may grow what holds the value `set` works on while it is in use
 bag := type ( n := pub mut i32, free := static pub fn () -> void ( ) ), h := type hashmap i32 -> mut dyad, m := mut hashmap i32 -> mut dyad, m.set(1, dyad (bag (1))), ma := mut vec mut h [m], q := fn () -> @ mut h ( &ma[0] ), q()@.set(i32 0 + 1, dyad (i32 5))
 
+=
+x := mut dyad ?, x = i32 5, m := mut hashmap i32 -> mut dyad, m.set(i32 0 + 1, &x), m[i32 0 + 1]@ = i32 7, i32 x
+
 # Stand-in for #1293.
 / this read does not fit the node's type
 c := type ( x := i32, y := static i32 5 ), c.y
