@@ -26,24 +26,18 @@ pub(super) fn read(
 }
 
 /// `(scope := @dyad, text := u32, byte := u32, lines := @mut parse_tape, place := i32,
-/// ran := @mut i32) -> u64`: `scope`, at `place` on `lines`, starts to read the text `text` numbers
-/// at `byte`. Before `ran` all has run, which it moves on where it runs more, and it gives how many
-/// words stand for something else since ([`stands`]).
+/// ran := i32) -> void`: `scope`, at `place` on `lines`, before whose place `ran` all has run, starts
+/// to read the text `text` numbers at `byte`.
 ///
 /// # Safety
-/// `scope` must be a dyad from the store, `lines` the live tape it stands on, and `ran` null or the
-/// address of a live `i32`.
+/// `scope` must be a dyad from the store, and `lines` the tape it stands on, live until it is left.
 pub(super) unsafe fn scope_opens(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
     let &[.., scope, text, byte, lines, place, ran] = args else {
         panic!("six words, got {}", args.len())
     };
-    let ran = ran as *mut i32;
-    if ran.is_null() {
-        return Err(RunError::NullPointer);
-    }
     let (scope, lines, place) = (scope as DyadPtr, lines as *mut (), place as i32);
-    let step =
-        LogosStep::Opens { scope, number: text as u32, byte: byte as u32, lines, place, ran };
+    let (number, byte, ran) = (text as u32, byte as u32, ran as i32);
+    let step = LogosStep::Opens { scope, number, byte, lines, place, ran };
     // SAFETY: the caller's contract.
     unsafe { rt.logos_step(step) }
 }
@@ -59,14 +53,20 @@ pub(super) unsafe fn scope_line(rt: &mut Runtime, args: &[i64]) -> Result<i64, R
     unsafe { rt.logos_step(LogosStep::Line(line as DyadPtr)) }
 }
 
-/// `(scope := @dyad) -> void`: `scope` has read its last line.
+/// `(scope := @dyad, ran := @mut i32) -> u64`: `scope` has read its last line. Where what stands
+/// left of it ran for a point in it, `ran` becomes the place before which all has run, and it gives
+/// how many words there stand for something else since ([`stands`]).
 ///
 /// # Safety
-/// `scope` must be a dyad from the store.
+/// `scope` must be a dyad from the store, and `ran` null or the address of a live `i32`.
 pub(super) unsafe fn scope_ends(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
-    let &[.., scope] = args else { panic!("one word, got {}", args.len()) };
+    let &[.., scope, ran] = args else { panic!("two words, got {}", args.len()) };
+    let (scope, ran) = (scope as DyadPtr, ran as *mut i32);
+    if ran.is_null() {
+        return Err(RunError::NullPointer);
+    }
     // SAFETY: the caller's contract.
-    unsafe { rt.logos_step(LogosStep::Ends(scope as DyadPtr)) }
+    unsafe { rt.logos_step(LogosStep::Ends { scope, ran }) }
 }
 
 /// `(scope := @dyad) -> void`: `scope` is left, and ends here where an error kept it from its last

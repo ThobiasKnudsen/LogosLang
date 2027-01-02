@@ -257,7 +257,7 @@ impl<'a> Parser<'a> {
                         tape.at_mut(0).expect("pushed above").held = Some(self.cx.pos);
                     } else {
                         if opener {
-                            self.cut_at(tape, cell.start)?;
+                            self.build_held_first(tape, cell.start)?;
                         }
                         self.run_ctor(construct, id, tape, true)?;
                     }
@@ -1038,9 +1038,9 @@ impl<'a> Parser<'a> {
         let center = tape.mark();
         let handle = tape.handle_at(k).expect("read above");
         tape.at_mut(k).expect("read above").held = None;
+        self.build_held_first(tape, cell.start)?;
         tape.center_on(handle);
         let frontier = std::mem::replace(&mut self.cx.pos, cell.end());
-        self.cut_at(tape, cell.start)?;
         self.run_ctor(construct, id, tape, false)?;
         // A `-> T ( … )` held with the bracket is a function's, which only its `fn` reads.
         if Some(self.cx.pos) != cell.held {
@@ -1199,7 +1199,6 @@ impl<'a> Parser<'a> {
             if ended && self.cx.kept.is_none() {
                 return None;
             }
-            self.note_cuts();
             let mut tape = ParsingTape::new();
             let own = self.cx.open.last().is_some_and(|o| o.own_lines());
             (tape.segment.line, tape.segment.part) = (own, !own);

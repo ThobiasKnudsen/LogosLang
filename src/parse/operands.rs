@@ -1189,7 +1189,7 @@ impl<'a> Parser<'a> {
         };
         if let Some(handle) = tape.handle_at(k) {
             tape.stand_as_ran(self.types, handle, node);
-            self.ran_through(tape, handle);
+            self.ran_through(tape, handle, self.cx.open.len() - 1);
         }
         Ok((node, place))
     }
@@ -1268,7 +1268,7 @@ impl<'a> Parser<'a> {
         let value = unsafe { self.run_here(tape, cell.start, node)? };
         let handle = tape.handle_at(0).expect("the built cell stands at the center");
         tape.stand_as_ran(self.types, handle, value);
-        self.ran_through(tape, handle);
+        self.ran_through(tape, handle, self.cx.open.len() - 1);
         Ok(Some(value))
     }
 
@@ -1382,6 +1382,9 @@ impl<'a> Parser<'a> {
         at: usize,
     ) -> Result<Before, ParseError> {
         if !self.runs_line_first() {
+            if let Before::Waits(depth) = self.run_outer_lines()? {
+                return Ok(Before::Waits(depth));
+            }
             self.drain()?;
             return Ok(Before::Ran);
         }
@@ -1402,6 +1405,20 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
         at: usize,
     ) -> Result<Before, ParseError> {
+        if let Before::Waits(depth) = self.run_outer_lines()? {
+            return Ok(Before::Waits(depth));
+        }
+        self.run_line_before(tape, at, self.cx.open.len() - 1)
+    }
+
+    /// [`Self::run_before`] on `tape`, the line being read of the scope open at `depth`, once what
+    /// stands before that scope has run.
+    pub(super) fn run_line_before(
+        &mut self,
+        tape: &mut ParsingTape,
+        at: usize,
+        depth: usize,
+    ) -> Result<Before, ParseError> {
         self.read_line_before(tape)?;
         self.take_held_before(tape, at)?;
         let mut standing = self.standing_runs(tape, at);
@@ -1411,15 +1428,14 @@ impl<'a> Parser<'a> {
         let spans: Vec<(usize, usize)> = spans.collect();
         let covered = |s: usize| spans.iter().any(|&(from, to)| from <= s && s < to);
         let top = self.text_top();
-        let mut blocks = self.cx.open[top..].iter().map(|o| &o.runs);
+        let mut blocks = self.cx.open[top..=depth].iter().map(|o| &o.runs);
         if let Some(d) = blocks.position(|runs| runs.iter().any(|&s| s < at && !covered(s))) {
             return Ok(Before::Waits(top + d));
         }
-        if self.runs_beside_group(tape, at, &standing) {
-            return Ok(Before::Waits(self.cx.open.len() - 1));
+        if self.runs_beside_group(tape, at, depth, &standing) {
+            return Ok(Before::Waits(depth));
         }
-        self.drain()?;
-        let depth = self.cx.open.len() - 1;
+        self.drain_to(depth)?;
         for (handle, from, _, what) in standing {
             let cell = *tape.cell_of(handle);
             let node = self.as_use(cell)?;
@@ -1440,7 +1456,7 @@ impl<'a> Parser<'a> {
             if !cell.constructed && self.wakes(value, true) {
                 tape.wake(handle);
             }
-            self.ran_through(tape, handle);
+            self.ran_through(tape, handle, depth);
         }
         self.line_ran_to(tape, at);
         Ok(Before::Ran)
@@ -1466,6 +1482,7 @@ impl<'a> Parser<'a> {
         &self,
         tape: &ParsingTape,
         at: usize,
+        depth: usize,
         standing: &[(usize, usize, usize, Standing)],
     ) -> bool {
         let types = self.types;
@@ -1488,7 +1505,7 @@ impl<'a> Parser<'a> {
             line.add(group, runs, acts);
         }
         let mut inside = (line.groups > 0, line.runs > 0, line.acts > 0);
-        for open in self.cx.open[self.text_top()..].iter().rev() {
+        for open in self.cx.open[self.text_top()..=depth].iter().rev() {
             // SAFETY: a scope's lines are reduced dyads this parser built into its store.
             let built = |line: DyadPtr| unsafe { Cell::built(line) };
             let line = |node: DyadPtr| {
@@ -1555,13 +1572,13 @@ impl<'a> Parser<'a> {
     /// already, which gives that value when its line runs, so nothing runs twice (›The pass runs
     /// only as far as it must, in order, and never twice‹ [[R288]]); and a read of a place that
     /// stands for its place: one the word beside it takes as its place
-    /// ([`Self::takes_the_place`]) or reads where it lives, what an element read reads in and what
-    /// `holds` asks; one that lands whole in a place that takes the node itself
+    /// ([`Self::takes_the_place`]) or reads where it lives, what an element or a member is read
+    /// off and what `holds` asks; one that lands whole in a place that takes the node itself
     /// ([`crate::identities::dyad_place::takes_the_node`]); one whose value ends where it lives
     /// ([`ends_where_it_lives`]), whose read hands on its place. An `=`'s target is not on the
     /// tape its right side is read on (`assign::read_place`). A group its line built runs as the
     /// most a member runs as, each member read on its own, once.
-    fn standing(
+    pub(super) fn standing(
         &self,
         cell: &Cell,
         prev: Option<DyadPtr>,
@@ -1601,7 +1618,12 @@ impl<'a> Parser<'a> {
             // SAFETY: `node` reads a place, a binding dyad or a node from the store.
             let out = unsafe { output_type(types, node) };
             let in_place = self.takes_the_place(prev, next)
-                || next.is_some_and(|(n, _)| n == types.open_sq_ || n == types.union.holds)
+                || next.is_some_and(|(n, _)| {
+                    n == types.open_sq_
+                        || n == types.union.holds
+                        || n == types.raw_read_
+                        || types.reads_member(Some(n))
+                })
                 || (taken && out == types.dyad_)
                 // SAFETY: `out` is a type from the store, or null.
                 || unsafe { ends_where_it_lives(types, out) };
@@ -1789,11 +1811,11 @@ impl<'a> Parser<'a> {
     /// The cell `handle` names ran: what its line had noted as running inside it, up to where the
     /// next cell starts, has run. A group stays noted, since what an operator not built yet
     /// applies to each member may stand in a scope opened after it ([`Self::run_before`]).
-    fn ran_through(&mut self, tape: &ParsingTape, handle: usize) {
+    fn ran_through(&mut self, tape: &ParsingTape, handle: usize, depth: usize) {
         let cell = *tape.cell_of(handle);
         let to = tape.next_start(handle).unwrap_or(usize::MAX);
         let group = self.holds_group(&cell);
-        let open = self.cx.open.last_mut().expect("a line is read in an open scope");
+        let open = &mut self.cx.open[depth];
         open.runs.retain(|&s| !(cell.start <= s && s < to));
         if group {
             open.runs.push(cell.start);

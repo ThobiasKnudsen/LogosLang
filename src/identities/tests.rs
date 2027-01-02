@@ -10201,8 +10201,9 @@ struct BothRuns {
     words: (usize, usize),
     /// The words whose `parse`, still Rust's, read on in the program, and how many words each read.
     read_by: Vec<(String, usize)>,
-    /// How many words Rust looked at ahead of identities/scope.logos, for the points in brackets.
-    scanned: usize,
+    /// How many lines around a point where the parse needs a value were gone to, to run what
+    /// stands left there.
+    lines_run: [usize; 2],
 }
 
 /// How many words `text` holds, a quote and a number each being one.
@@ -10306,13 +10307,14 @@ fn run_by_both(
         }
         for program in programs {
             let rust_text = program.replace("open ", "(");
+            crate::parse::LINES_RUN.set(0);
             let (by_rust, rust_printed, rust_comments, _) =
                 run(&format!("({rust_text})"), false, false);
             let text = format!("open {program})");
-            crate::parse::WORDS_SCANNED.set(0);
+            let rust_lines = crate::parse::LINES_RUN.replace(0);
             let (by_logos, logos_printed, logos_comments, read) =
                 run(&format!("try read(«{text}»)"), true, false);
-            let scanned = crate::parse::WORDS_SCANNED.get();
+            let lines_run = [rust_lines, crate::parse::LINES_RUN.get()];
             let read_by = crate::parse::READ_BY.take().into_iter();
             let both = BothRuns {
                 given: [by_rust, by_logos],
@@ -10320,7 +10322,7 @@ fn run_by_both(
                 comments: [rust_comments, logos_comments],
                 words: (read, words_of(&text)),
                 read_by: read_by.map(|(word, read)| (word, words_of(&read))).collect(),
-                scanned,
+                lines_run,
             };
             each(&program, &both);
         }
@@ -10377,22 +10379,154 @@ fn the_driver_written_in_logos_runs_the_words_built_in_rust() {
     });
 }
 
-/// Scopes inside each other are looked through once for a point where the parse needs a value, not
-/// once from each scope around it (›Reading a program takes time in step with its size; no walk runs
-/// once per path‹ [[R170]]).
+/// A point where the parse needs a value, in a scope, a branch, a loop or a quote, runs what stands
+/// left of it on every line around it first, in the order it is written (›The pass runs only as far
+/// as it must, in order, and never twice‹ [[R288]]).
 #[test]
-fn scopes_inside_each_other_are_looked_through_once() {
-    const DEPTHS: [usize; 2] = [3, 12];
-    let nested = |n: usize| format!("x := i32 1, {}x{}", "x + open ".repeat(n), ")".repeat(n));
-    let (mut scanned, mut depths) = (Vec::new(), DEPTHS.into_iter());
-    over_identities(DEPTHS.map(nested).to_vec(), move |program, both| {
-        let depth = depths.next().unwrap();
-        assert_eq!(both.given[1], Ok(format!("{} : i32", depth + 1)), "{program}");
-        scanned.push(both.scanned);
-        if let [few, many] = scanned[..] {
-            // Each scope more is `x`, `+`, `open` and `)`.
-            assert_eq!(many - few, 4 * (DEPTHS[1] - DEPTHS[0]), "{scanned:?}");
+fn a_point_runs_what_stands_left_of_it_on_every_line_around_it() {
+    const NAMES: &str = "p := fn (n := i32) -> i32 ( print «{n}», n ), \
+                         g := fn (n := i32) -> type ( print «g{n}», i32 ), x := mut i32 1, ";
+    const RUNS: &[(&str, &str, &str)] = &[
+        // A call that gives a type.
+        ("p(1) + open x = p(2), g(3) 5 + x) * p(4) + p(5)", "1 2 g3 4 5", "34 : i32"),
+        ("p(1) + open x = p(2), p(3) + open x = p(4), g(5) 5)) + p(6)", "1 2 3 4 g5 6", "15 : i32"),
+        ("p(1) + open g(2) 5) * open g(3) 6) + p(4)", "1 g2 g3 4", "35 : i32"),
+        (
+            "pick := fn (n := i32) -> type ( if n == 3 (i32) else (i64) ), x = 3, \
+             open n := (x = 4, x) * -(pick(x) 5), n:type)",
+            "",
+            "i64 : type",
+        ),
+        // A `static` whose first value is not known as it is written.
+        ("x + open x = 10, y := static i32 (x), y)", "", "11 : i32"),
+        ("x + open x = 10, y := static mut i32 (x), y)", "", "11 : i32"),
+        ("x + open x = 10, open y := static i32 (x), y))", "", "11 : i32"),
+        ("x + open x = 10, x + open x = 100, y := static i32 (x), y))", "", "111 : i32"),
+        ("x + open x = 10, t := type ( n := static pub i32 (x) ), t.n)", "", "11 : i32"),
+        (
+            "f := fn (a := i32, b := i32) -> i32 ( a + b ), \
+             x + f(x, (x = 10, y := static i32 (x), y))",
+            "",
+            "12 : i32",
+        ),
+        ("print «{x} {(x = 10, y := static i32 (x), y)}»", "1 10", "nothing"),
+        // One whose first value is known needs nothing run first.
+        ("b := fn () -> i32 ( x = x + 1, x ), b() + open y := static i32 5, y)", "", "7 : i32"),
+        // A branch.
+        ("p(1) + if p(2) == 2 ( g(3) 5 ) else ( g(4) 6 ) + p(7)", "1 2 g3 7", "13 : i32"),
+        ("p(1) + if p(2) == 3 ( g(3) 5 ) else ( g(4) 6 ) + p(7)", "1 2 g4 7", "14 : i32"),
+        ("p(1) + open if true ( g(3) 5 ) else ( g(4) 6 )) + p(7)", "1 g3 7", "13 : i32"),
+        (
+            "p(1) + if true ( p(3) + if true ( g(5) 5 ) else ( g(6) 6 ) + p(7) ) else ( p(8) ) + p(9)",
+            "1 3 g5 7 9",
+            "25 : i32",
+        ),
+        (
+            "p(1) + if false ( p(2) ) else if true ( g(5) 5 ) else ( g(6) 6 ) + p(7)",
+            "1 g5 7",
+            "13 : i32",
+        ),
+        (
+            "p(1) + if p(2) == 2 ( p(3) + (g(4) 5) + p(5) ) else ( p(6) + (g(7) 6) )",
+            "1 2 3 g4 5",
+            "14 : i32",
+        ),
+        // A loop whose condition waits for each pass.
+        (
+            "d := fn (n := i32) -> dyad ( dyad n ), s := mut i32 0, \
+             while d(x) < 4 ( x = x + 1, s = s + (y := static i32 7, x + y) ), s",
+            "",
+            "30 : i32",
+        ),
+        // What a member is read off runs once, and the member reads the value it gave.
+        (
+            "r := type ( n := pub mut i32, get := static pub fn (k := i32) -> i32 ( n + k ) ), \
+             mk := fn (k := i32) -> r ( print «{k}», r (k) ), mk(7).get(p(2) * p(3))",
+            "7 2 3",
+            "13 : i32",
+        ),
+        // A quote's later parts stand right of a bracket in it, and wait for it.
+        ("print «{p(1)} {(x = p(2), g(3) 5 + x)} {p(4)}»", "1 2 g3 4 1 7 4", "nothing"),
+        (
+            "print «{p(1) + (x = p(2), g(3) 5) * p(4)} {(x = p(5), g(6) 5)} {p(7)}»",
+            "1 2 g3 4 5 g6 7 21 5 7",
+            "nothing",
+        ),
+    ];
+    let programs = RUNS.iter().map(|&(program, ..)| format!("{NAMES}{program}")).collect();
+    let mut expected = RUNS.iter();
+    over_identities(programs, move |program, both| {
+        let (_, prints, gives) = expected.next().unwrap();
+        for (given, printed) in both.given.iter().zip(&both.printed) {
+            let (Ok(given) | Err(given)) = given;
+            let printed = printed.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!((printed.as_str(), given.as_str()), (*prints, *gives), "{program}");
         }
+    });
+}
+
+/// A line around a point is gone to once, however many points stand inside it (›Reading a program
+/// takes time in step with its size; no walk runs once per path‹ [[R170]]).
+#[test]
+fn a_line_around_a_point_runs_once_for_every_point_in_it() {
+    const SIZES: [usize; 2] = [3, 12];
+    const NAMES: &str = "g := fn () -> type ( i32 ), x := i32 1, ";
+    let inner = |n: usize| {
+        let points: String = (0..n).map(|k| format!("a{k} := g() 5, ")).collect();
+        format!("{NAMES}{}{points}x{}", "x + open ".repeat(n), ")".repeat(n))
+    };
+    let each = |n: usize| format!("{NAMES}{}x{}", "x + open a := g() 5, ".repeat(n), ")".repeat(n));
+    let programs = SIZES.iter().flat_map(|&n| [inner(n), each(n)]).collect();
+    let mut sizes = SIZES.into_iter().flat_map(|n| [n, n]);
+    over_identities(programs, move |program, both| {
+        let n = sizes.next().unwrap();
+        let sum = Ok(format!("{} : i32", n + 1));
+        assert_eq!(both.given, [sum.clone(), sum], "{program}");
+        // The parser in Rust reads the whole program inside one bracket more.
+        assert_eq!(both.lines_run, [n + 1, n], "{program}");
+    });
+}
+
+/// The line around a scope is found again by its tape and a place on it, though the tape's dyads
+/// moved since the scope opened (›The tape is a cheap view with a movable center …‹ [[R250]]).
+#[test]
+fn a_point_finds_the_line_around_it_after_the_tape_has_moved() {
+    const WORDS: &str = "spare := mut (parse_tape.empty()),
+outer := mut (&spare),
+keeps := type (
+    parse_rank := static pub f64 95,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        outer = tape.tape,
+        try tape.tape@.remove(tape.origin)
+    )
+),
+swells := type (
+    parse_rank := static pub f64 95,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        print «moved {outer@.grows()}»,
+        try tape.tape@.remove(tape.origin)
+    )
+)";
+    const GROWS: &str = "    grows := static pub fn () -> bool (
+        was := &_tape[0],
+        for k in 0..20000 ( _append_hole() ),
+        return was != &_tape[0]
+    ),
+";
+    let program = "p := fn (n := i32) -> i32 ( print «{n}», n ), \
+                   g := fn () -> type ( print «g», i32 ), x := mut i32 0, \
+                   keeps p(1) + p(2) * open swells x = p(3), g() 5) + p(4)";
+    let mut files = tape_files("none := pub i32 0");
+    let tape = files.last_mut().expect("the tape's own file");
+    let at = "    _append_hole := static fn";
+    assert!(tape.source.contains(at));
+    tape.source = tape.source.replace(at, &format!("{GROWS}{at}")).leak();
+    let scope = include_str!("../../identities/scope.logos").trim_end();
+    run_by_both(files, &format!("{scope},\n{WORDS}"), vec![program.to_string()], |_, both| {
+        assert_eq!(both.given[1], Ok("15 : i32".to_string()));
+        assert_eq!(both.printed[1], "moved true\n1\n2\n3\ng\n4\n");
     });
 }
 
@@ -10433,7 +10567,7 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
     for line in include_str!("../../tests/fixtures/both_parsers.txt").lines() {
         match line.split_at_checked(1) {
             None | Some(("#", _)) => {}
-            Some((kind @ ("=" | "~" | "!" | "/" | "?"), says)) => group = (kind, says.trim()),
+            Some((kind @ ("=" | "~" | "!" | "/"), says)) => group = (kind, says.trim()),
             Some(_) => expected.push((line, group)),
         }
     }
@@ -10446,7 +10580,6 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
         let as_expected = match kind {
             "=" => rust == logos && printed[0] == printed[1],
             "~" => rust.is_ok() && logos.is_ok(),
-            "?" => [rust, logos].iter().any(|given| given.as_deref() != Ok(says)),
             _ => {
                 rust.is_ok() == (kind == "!") && logos.as_ref().is_err_and(|e| e.starts_with(says))
             }

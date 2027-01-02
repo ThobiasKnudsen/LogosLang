@@ -6,6 +6,7 @@
 //! them, and the call that runs one such `parse` over the word and its neighbours (›An identity
 //! whose work is still done in Rust is written in Logos and calls Rust over the C ABI‹ [[R410]]).
 
+use super::outer_lines::OuterLine;
 use super::*;
 use crate::dyad;
 use crate::run::RunError;
@@ -15,11 +16,12 @@ use crate::run::RunError;
 pub(crate) enum LogosStep {
     /// `scope` starts to read the listed text `number` at `byte`. It stands at `place` on the tape
     /// `lines`, before whose place `ran` all has run already.
-    Opens { scope: DyadPtr, number: u32, byte: u32, lines: *mut (), place: i32, ran: *mut i32 },
+    Opens { scope: DyadPtr, number: u32, byte: u32, lines: *mut (), place: i32, ran: i32 },
     /// The innermost scope has finished `line`.
     Line(DyadPtr),
-    /// `scope` has read its last line.
-    Ends(DyadPtr),
+    /// `scope` has read its last line; `ran` is before which place of the line it stands on all
+    /// has run.
+    Ends { scope: DyadPtr, ran: *mut i32 },
     /// `scope` is left, whether or not it read its last line.
     Leaves(DyadPtr),
     /// `word` has its turn.
@@ -85,21 +87,12 @@ pub(super) struct WordOnLine {
     lefts: usize,
     /// Whether every word left of it that may still run stands on its tape.
     whole: bool,
-    /// Where the line begins, until its brackets are looked through ([`Parser::cut_at`]).
-    cuts_from: Option<usize>,
-    words: Words,
 }
 
 impl WordOnLine {
     /// `others` as the field, the first `lefts` of them left of the word.
     fn new((lines, place, ran): (*mut (), i32, i32), others: Vec<OnLine>, lefts: usize) -> Self {
-        let words = Words::default();
-        WordOnLine { lines, place, ran, others, lefts, whole: false, cuts_from: None, words }
-    }
-
-    #[cfg(test)]
-    pub(super) fn opens(&self, word: DyadPtr) -> bool {
-        self.words.opener == Some(word)
+        WordOnLine { lines, place, ran, others, lefts, whole: false }
     }
 }
 
@@ -121,14 +114,15 @@ pub(super) struct LogosText<'a> {
     open: Vec<LogosScope>,
     /// The byte its words are checked up to ([`Parser::check_words`]).
     checked: usize,
-    words: Words,
+    /// Which listed text it is.
+    number: u32,
     /// What identities/scope.logos has still to write on its line, the last first.
     stands: Vec<Stands>,
 }
 
 /// The words of a [`LogosText`].
 #[derive(Default)]
-struct Words {
+pub(super) struct Words {
     /// Which listed text holds them.
     number: u32,
     /// Each node Rust built in it, and each scope read in it, with each place it stands at.
@@ -140,6 +134,11 @@ struct Words {
 }
 
 impl Words {
+    #[cfg(test)]
+    pub(super) fn opens(&self, word: DyadPtr) -> bool {
+        self.opener == Some(word)
+    }
+
     fn keep(&mut self, node: DyadPtr, built: BuiltCell) {
         let places = self.built.entry(node).or_default();
         places.retain(|other| other.cell.start != built.cell.start);
@@ -178,6 +177,8 @@ struct LogosScope {
     scope: DyadPtr,
     block: DyadPtr,
     opener: Cell,
+    /// How many lines the scope stands inside, its own aside.
+    outer_lines: usize,
     line: LogosLine,
     tail: Option<Cell>,
 }
@@ -192,13 +193,12 @@ struct LogosLine {
     /// Between which bytes the words stand that have not had their turn, by their identity: of
     /// several of one identity the driver picks the first, or the last where they group `right`.
     turns: HashMap<DyadPtr, (usize, usize)>,
-    cuts_from: Option<usize>,
 }
 
 impl LogosLine {
     fn new(cx: &Context, from: usize) -> Self {
         let held = (cx.held_back.len(), cx.held_unknown.len());
-        LogosLine { from, held, leads: 0, turns: HashMap::new(), cuts_from: Some(from) }
+        LogosLine { from, held, leads: 0, turns: HashMap::new() }
     }
 }
 
@@ -256,13 +256,19 @@ impl<'a> Parser<'a> {
             let p = &mut *parser.cast::<Self>();
             match step {
                 LogosStep::Opens { scope, number, byte, lines, place, ran } => {
-                    let mut on_line = (lines, place, ran.read_unaligned());
-                    let others = p.open_in_logos(scope, number, byte as usize, &mut on_line);
-                    ran.write_unaligned(on_line.2);
-                    return others.map(|others| others as i64).map_err(refused);
+                    let on_line = (lines, place, ran);
+                    p.open_in_logos(scope, number, byte as usize, on_line)
                 }
                 LogosStep::Line(line) => p.in_text(|p, text| p.line_in_logos(text, line)),
-                LogosStep::Ends(scope) => p.end_in_logos(scope),
+                LogosStep::Ends { scope, ran } => {
+                    let others = p.end_in_logos(scope).map(|(others, to)| {
+                        if let Some(to) = to {
+                            ran.write_unaligned(to);
+                        }
+                        others as i64
+                    });
+                    return others.map_err(refused);
+                }
                 LogosStep::Leaves(scope) => {
                     p.leave_in_logos(scope);
                     Ok(())
@@ -289,7 +295,7 @@ impl<'a> Parser<'a> {
                 }
                 LogosStep::RunBy(d) => return Ok(p.run_by(d) as i64),
                 LogosStep::BracketWakes(d) => {
-                    let value = p.in_text(|p, text| Ok(p.bracket_wakes(text, d)));
+                    let value = p.in_text(|p, _| Ok(p.bracket_wakes(d)));
                     return value.map(|value| value as i64).map_err(refused);
                 }
                 LogosStep::Stands(stands) => {
@@ -322,73 +328,52 @@ impl<'a> Parser<'a> {
         scope: DyadPtr,
         number: u32,
         byte: usize,
-        on_line: &mut (*mut (), i32, i32),
-    ) -> Result<usize, ParseError> {
-        if self.logos_texts.last().is_none_or(|text| text.words.number != number) {
+        on_line: (*mut (), i32, i32),
+    ) -> Result<(), ParseError> {
+        if self.logos_texts.last().is_none_or(|text| text.number != number) {
             let listed = self.rt.store.listed.get(number as usize);
             let source: &'a str =
                 listed.ok_or(ParseError::Run(RunError::NoSuchText(number)))?.text();
-            let cx = Some(Context::nested(&self.cx, source, ScopeStack::new()));
             let words = Words { number, ..Words::default() };
+            let cx = Context { words, ..Context::nested(&self.cx, source, ScopeStack::new()) };
             let (open, stands) = (Vec::new(), Vec::new());
-            self.logos_texts.push(LogosText { cx, open, checked: byte, words, stands });
+            self.logos_texts.push(LogosText { cx: Some(cx), open, checked: byte, number, stands });
         }
         self.in_text(|p, text| {
             p.check_words(text)?;
-            let opener = p.listed(&text.words).last_before(byte + 1).ok_or(NO_SCOPE)?;
+            let opener = p.listed().last_before(byte + 1).ok_or(NO_SCOPE)?;
             #[cfg(test)]
             if text.open.is_empty() {
-                text.words.opener = Some(p.cell_identity(&opener));
+                p.cx.words.opener = Some(p.cell_identity(&opener));
             }
-            if !text.open.is_empty() {
-                p.cx.pos = byte;
-                p.run_left_of_scope(text, opener, on_line)?;
+            let outer_lines = p.cx.outer_lines.len();
+            if !text.open.is_empty() && p.runs_line_first() {
+                let mut tape = ParsingTape::new();
+                tape.push(opener);
+                p.open_line(tape, opener.start, WordOnLine::new(on_line, Vec::new(), 0));
             }
             let block = p.open_scope();
             p.cx.open.push(OpenScope::bracket(block));
             let line = LogosLine::new(&p.cx, byte);
-            text.open.push(LogosScope { scope, block, opener, line, tail: None });
-            Ok(text.stands.len())
+            text.open.push(LogosScope { scope, block, opener, outer_lines, line, tail: None });
+            Ok(())
         })
-    }
-
-    /// What stands left of the scope `opener` starts runs where the scope holds a point where the
-    /// parse needs a value, as before a bracket Rust reads ([`Self::cut_at`]).
-    fn run_left_of_scope(
-        &mut self,
-        text: &mut LogosText<'a>,
-        opener: Cell,
-        on_line: &mut (*mut (), i32, i32),
-    ) -> Result<(), ParseError> {
-        let mut tape = ParsingTape::new();
-        tape.push(opener);
-        let word = WordOnLine::new(*on_line, Vec::new(), 0);
-        let word =
-            self.on_its_line(text, &mut tape, word, |p, tape| p.cut_at(tape, opener.start))?;
-        on_line.2 = word.ran;
-        text.stands = self.stand_now(&mut text.words, &tape, &word.others);
-        Ok(())
     }
 
     /// `f` over `tape`, which holds `word` and some of the words beside it on the innermost open
     /// scope's line.
     fn on_its_line(
         &mut self,
-        text: &mut LogosText<'a>,
         tape: &mut ParsingTape,
-        mut word: WordOnLine,
+        word: WordOnLine,
         f: impl FnOnce(&mut Self, &mut ParsingTape) -> Result<(), ParseError>,
     ) -> Result<WordOnLine, ParseError> {
-        let open = text.open.last_mut().ok_or(NO_SCOPE)?;
-        (word.cuts_from, word.words) = (open.line.cuts_from, std::mem::take(&mut text.words));
         let outer = std::mem::replace(&mut self.cx.line_tape, std::ptr::from_ref(&*tape));
         let outer_word = self.cx.in_logos.replace(Box::new(word));
         let done = f(self, tape);
         self.cx.line_tape = outer;
         let word = std::mem::replace(&mut self.cx.in_logos, outer_word);
-        let mut word = *word.expect("a reader puts back what it takes");
-        (open.line.cuts_from, text.words) = (word.cuts_from, std::mem::take(&mut word.words));
-        done.map(|()| word)
+        done.map(|()| *word.expect("a reader puts back what it takes"))
     }
 
     /// # Safety
@@ -399,7 +384,7 @@ impl<'a> Parser<'a> {
         line: DyadPtr,
     ) -> Result<(), ParseError> {
         self.check_words(text)?;
-        let read_to = self.listed(&text.words).last_before(usize::MAX);
+        let read_to = self.listed().last_before(usize::MAX);
         let line = if line == self.types.void_ {
             // As the driver in Rust ends a line its words took whole.
             self.cx.open.last_mut().ok_or(NO_SCOPE)?.runs.clear();
@@ -408,7 +393,7 @@ impl<'a> Parser<'a> {
             // SAFETY: the caller's contract.
             let cell = unsafe {
                 let at = self.cx.pos;
-                self.cell_in_logos(&mut text.words, line, at, |cell| at.checked_sub(cell.end()))
+                self.cell_in_logos(line, at, |cell| at.checked_sub(cell.end()))
             };
             let cell = self.reduced(cell)?;
             // SAFETY: as above.
@@ -432,8 +417,8 @@ impl<'a> Parser<'a> {
 
     /// # Safety
     /// `scope` must be a dyad from the store.
-    unsafe fn end_in_logos(&mut self, scope: DyadPtr) -> Result<(), ParseError> {
-        let outermost = self.in_text(|p, text| {
+    unsafe fn end_in_logos(&mut self, scope: DyadPtr) -> Result<(usize, Option<i32>), ParseError> {
+        let (outermost, left) = self.in_text(|p, text| {
             p.check_fallible_names_read()?;
             let open = text.open.pop().ok_or(NO_SCOPE)?;
             let held = p.cx.held_back.len();
@@ -450,13 +435,19 @@ impl<'a> Parser<'a> {
                 let refused = held_back.first().map(|(_, _, e)| e.clone());
                 LAST_READ.set(Some((cell.node(), refused)));
             }
-            text.words.keep(scope, BuiltCell { cell, held_back });
-            Ok(text.open.is_empty())
+            p.cx.words.keep(scope, BuiltCell { cell, held_back });
+            let line = Some(()).filter(|()| p.cx.outer_lines.len() > open.outer_lines);
+            let line = line.and_then(|()| p.cx.outer_lines.pop()).and_then(OuterLine::left);
+            let ran = line.map(|(tape, word)| {
+                text.stands = p.stand_now(&tape, &word.others);
+                word.ran
+            });
+            Ok((text.open.is_empty(), (text.stands.len(), ran)))
         })?;
         if outermost {
             self.end_logos_text();
         }
-        Ok(())
+        Ok(left)
     }
 
     /// Every scope open in `scope`, and `scope` itself, is left where it is still open, by an
@@ -464,6 +455,7 @@ impl<'a> Parser<'a> {
     fn leave_in_logos(&mut self, scope: DyadPtr) {
         let left = self.in_text(|p, text| {
             if let Some(at) = text.open.iter().position(|open| open.scope == scope) {
+                p.cx.outer_lines.truncate(text.open[at].outer_lines);
                 for _ in text.open.drain(at..) {
                     p.leave_block();
                 }
@@ -486,7 +478,7 @@ impl<'a> Parser<'a> {
     /// The comment `node`, just lexed in the listed text `number`, goes to the scope open there, so
     /// no word beside it meets it; `false` where none is open.
     pub(super) fn comment_in_logos(&mut self, number: u32, node: DyadPtr) -> bool {
-        let text = self.logos_texts.last_mut().filter(|text| text.words.number == number);
+        let text = self.logos_texts.last_mut().filter(|text| text.number == number);
         let Some(LogosText { cx: Some(cx), open, .. }) = text else { return false };
         let (Some(open), Some(scope)) = (open.last_mut(), cx.open.last_mut()) else { return false };
         scope.prose.push(node);
@@ -523,8 +515,8 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `d` must be a dyad from the store.
-    unsafe fn bracket_wakes(&mut self, text: &mut LogosText<'a>, d: DyadPtr) -> DyadPtr {
-        let built = text.words.built(d, |cell| Some(cell.start));
+    unsafe fn bracket_wakes(&mut self, d: DyadPtr) -> DyadPtr {
+        let built = self.cx.words.built(d, |cell| Some(cell.start));
         let bracket = built.map(|built| built.cell).filter(|cell| cell.bracket);
         let Some(mut cell) = bracket.filter(|cell| self.wakes(self.cell_identity(cell), true))
         else {
@@ -534,7 +526,7 @@ impl<'a> Parser<'a> {
         cell.set_node(value);
         cell.bracket = false;
         cell.constructed = false;
-        text.words.keep(value, cell.into());
+        self.cx.words.keep(value, cell.into());
         value
     }
 
@@ -571,7 +563,7 @@ impl<'a> Parser<'a> {
         let (mut given_left, mut at) = (Vec::new(), own.start);
         for &d in &beside.left[..lefts] {
             // SAFETY: the caller's contract.
-            let cell = unsafe { self.cell_before(&mut text.words, d, at) };
+            let cell = unsafe { self.cell_before(d, at) };
             at = cell.start;
             given_left.push(cell);
         }
@@ -583,7 +575,7 @@ impl<'a> Parser<'a> {
         let mut at = own.end();
         for &d in &beside.right[..rights] {
             // SAFETY: the caller's contract.
-            let cell = unsafe { self.cell_after(&mut text.words, d, at) };
+            let cell = unsafe { self.cell_after(d, at) };
             at = cell.end();
             tape.push(cell);
         }
@@ -593,7 +585,7 @@ impl<'a> Parser<'a> {
             .map(|(handle, cell)| OnLine { handle, place: None, ran: false, given: *cell })
             .collect();
         self.cx.pos = reads_on.unwrap_or_else(|| {
-            let last = self.listed(&text.words).last_before(usize::MAX);
+            let last = self.listed().last_before(usize::MAX);
             last.map_or(at, |ended| ended.start)
         });
 
@@ -612,9 +604,9 @@ impl<'a> Parser<'a> {
         }
         others.append(&mut rights);
         let on_line = WordOnLine::new((beside.lines, beside.place, beside.ran), others, lefts);
-        let on_line = self.on_its_line(text, &mut tape, on_line, |p, tape| {
+        let on_line = self.on_its_line(&mut tape, on_line, |p, tape| {
             if p.is_opener(id) {
-                p.cut_at(tape, own.start)?;
+                p.build_held_first(tape, own.start)?;
             }
             p.run_ctor(construct, id, tape, discovery)
         })?;
@@ -627,7 +619,7 @@ impl<'a> Parser<'a> {
         // A word it read and left standing is read again where it stands.
         let given = |n| n == center || others.iter().any(|o| o.handle == n);
         let unread = tape.iter().find(|&(n, _)| !given(n)).map(|(_, c)| c.start);
-        text.stands = self.stand_now(&mut text.words, &tape, &others);
+        text.stands = self.stand_now(&tape, &others);
         beside.others = text.stands.len() as u64;
         let after = unread.unwrap_or(self.cx.pos);
         let cell = tape.cell_at_mark(Some(center)).copied();
@@ -636,7 +628,7 @@ impl<'a> Parser<'a> {
             beside.node = cell.node();
             beside.parsed = u64::from(cell.constructed);
             if cell.node() != word || cell.constructed {
-                self.keep_standing(&mut text.words, own, cell);
+                self.keep_standing(own, cell);
             }
         }
         #[cfg(test)]
@@ -649,7 +641,7 @@ impl<'a> Parser<'a> {
         if reads_on.is_some() {
             beside.byte = after as i64;
             let stood = cell.or_else(|| tape.at(-1).copied());
-            let listed = &mut self.rt.store.listed[text.words.number as usize];
+            let listed = &mut self.rt.store.listed[text.number as usize];
             listed.goes_on(types, stood.as_ref(), after);
         }
         Ok(())
@@ -658,7 +650,7 @@ impl<'a> Parser<'a> {
     /// The words identities/scope.logos has lexed since the last step are lexed as any other
     /// ([`Self::word_lexed`]).
     fn check_words(&mut self, text: &mut LogosText<'a>) -> Result<(), ParseError> {
-        let listed = self.listed(&text.words);
+        let listed = self.listed();
         let before = listed.last_before(text.checked + 1);
         let words: Vec<Cell> = listed.between(text.checked, usize::MAX).collect();
         text.checked = words.last().map_or(text.checked, Cell::end);
@@ -670,18 +662,13 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn listed(&self, words: &Words) -> &ListedText {
-        &self.rt.store.listed[words.number as usize]
+    fn listed(&self) -> &ListedText {
+        &self.rt.store.listed[self.cx.words.number as usize]
     }
 
     /// The other words of a line that a `parse` which ran on `tape` left standing for something
     /// else, each noted in `words` as it stands now.
-    fn stand_now(
-        &mut self,
-        words: &mut Words,
-        tape: &ParsingTape,
-        others: &[OnLine],
-    ) -> Vec<Stands> {
+    fn stand_now(&mut self, tape: &ParsingTape, others: &[OnLine]) -> Vec<Stands> {
         let mut stand = Vec::new();
         for other in others.iter().filter(|o| tape.holds(o.handle)) {
             let (was, cell) = (other.given, *tape.cell_of(other.handle));
@@ -689,7 +676,7 @@ impl<'a> Parser<'a> {
             if (cell.node(), cell.constructed) == (was.node(), was.constructed) {
                 continue;
             }
-            self.keep_standing(words, was, cell);
+            self.keep_standing(was, cell);
             let parsed = u32::from(cell.constructed);
             stand.push(Stands { node: cell.node(), place, parsed });
         }
@@ -698,12 +685,12 @@ impl<'a> Parser<'a> {
 
     /// `cell`, which stands now where `was` did, for the word that takes it: in the place of the
     /// text's own word too, since another word of its node may stand unchanged elsewhere.
-    fn keep_standing(&mut self, words: &mut Words, was: Cell, cell: Cell) {
-        let listed = &mut self.rt.store.listed[words.number as usize];
+    fn keep_standing(&mut self, was: Cell, cell: Cell) {
+        let listed = &mut self.rt.store.listed[self.cx.words.number as usize];
         if listed.last_before(was.end() + 1) == Some(was) {
             listed.note_read(cell);
         }
-        words.keep(cell.node(), cell.into());
+        self.cx.words.keep(cell.node(), cell.into());
     }
 
     /// Whether `tape` holds a word of a line identities/scope.logos reads, and those beside it.
@@ -747,7 +734,7 @@ impl<'a> Parser<'a> {
             }
             if k == word.lefts {
                 // SAFETY: as above.
-                let given = unsafe { self.cell_before(&mut word.words, node, at) };
+                let given = unsafe { self.cell_before(node, at) };
                 at = given.start;
                 let handle = tape.push_first(given);
                 word.others.insert(k, OnLine { handle, place: None, ran: false, given });
@@ -780,17 +767,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The brackets of the line identities/scope.logos reads, looked through as the driver built in
-    /// Rust does before a line ([`Self::note_cuts`]), once one of them is met.
-    pub(super) fn note_cuts_in_logos(&mut self) {
-        let Some(from) = self.cx.in_logos.as_mut().and_then(|word| word.cuts_from.take()) else {
-            return;
-        };
-        let at = std::mem::replace(&mut self.cx.pos, from);
-        self.note_cuts();
-        self.cx.pos = at;
-    }
-
     /// The cell of `word`, whose turn it is: the one of its identity `id` whose turn comes next on
     /// the line.
     fn own_word(
@@ -799,16 +775,22 @@ impl<'a> Parser<'a> {
         word: DyadPtr,
         id: DyadPtr,
     ) -> Result<Cell, ParseError> {
-        let listed = self.listed(&text.words);
+        let listed = self.listed();
         let same = |cell: &Cell| cell.node() == word;
         let open = text.open.last_mut().ok_or(NO_SCOPE)?;
         let turn = open.line.turns.entry(id).or_insert((open.line.from, usize::MAX));
         let from_right = self.assoc_of_cell(id) == Assoc::Right;
-        let mut words = listed.between(turn.0, turn.1);
-        let found = if from_right { words.rfind(same) } else { words.find(same) };
+        let found = {
+            let mut words = listed.between(turn.0, turn.1);
+            if from_right {
+                words.rfind(same)
+            } else {
+                words.find(same)
+            }
+        };
         let Some(cell) = found else {
             let at = open.line.from;
-            if let Some(built) = text.words.built(word, |cell| cell.start.checked_sub(at)) {
+            if let Some(built) = self.cx.words.built(word, |cell| cell.start.checked_sub(at)) {
                 return Ok(built.cell);
             }
             // Another word's `parse` put it here, so the text holds it nowhere.
@@ -823,14 +805,12 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `node` must be a dyad from the store.
-    unsafe fn cell_before(&mut self, words: &mut Words, node: DyadPtr, at: usize) -> Cell {
-        let lexed = self.listed(words).last_before(at + 1);
+    unsafe fn cell_before(&mut self, node: DyadPtr, at: usize) -> Cell {
+        let lexed = self.listed().last_before(at + 1);
         match lexed.filter(|cell| cell.node() == node) {
             Some(cell) => cell,
             // SAFETY: the caller's contract.
-            None => unsafe {
-                self.cell_in_logos(words, node, at, |cell| at.checked_sub(cell.end()))
-            },
+            None => unsafe { self.cell_in_logos(node, at, |cell| at.checked_sub(cell.end())) },
         }
     }
 
@@ -838,14 +818,12 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// As [`Self::cell_before`].
-    unsafe fn cell_after(&mut self, words: &mut Words, node: DyadPtr, at: usize) -> Cell {
-        let lexed = self.listed(words).between(at, usize::MAX).next();
+    unsafe fn cell_after(&mut self, node: DyadPtr, at: usize) -> Cell {
+        let lexed = self.listed().between(at, usize::MAX).next();
         match lexed.filter(|cell| cell.node() == node) {
             Some(cell) => cell,
             // SAFETY: the caller's contract.
-            None => unsafe {
-                self.cell_in_logos(words, node, at, |cell| cell.start.checked_sub(at))
-            },
+            None => unsafe { self.cell_in_logos(node, at, |cell| cell.start.checked_sub(at)) },
         }
     }
 
@@ -856,19 +834,18 @@ impl<'a> Parser<'a> {
     /// As [`Self::cell_before`].
     unsafe fn cell_in_logos(
         &mut self,
-        words: &mut Words,
         node: DyadPtr,
         at: usize,
         near: impl Fn(&Cell) -> Option<usize>,
     ) -> Cell {
-        if let Some(built) = words.built(node, near) {
+        if let Some(built) = self.cx.words.built(node, near) {
             self.cx.held_back.append(&mut built.held_back);
             return built.cell;
         }
         // SAFETY: the caller's contract.
         if unsafe { dyad::ty(node) } == self.types.unknown_name {
             // Each unknown name the text writes is a node of its own.
-            let mut lexed = self.listed(words).between(0, usize::MAX);
+            let mut lexed = self.listed().between(0, usize::MAX);
             if let Some(cell) = lexed.rfind(|cell| cell.node() == node) {
                 return cell;
             }

@@ -1347,7 +1347,7 @@ impl<'a> Parser<'a> {
         // What a test writes for a `(` that identities/scope.logos reads itself:
         // stand-in for #1270.
         #[cfg(test)]
-        if self.cx.in_logos.as_deref().is_some_and(|word| word.opens(opener)) {
+        if self.cx.words.opens(opener) {
             return Some(self.types.close_);
         }
         self.types.brackets().into_iter().find(|&(open, _)| open == opener).map(|(_, close)| close)

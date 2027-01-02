@@ -1209,7 +1209,12 @@ impl<'a> Parser<'a> {
         if unsafe { crate::identities::declare::bound_node(self.types, node) }.is_some() {
             return Ok(Constructed::Placed);
         }
-        self.drain()?;
+        // SAFETY: as above, and its value is a reduced dyad from the store.
+        let value = unsafe { Cell::built(crate::identities::declare::rhs_of(node)) };
+        if self.standing(&value, None, None, false).is_some() {
+            let at = tape.at(0).expect("the declaration was just placed").start;
+            self.run_first(tape, at)?;
+        }
         let depth = self.cx.open.len() - 1;
         let mark = self.rt.stack_mark();
         // SAFETY: `node` is the declare node just built, its binding a binding dyad from the store.

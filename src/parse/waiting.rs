@@ -10,30 +10,10 @@
 //! reads a bare `-> dyad` call, found by a scan before it is lexed, is held whole, parsed again
 //! on each pass.
 
-use super::fields::Scanned;
 use super::*;
 use crate::identities::meta::prec;
 use crate::identities::read::{read_kind, Read};
 use crate::start_graph::{Carry, In, Out};
-
-#[cfg(test)]
-thread_local! {
-    /// How many words [`Parser::scan_level`] looked at in texts identities/scope.logos reads, on
-    /// this thread.
-    pub(crate) static WORDS_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// What the scan of a line found where the pass runs it.
-#[derive(Default)]
-struct Found {
-    /// How many reads of what a call that gives a `dyad` gives the scan has met, at any depth.
-    call_reads: usize,
-    /// How many other points where the parse needs a value the scan has met, at any depth
-    /// ([`Parser::needs_value`]).
-    needs: usize,
-    /// Where each bracket that holds such a read or another point opens, at any depth.
-    cuts: Vec<usize>,
-}
 
 /// The part of a line parsed before the cut: its cells, and the comments lifted out of it.
 #[derive(Default, Clone)]
@@ -138,8 +118,6 @@ struct Flags {
     narrow_next: Option<(CellKey, DyadPtr)>,
     last_write: super::LastWrite,
     held: DyadPtr,
-    cuts: Vec<usize>,
-    cuts_end: usize,
 }
 
 impl Carry for Kept {
@@ -219,36 +197,17 @@ impl HeldLine {
 }
 
 impl<'a> Parser<'a> {
-    /// Where the line at the cursor reads what a call that gives a `dyad` gives, or holds another
-    /// point where the parse needs a value ([`Self::needs_value`]), inside a bracket, where the
-    /// pass does so as it parses it: each bracket that holds such a point, at any depth, before
-    /// whose parse what stands before it in its line runs ([`Self::cut_at`]). A line a scan
-    /// already covered keeps its cuts. The cursor stays.
-    pub(super) fn note_cuts(&mut self) {
-        if !self.in_pass_order() || self.cx.pos < self.cx.cuts_end {
-            return;
+    /// Every bracket held before the one at `at`, which is about to be read, built first where the
+    /// pass runs the line as it parses it, so a point inside that one finds them run.
+    pub(super) fn build_held_first(
+        &mut self,
+        tape: &mut ParsingTape,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        if self.runs_line_first() {
+            self.take_held_before(tape, at)?;
         }
-        let start = self.cx.pos;
-        let mut found = Found::default();
-        let scanned = self.scan_level(0, &mut found);
-        self.cx.cuts_end = self.cx.pos.max(start + 1);
-        self.cx.pos = start;
-        // A line that does not scan is left to the parse to report where it fails.
-        self.cx.cuts = if scanned.is_ok() { found.cuts } else { Vec::new() };
-    }
-
-    /// Before the bracket at `at` is parsed into `tape`, where the line's scan found it holds a
-    /// point where the parse needs a value: what stands before it runs, in order (›The
-    /// pass runs only as far as it must, in order, and never twice‹ [[R288]]). Where something
-    /// before it cannot run first, nothing does, and the read refuses.
-    pub(super) fn cut_at(&mut self, tape: &mut ParsingTape, at: usize) -> Result<(), ParseError> {
-        if !self.runs_line_first() {
-            return Ok(());
-        }
-        self.note_cuts_in_logos();
-        let Some(k) = self.cx.cuts.iter().position(|&c| c == at) else { return Ok(()) };
-        self.cx.cuts.swap_remove(k);
-        self.run_before(tape, at).map(|_| ())
+        Ok(())
     }
 
     /// The `while` condition at the cursor, where it reads what a call that gives a `dyad` gives:
@@ -266,7 +225,7 @@ impl<'a> Parser<'a> {
     /// [`Self::condition_reads_call`], the cursor left where the scan stopped.
     fn scan_condition(&mut self) -> Result<Option<usize>, ParseError> {
         let types = self.types;
-        let mut found = Found::default();
+        let mut reads = 0;
         let mut prev: Option<DyadPtr> = None;
         let (mut callee, mut after_call): (Option<bool>, bool) = (None, false);
         loop {
@@ -283,21 +242,19 @@ impl<'a> Parser<'a> {
             self.cx.pos = at + r.matched;
             if self.is_opener(id) {
                 if id == types.open_ && self.opens_body(prev) {
-                    return Ok((found.call_reads > 0).then_some(at));
+                    return Ok((reads > 0).then_some(at));
                 }
-                self.scan_level(1, &mut found)?;
+                reads += self.scan_bracket()?;
                 let call_operand = callee.take();
                 after_call = call_operand == Some(false);
-                if call_operand == Some(true) {
-                    found.call_reads += 1;
-                }
+                reads += usize::from(call_operand == Some(true));
                 prev = Some(types.open_);
                 continue;
             }
             if std::mem::take(&mut after_call)
                 && (self.is_value_infix(id) || types.reads_member(Some(id)))
             {
-                found.call_reads += 1;
+                reads += 1;
             }
             // SAFETY: a resolved token's identity is a dyad from the store.
             callee = (!types.reads_member(prev) && unsafe { self.gives_dyad(id) })
@@ -330,24 +287,15 @@ impl<'a> Parser<'a> {
             || (self.ctor_of(id).is_none() && !self.is_delimiter(id))
     }
 
-    /// One level of the line: at the top the line itself, up to its boundary, left unconsumed;
-    /// below it the lines of a bracket, up to its closer, consumed. Counts each point where the
-    /// parse needs a value, and notes each bracket that holds one. Gives what the path of names
-    /// reaches where a bracket holds that path alone.
-    fn scan_level(
-        &mut self,
-        depth: usize,
-        found: &mut Found,
-    ) -> Result<Option<Scanned>, ParseError> {
+    /// The lines of a bracket, up to its closer, consumed: how many reads of what a call that gives
+    /// a `dyad` gives stand in them, at any depth.
+    fn scan_bracket(&mut self) -> Result<usize, ParseError> {
         self.check_stack()?;
         let types = self.types;
-        let top = depth == 0;
-        let bare_branch = top && self.in_bare_branch();
-        // The identity before the cursor, and what the path of names that ends there reaches.
-        let (mut prev, mut path): (Option<DyadPtr>, Option<Scanned>) = (None, None);
-        // Whether the level holds that path alone.
-        let mut lone = true;
-        // After a `fn` or `type`, not a member's name, the rest of the level is a body read where
+        let mut reads = 0;
+        // The identity before the cursor.
+        let mut prev: Option<DyadPtr> = None;
+        // After a `fn` or `type`, not a member's name, the rest of the line is a body read where
         // it is built, and skipped. A function's head is scanned, its parameters' bracket and its
         // result type; so is its body where the result type's last word takes no bracket, as `i32`
         // takes none.
@@ -355,132 +303,63 @@ impl<'a> Parser<'a> {
         // A `-> dyad` function just scanned, with whether an infix stands before it; and whether
         // the bracket just closed was its call's.
         let (mut callee, mut after_call): (Option<bool>, bool) = (None, false);
-        // A member just scanned whose call is a call for a type.
-        let mut type_member = false;
         loop {
             self.skip_whitespace();
             let at = self.cx.pos;
-            let ends_here = at >= self.cx.source.len();
-            let r = if ends_here { None } else { Some(self.token_at(at, true)?) };
-            #[cfg(test)]
-            if self.cx.in_logos.is_some() {
-                WORDS_SCANNED.set(WORDS_SCANNED.get() + 1);
+            if at >= self.cx.source.len() {
+                return Err(ParseError::UnclosedBracket);
             }
-            let id = r.as_ref().map(|r| self.stands_for(r.binding, r.identity));
-            let boundary = ends_here
-                || id.is_some_and(|id| {
-                    id == types.sep_ || self.is_closer(id) || (bare_branch && id == types.else_)
-                });
-            if boundary {
-                if top {
-                    return Ok(None);
-                }
-                let (Some(r), Some(id)) = (r, id) else { return Err(ParseError::UnclosedBracket) };
-                self.cx.pos = at + r.matched;
-                if self.is_closer(id) {
-                    return Ok(path.filter(|_| lone));
-                }
-                (prev, path, lone) = (None, None, false);
+            let r = self.token_at(at, true)?;
+            let id = self.stands_for(r.binding, r.identity);
+            self.cx.pos = at + r.matched;
+            if self.is_closer(id) {
+                return Ok(reads);
+            }
+            if id == types.sep_ {
+                prev = None;
                 (skipping, params, result_type) = (false, false, false);
-                (callee, after_call, type_member) = (None, false, false);
+                (callee, after_call) = (None, false);
                 continue;
             }
-            let (Some(r), Some(id)) = (r, id) else { unreachable!("a boundary at the end") };
-            self.cx.pos = at + r.matched;
-            let member_call = std::mem::take(&mut type_member);
             if self.is_opener(id) {
-                if member_call && id == types.open_ {
-                    found.needs += 1;
-                }
-                let reads_before = found.call_reads + found.needs;
-                let called = prev.is_some_and(|p| self.takes_bracket(p));
-                if result_type && called {
+                if result_type && prev.is_some_and(|p| self.takes_bracket(p)) {
                     (skipping, result_type) = (true, false);
                 }
-                let inner = if skipping {
+                if skipping {
                     self.skip_bracket(id)?;
-                    None
                 } else {
-                    self.scan_level(depth + 1, found)?
-                };
-                if found.call_reads + found.needs > reads_before {
-                    found.cuts.push(at);
+                    reads += self.scan_bracket()?;
                 }
                 let call_operand = callee.take();
                 after_call = call_operand == Some(false);
-                if call_operand == Some(true) {
-                    found.call_reads += 1;
-                }
+                reads += usize::from(call_operand == Some(true));
                 skipping |= std::mem::take(&mut params);
-                path = inner.filter(|_| id == types.open_ && !called);
-                lone &= prev.is_none() && path.is_some();
                 prev = Some(types.open_);
                 continue;
             }
             if skipping {
                 if id == types.arrow_ {
                     (skipping, result_type) = (false, true);
-                    (prev, path) = (Some(id), None);
+                    prev = Some(id);
                 }
                 continue;
             }
             if (id == types.fn_type || id == types.type_) && !types.reads_member(prev) {
-                // SAFETY: a resolved token's identity is a dyad from the store.
-                found.needs += usize::from(unsafe { self.needs_value(id) });
                 (params, skipping) = (id == types.fn_type, id == types.type_);
-                (prev, path, lone) = (Some(id), None, false);
-                continue;
-            }
-            // `logos file «…»` reads the file as Logos where it is written.
-            if id == types.logos
-                && !types.reads_member(prev)
-                && self.next_identity() == Some(types.file)
-            {
-                found.needs += 1;
-                (prev, path) = (Some(id), None);
+                prev = Some(id);
                 continue;
             }
             // A call that gives a `dyad`, read by an infix on either side or a `.` or `:` after it.
             if std::mem::take(&mut after_call)
                 && (self.is_value_infix(id) || types.reads_member(Some(id)))
             {
-                found.call_reads += 1;
+                reads += 1;
             }
             // SAFETY: a resolved token's identity is a dyad from the store.
             callee = (!types.reads_member(prev) && unsafe { self.gives_dyad(id) })
                 .then(|| prev.is_some_and(|p| self.is_value_infix(p)));
-            // SAFETY: a resolved token's identity and binding are dyads from the store, and so is
-            // what the path before the `.` reaches.
-            unsafe {
-                if prev == Some(types.dot_) {
-                    path = path.and_then(|owner| self.scanned_member(owner, at, r.matched));
-                    type_member = path.is_some_and(|member| self.returns_type(member.node));
-                    found.needs += usize::from(path.is_some_and(|m| self.scans_type_box(m)));
-                } else if types.reads_member(prev) {
-                    path = None;
-                } else {
-                    found.needs += usize::from(self.needs_value(id));
-                    if id != types.dot_ {
-                        path = Some(Scanned { node: id, root: r.binding });
-                        lone &= prev.is_none();
-                    }
-                }
-            }
             prev = Some(id);
         }
-    }
-
-    /// Whether the parse needs a value where `id` stands, outside a member read: a box read, a
-    /// call for a type, a constructor written in Logos and an import (›The pass runs only as far
-    /// as it must, in order, and never twice‹ [[R288]]).
-    ///
-    /// # Safety
-    /// `id` must be null or a resolved dyad from the store.
-    unsafe fn needs_value(&self, id: DyadPtr) -> bool {
-        self.is_box(id)
-            || self.returns_type(id)
-            || self.is_logos_ctor(id)
-            || id == self.types.import_
     }
 
     /// Whether `id`, after a type, reads that type: a value it takes, a `?`, or a `.` before a
@@ -679,8 +558,6 @@ impl<'a> Parser<'a> {
                 narrow_next: cx.narrow_next,
                 last_write: cx.last_write,
                 held: cx.held,
-                cuts: cx.cuts.clone(),
-                cuts_end: cx.cuts_end,
             },
         })
     }
@@ -745,8 +622,6 @@ impl<'a> Parser<'a> {
         cx.narrow_next = f.narrow_next;
         cx.last_write = f.last_write;
         cx.held = f.held;
-        cx.cuts = std::mem::take(&mut f.cuts);
-        cx.cuts_end = f.cuts_end;
         true
     }
 

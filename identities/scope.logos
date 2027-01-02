@@ -46,7 +46,7 @@ scope := pub type (
         line := parse_tape_view (lines, 0),
         here := try tape.tape@.position_after(tape.origin),
         try lines@.start(here),
-        try scope_opens(tape, address.as_dyad, here.text(), here.byte()),
+        scope_opens(tape, address.as_dyad, here.text(), here.byte()),
         defer scope_leaves(address.as_dyad),
         i := mut (lines@.first()),
         open := mut true,
@@ -85,7 +85,7 @@ scope := pub type (
                 )
             )
         ),
-        scope_ends(address.as_dyad),
+        try scope_ends(tape, address.as_dyad),
         try tape.tape@.set_parsed_at(tape.origin, true),
         try tape.tape@.read_on(tape.origin, try lines@.stop())
     ),
