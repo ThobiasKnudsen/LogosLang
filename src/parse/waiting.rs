@@ -1424,7 +1424,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The held line being parsed, `None` outside one.
-    fn held_line(&self) -> Option<&HeldLine> {
+    pub(super) fn held_line(&self) -> Option<&HeldLine> {
         // SAFETY: a held line lives as long as the store, and nothing writes one while it is
         // parsed (`Self::keep_as_held`).
         unsafe { self.cx.held_line.as_ref() }

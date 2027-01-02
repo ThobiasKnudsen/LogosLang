@@ -49,7 +49,8 @@ impl Drop for Lending<'_, '_> {
 
 #[cfg(test)]
 thread_local! {
-    /// How many lines around a point [`Parser::run_outer_lines`] went to, on this thread.
+    /// How many lines around a point [`Parser::run_outer_lines`] went to, on this thread, but for
+    /// those of a held line, which is parsed each time it runs.
     pub(crate) static LINES_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -120,7 +121,7 @@ impl<'a> Parser<'a> {
         let mut ran = Ok(Before::Ran);
         for line in &mut lines[from..] {
             #[cfg(test)]
-            LINES_RUN.set(LINES_RUN.get() + 1);
+            LINES_RUN.set(LINES_RUN.get() + usize::from(self.held_line().is_none()));
             ran = self.run_outer_line(line);
             line.ran = matches!(ran, Ok(Before::Ran));
             if !line.ran {

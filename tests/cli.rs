@@ -19425,7 +19425,7 @@ fn a_static_value_runs_as_a_line_that_holds_what_it_made() {
                mb := fn () -> bag ( print «mb», bag(4) ), h := fn () -> i32 ( print «h», 1 )";
     for (tail, want) in [
         ("p := static (mb()).n, print «p {p}»", "mb\nfreed 4\np 4"),
-        ("x := h() + ( p := static (mb()).n, p ), print «x {x}»", "mb\nh\nfreed 4\nx 5"),
+        ("x := h() + ( p := static (mb()).n, p ), print «x {x}»", "h\nmb\nfreed 4\nx 5"),
     ] {
         let src = format!("{bag}, {tail}");
         assert_eq!(line(&src), want, "{src}");
@@ -38092,11 +38092,16 @@ fn a_call_on_an_element_of_a_list_it_may_grow_is_refused() {
 #[test]
 fn a_receiver_is_found_after_its_arguments_on_every_tier() {
     const DEFS: &str = "p := fn (n := i32) -> i32 ( print «{n}», n ), \
-         r := type ( n := pub mut i32, up := static pub fn (k := i32) -> void ( n = n + k ) ), \
+         r := type ( n := pub mut i32, up := static pub fn (k := i32) -> void ( n = n + k ), \
+         get := static pub fn (k := i32) -> i32 ( n + k ) ), mk := fn () -> r ( print «5», r (1) ), \
          a := mut vec mut r [mut r (1), mut r (50)], q := fn () -> @ mut r ( print «7», &a[0] ), \
          i := mut i32 0, grows := fn () -> i32 ( for k in 0..50 ( a.append(mut r (9)) ), 1 )";
     for (body, printed, n) in [
         ("a[p(0)].up(p(2))", "0\n2\n", 350),
+        ("a[0].up(i32 2 + 1)", "", 450),
+        ("a[p(0)].up(1 + 1)", "0\n", 350),
+        ("print «{mk().get(1 + 1)}»", "5\n3\n", 150),
+        ("print «{mk().get(a[0].n)}»", "5\n2\n", 150),
         ("a[p(0)].up(p(2) + 1)", "0\n2\n", 450),
         ("q()@.up(p(2) + 1)", "7\n2\n", 450),
         ("a[i].up((i = 1, i32 2) + 1)", "", 450),

@@ -504,10 +504,10 @@ v := type ( n := pub i32, parse_rank := static pub 60, parse := static pub fn (t
 mark := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[1] = true, tape.remove(0) ) ), 2 mark + 3
 
 # An address the pass ran early for leads where the call it stands for does.
-/ may grow what holds the value `up` works on while it is in use
+/ `grows() + 1` may grow what holds the value `up` works on while it is in use
 s := type ( n := pub mut i32, up := static pub fn (k := i32) -> void ( n = n + k ) ), a := mut vec mut s [mut s (1)], grows := fn () -> i32 ( for k in 0..50 ( a.append(mut s (9)) ), 1 ), q := fn () -> @ mut s ( &a[0] ), q()@.up(grows() + 1)
 
-/ may grow what holds the value `set` works on while it is in use
+/ `set` ends a `dyad`, and the `free` of what that holds may grow what holds the value `set` works on while it is in use
 bag := type ( n := pub mut i32, free := static pub fn () -> void ( ) ), h := type hashmap i32 -> mut dyad, m := mut hashmap i32 -> mut dyad, m.set(1, dyad (bag (1))), ma := mut vec mut h [m], q := fn () -> @ mut h ( &ma[0] ), q()@.set(i32 0 + 1, dyad (i32 5))
 
 # Stand-in for #1293.
