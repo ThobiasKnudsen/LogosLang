@@ -10205,13 +10205,15 @@ fn turns_by_both(texts: &[String]) -> Vec<[(Vec<String>, usize); 2]> {
 fn the_driver_written_in_logos_gives_each_word_its_turn_in_order() {
     // Two words of one rank that group each their way, at two ranks, in every order.
     let words = ["+", "onto", "strict", "shy"];
-    let mut lines = vec![vec![]];
-    for from in [0, 1, 5] {
-        for line in lines[from..].to_vec() {
-            lines.extend(words.map(|word| [&line[..], &[word]].concat()));
-        }
+    let (mut lines, mut longest) = (vec![], vec![vec![]]);
+    for _ in 0..3 {
+        longest = longest
+            .iter()
+            .flat_map(|line: &Vec<_>| words.map(|word| [&line[..], &[word]].concat()))
+            .collect();
+        lines.extend(longest.clone());
     }
-    let mut texts: Vec<_> = lines[1..]
+    let mut texts: Vec<_> = lines
         .iter()
         .map(|line| line.iter().fold("1".to_string(), |text, word| format!("{text} {word} 2")))
         .collect();
