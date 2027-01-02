@@ -8688,7 +8688,8 @@ fn a_symbol_declared_in_a_bracket_lexes_again_only_the_tokens_it_cuts() {
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
 /// rank written in a bracket walked before makes `q` win over `q+` (›Every spelling has a
 /// `lex_rank`; rank first, then length‹ [[R253]]), so the `q+` deep in a nest there is lexed again
-/// shorter, and the nest is still walked once.
+/// shorter, and the nest is still walked once. The `+` in the line between them is a point, which
+/// runs the write before the nest is read.
 #[test]
 fn a_token_lexed_again_shorter_keeps_the_brackets_around_it() {
     let nest = |n: usize| format!("{}i32 ( q+2 ){}", "( ".repeat(n), " )".repeat(n));
@@ -8696,7 +8697,7 @@ fn a_token_lexed_again_shorter_keeps_the_brackets_around_it() {
     let tokens = 2;
     let [shallow, deep] = [50, 400].map(|n| {
         let src = format!(
-            "lex «q+» := type, q := i32 1, w := ( q.:lex_rank = 1, x := {}, x ), w",
+            "lex «q+» := type, q := i32 1, w := ( q.:lex_rank = 1, k := i32 1 + 1, x := {}, x ), w",
             nest(n)
         );
         on_work_stack(move || {
@@ -8946,6 +8947,8 @@ fn a_written_rank_cuts_the_brackets_paired_before_it() {
     let words = "q := i32 1, p := fn () -> i32 ( 2 )";
     let symbols = "lex «q)» := i32 7, lex «p(» := i32 5";
     let (up, back) = ("q.:lex_rank = 1, p.:lex_rank = 1", "q.:lex_rank = 0, p.:lex_rank = 0");
+    // `+` is a point, which runs the lines above it before the text below is read.
+    let point = "k := i32 1 + 1";
     let rows = [
         (format!("{ranked}, w := ( {words}, a := i32 ( q) + p( ), a ), w"), 3),
         (format!("{ranked}, f := fn () -> i32 ( {words}, ( q) + p( ) ), f()"), 3),
@@ -8958,7 +8961,7 @@ fn a_written_rank_cuts_the_brackets_paired_before_it() {
         ),
         (
             format!(
-                "lex «q)» := type, lex «p(» := type, {words}, {up}, \
+                "lex «q)» := type, lex «p(» := type, {words}, {up}, {point}, \
                  w := ( a := i32 ( q) + p( ), a ), w"
             ),
             3,
@@ -8966,7 +8969,7 @@ fn a_written_rank_cuts_the_brackets_paired_before_it() {
         (
             format!(
                 "lex «q)» := type, lex «p(» := type, {words}, \
-                 g := fn () -> void ( {up} ), g.compile(), g(), \
+                 g := fn () -> void ( {up} ), g.compile(), g(), {point}, \
                  w := ( a := i32 ( q) + p( ), a ), w"
             ),
             3,
@@ -8974,14 +8977,14 @@ fn a_written_rank_cuts_the_brackets_paired_before_it() {
         (
             format!(
                 "{symbols}, {words}, {up}, g := fn () -> void ( {back} ), g.compile(), \
-                 w := ( g(), v := ( a := i32 ( q) + p( ), a ), v ), w"
+                 w := ( g(), {point}, v := ( a := i32 ( q) + p( ), a ), v ), w"
             ),
             12,
         ),
         (
             format!(
                 "{symbols}, {words}, f := fn () -> void ( {up} ), f.compile(), f(), \
-                 w := ( {back}, v := ( a := i32 ( q) + p( ), a ), v ), w"
+                 w := ( {back}, {point}, v := ( a := i32 ( q) + p( ), a ), v ), w"
             ),
             12,
         ),
@@ -9432,7 +9435,8 @@ fn a_spelling_declared_again_cuts_by_its_own_rank() {
     let symbols = "lex «%)» := i32 7, lex «$(» := i32 5";
     let words = "lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 )";
     let up = "%.:lex_rank = 1, $.:lex_rank = 1";
-    let sum = "v := ( a := i32 ( %) + $( ), a ), v";
+    // `+` is a point, which runs the lines above it before the text below is read.
+    let sum = "k := i32 1 + 1, v := ( a := i32 ( %) + $( ), a ), v";
     let after = "y := i32 ( %) + $( ), w * 100 + y";
     let rows = [
         (format!("{symbols}, {words}, w := ( {words}, {sum} ), w"), 12),
@@ -10449,6 +10453,42 @@ fn a_point_runs_what_stands_left_of_it_on_every_line_around_it() {
             "7 2 3",
             "13 : i32",
         ),
+        // A receiver that is a place is found once its arguments have run, and only the indexes,
+        // the keys and the value its path starts from run before them (›A `static` function writes
+        // the value it is called on, and respects `mut`‹ [[R239]]).
+        (
+            "r := type ( n := pub mut i32, get := static pub fn (k := i32) -> i32 ( n + k ) ), \
+             mk := fn (k := i32) -> r ( print «{k}», r (k) ), mk(7).get(p(2) + 1)",
+            "7 2",
+            "10 : i32",
+        ),
+        ("UP a[p(0)].up(p(2) + 1), a[0].n * 100 + a[1].n", "0 2", "450 : i32"),
+        ("UP q()@.up(p(2) + 1), a[0].n * 100 + a[1].n", "7 2", "450 : i32"),
+        ("UP i := mut i32 0, a[i].up((i = 1, i32 2) + 1), a[0].n * 100 + a[1].n", "", "450 : i32"),
+        ("UP a[p(0)].up((a = vec mut r [r (20)], i32 2) + 1), a[0].n", "0", "23 : i32"),
+        (
+            "UP grows := fn () -> i32 ( for k in 0..50 ( a.append(mut r (9)) ), 1 ), \
+             a[0].up(grows() + 1), a[0].n",
+            "",
+            "3 : i32",
+        ),
+        (
+            "m := mut hashmap i32 -> i32, m.set(1, 7), \
+             maps := mut vec mut (hashmap i32 -> i32) [m], \
+             maps[p(0)].set(1, p(5) + 1), maps[0][1]",
+            "0 5",
+            "6 : i32",
+        ),
+        // What the line outside ran early is its own, whichever line inside ends first.
+        (
+            "bag := type ( n := pub mut i32, \
+                           free := static pub fn () -> void ( print «free {n}» ) ), \
+             mk := fn (n := i32) -> bag ( bag (n) ), \
+             k := fn (q := bag, n := i32) -> i32 ( q.n + n ), \
+             k(mk(4), (w := mut vec mut i32 [1], g(5) 6))",
+            "g5 free 4",
+            "10 : i32",
+        ),
         // A quote's later parts stand right of a bracket in it, and wait for it.
         ("print «{p(1)} {(x = p(2), g(3) 5 + x)} {p(4)}»", "1 2 g3 4 1 7 4", "nothing"),
         (
@@ -10457,7 +10497,14 @@ fn a_point_runs_what_stands_left_of_it_on_every_line_around_it() {
             "nothing",
         ),
     ];
-    let programs = RUNS.iter().map(|&(program, ..)| format!("{NAMES}{program}")).collect();
+    const UP: &str = "r := type ( n := pub mut i32, \
+                      up := static pub fn (k := i32) -> void ( n = n + k ) ), \
+                      a := mut vec mut r [mut r (1), mut r (50)], \
+                      q := fn () -> @ mut r ( print «7», &a[0] ),";
+    let programs = RUNS
+        .iter()
+        .map(|&(program, ..)| format!("{NAMES}{}", program.replacen("UP", UP, 1)))
+        .collect();
     let mut expected = RUNS.iter();
     over_identities(programs, move |program, both| {
         let (_, prints, gives) = expected.next().unwrap();

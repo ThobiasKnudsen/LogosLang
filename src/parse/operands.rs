@@ -274,6 +274,10 @@ pub(super) enum Standing {
     /// A node that runs, or a bracket's scope, which runs its lines: it runs first, and what it
     /// makes is its line's.
     Runs,
+    /// A place the word after it goes on along a path from: what stands in the path as an index or
+    /// a key, or the value it starts from, runs first, and the place is found once the line runs
+    /// (›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]).
+    Path,
 }
 
 /// Whether a value of type `ty` has an end of its own kept where it lives, which a read hands on
@@ -1438,6 +1442,10 @@ impl<'a> Parser<'a> {
         self.drain_to(depth)?;
         for (handle, from, _, what) in standing {
             let cell = *tape.cell_of(handle);
+            if what == Standing::Path {
+                self.run_path(tape, handle, from, depth)?;
+                continue;
+            }
             let node = self.as_use(cell)?;
             // A `dyad` name's read gives the node it holds, which is no run of it.
             let value = match self.held_read(cell)? {
@@ -1460,6 +1468,36 @@ impl<'a> Parser<'a> {
         }
         self.line_ran_to(tape, at);
         Ok(Before::Ran)
+    }
+
+    /// What the path of the cell `handle` names, written at `at`, runs ahead of its place runs
+    /// ([`Standing::Path`]), each part once.
+    fn run_path(
+        &mut self,
+        tape: &mut ParsingTape,
+        handle: usize,
+        at: usize,
+        depth: usize,
+    ) -> Result<(), ParseError> {
+        use crate::identities::read::{ahead_of, on_path, path_over};
+        let node = tape.cell_of(handle).value(self.types);
+        let mut ran = Vec::new();
+        // SAFETY: a constructed cell holds a reduced dyad this parser built into its store, and so
+        // does each node of its path.
+        unsafe {
+            let node = on_path(self.rt.store, self.types, node).map_err(ParseError::Run)?;
+            for part in ahead_of(self.types, node).into_iter().flatten() {
+                if self.standing(&Cell::built(part), None, None, false).is_some() {
+                    ran.push((part, self.run_early(depth, at, part)?));
+                }
+            }
+            let over = path_over(self.rt.store, self.types, node, &ran).map_err(ParseError::Run)?;
+            if over != node {
+                tape.path_ran(self.types, handle, over);
+            }
+        }
+        self.ran_through(tape, handle, depth);
+        Ok(())
     }
 
     /// The spans of the cells on `tape` before `at` that hold a group, each up to where the next
@@ -1487,7 +1525,7 @@ impl<'a> Parser<'a> {
     ) -> bool {
         let types = self.types;
         let item = |group: bool, what: Option<Standing>| {
-            (group, what.is_some(), what == Some(Standing::Runs))
+            (group, what.is_some(), matches!(what, Some(Standing::Runs | Standing::Path)))
         };
         let mut stretch = Beside::default();
         let mut line = Beside::default();
@@ -1613,6 +1651,21 @@ impl<'a> Parser<'a> {
         // SAFETY: `node` is a node from the store or a binding dyad.
         if unsafe { crate::identities::ran::stands_ran(types, node) } {
             return None;
+        }
+        let goes_on = |(n, _): (DyadPtr, usize)| n == types.open_sq_ || types.reads_member(Some(n));
+        if cell.constructed && next.is_some_and(goes_on) {
+            use crate::identities::read::{ahead_of, place_of, Place};
+            // SAFETY: `node` is a reduced dyad from the store, and so are the nodes of its path.
+            unsafe {
+                if matches!(place_of(types, node), Some(Place::Call(_))) {
+                    return Some(Standing::Path);
+                }
+                if let Some(ahead) = ahead_of(types, node) {
+                    let runs = |n| self.standing(&Cell::built(n), None, None, false).is_some();
+                    let runs = ahead.into_iter().any(runs);
+                    return (runs || !self.reads_a_place(node)).then_some(Standing::Path);
+                }
+            }
         }
         if self.reads_a_place(node) {
             // SAFETY: `node` reads a place, a binding dyad or a node from the store.
@@ -1776,14 +1829,17 @@ impl<'a> Parser<'a> {
         use crate::identities::{ran, read};
         let types = self.types;
         let mark = self.rt.line_mark();
-        let open = &mut self.cx.open[depth];
+        // What the run leaves standing is noted in the innermost scope, which may stand inside the
+        // line it is run for.
+        let innermost = self.cx.open.len() - 1;
+        let open = &mut self.cx.open[innermost];
         let from = open.stood.len();
         let outer = std::mem::replace(&mut open.stood_from, from);
         let plan = makes(types, node, true);
         self.rt.push_plan(&plan);
         let value = run(self);
         self.rt.pop_plan();
-        self.cx.open[depth].stood_from = outer;
+        self.cx.open[innermost].stood_from = outer;
         let value = match value {
             Ok(value) => value,
             Err(fault) => {
@@ -1804,7 +1860,8 @@ impl<'a> Parser<'a> {
                 stood
             })
             .collect();
-        self.cx.open[depth].stood.splice(from..from, made);
+        let left = self.cx.open[innermost].stood.split_off(from);
+        self.cx.open[depth].stood.extend(made.into_iter().chain(left));
         Ok(value)
     }
 

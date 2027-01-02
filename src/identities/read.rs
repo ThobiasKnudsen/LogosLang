@@ -1347,7 +1347,7 @@ unsafe fn walk(
         UNHELD_STEPS.with(|n| n.set(n.get() + 1));
         let step = match step {
             Step::Node(at) => Step::Node(place_stood_for(types, at, stood)),
-            Step::Pointee(_) => step,
+            Step::Pointee(at) => Step::Pointee(place_stood_for(types, at, stood)),
         };
         // The end of a value held by its address, or of a union that owns, ends the memory of each
         // part of it, whatever that part owns. Any other record keeps a part that owns nothing.
@@ -1627,6 +1627,59 @@ pub(crate) unsafe fn path_of(
     Some(Path { ahead, once: once.map(|(at, from, above)| (at, from..all - above)) })
 }
 
+/// The nodes [`path_of`] runs for the place `node`, in the order they run, each argument of a finder
+/// but its receiver on its own.
+///
+/// # Safety
+/// As [`path_of`].
+pub(crate) unsafe fn ahead_of(types: &Core, node: DyadPtr) -> Option<Vec<DyadPtr>> {
+    let mut nodes = Vec::new();
+    for step in path_of(types, node, |_| false, |_| false)?.ahead {
+        match step {
+            Ahead::Value(node) => nodes.push(node),
+            Ahead::Arguments { call, finder } => {
+                let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
+                nodes.extend(&args[usize::from(super::is_receiver(finder, 0))..]);
+            }
+        }
+    }
+    Some(nodes)
+}
+
+/// The path `node` with each node of `ran` as what stands for it once it ran, over its own nodes
+/// elsewhere.
+///
+/// # Safety
+/// As [`path_of`]; `ran` must pair nodes [`ahead_of`] gave with reduced dyads of their types.
+pub(crate) unsafe fn path_over(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+    ran: &[(DyadPtr, DyadPtr)],
+) -> Result<DyadPtr, RunError> {
+    let stood = |node| ran.iter().find(|&&(of, _)| of == node).map(|&(_, stood)| stood);
+    let at = super::scope::value_node(types, node);
+    if let Some(stood) = stood(node).or_else(|| stood(at)) {
+        return Ok(stood);
+    }
+    let next = goes_on(types, at).next(at);
+    let Some((layout, mut words)) = super::place::words_of(types, at) else { return Ok(node) };
+    let mut changed = false;
+    for word in &mut words {
+        let over = match stood(*word) {
+            Some(stood) => stood,
+            None if Some(*word) == next => path_over(store, types, *word, ran)?,
+            None => *word,
+        };
+        changed |= over != *word;
+        *word = over;
+    }
+    if !changed {
+        return Ok(node);
+    }
+    super::place::rebuild(store, types, at, layout, &words)
+}
+
 /// Whether the call `call` of `finder` hands it, besides the value it is called on, what may hold
 /// an address, which it may then give again whatever moved: anything but a number or a text.
 ///
@@ -1674,6 +1727,13 @@ pub(crate) unsafe fn addresses_kept(
                 }
             }
             Goes::Value if super::numtype::is_pointer_type(output_type(types, at)) => kept.push(at),
+            // An address the pass ran early for, which stands as what the run gave.
+            Goes::Place
+                if place_by(types, at, |_| None).is_none()
+                    && super::numtype::is_pointer_type(output_type(types, at)) =>
+            {
+                kept.push(at);
+            }
             Goes::Finds(_) if asks => {
                 asks = may_hold(ends, types, at).is_none_or(|holders| holders.kept_in_call);
                 if asks {
@@ -1752,6 +1812,22 @@ enum Goes {
     Place,
 }
 
+impl Goes {
+    /// The node the path goes on in from `at`; `None` where it starts there.
+    ///
+    /// # Safety
+    /// `self` must be how the path goes on from `at`.
+    unsafe fn next(self, at: DyadPtr) -> Option<DyadPtr> {
+        match self {
+            Goes::In(node) | Goes::By(node, _) => Some(node),
+            Goes::Finds(finder) => {
+                super::is_receiver(finder, 0).then(|| *(dyad::value(at) as *const DyadPtr))
+            }
+            Goes::Value | Goes::Place => None,
+        }
+    }
+}
+
 /// The nodes the path `node` goes through, from the place it gives to where it starts, each with
 /// how it goes on.
 ///
@@ -1762,13 +1838,7 @@ unsafe fn path(types: &Core, node: DyadPtr) -> impl Iterator<Item = (DyadPtr, Go
     std::iter::from_fn(move || {
         let at = super::scope::value_node(types, next.take()?);
         let goes = goes_on(types, at);
-        next = match goes {
-            Goes::In(node) | Goes::By(node, _) => Some(node),
-            Goes::Finds(finder) => {
-                super::is_receiver(finder, 0).then(|| *(dyad::value(at) as *const DyadPtr))
-            }
-            Goes::Value | Goes::Place => None,
-        };
+        next = goes.next(at);
         Some((at, goes))
     })
 }
