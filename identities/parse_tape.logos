@@ -20,7 +20,7 @@ _void_address := pub type ( row := offset 0 pub mut @_void_row, as_dyad := offse
 # What a word that cannot be read is, a name `&` takes the address of: stand-in for #1281.
 _unreadable := type error,
 
-# The dyads of `,`, `)`, `(`, `&` and `:=`: each is `&lex «,»[0]` and its like, stand-in for #975.
+# The dyads of `,`, `)`, `(`, `&` and `.`: each is `&lex «,»[0]` and its like, stand-in for #975.
 _text_number := extern «logos_text_number» fn (text := string) -> u32,
 _first_word := extern «logos_lex_next» fn (text := u32, byte := @mut u32, end := @dyad) -> @dyad,
 _word := fn (text := string) -> @dyad (
@@ -31,12 +31,11 @@ COMMA := pub (_word(«,»)),
 CLOSER := pub (_word(«)»)),
 OPENER := pub (_word(«(»)),
 ADDRESS := pub (_word(«&»)),
-DECLARE := pub (_word(«:=»)),
+DOT := pub (_word(«.»)),
 
 # The scope Rust keeps beside each one identities/scope.logos reads, whose lines it runs before a word needs what they
-# give: that scope opens, has finished a line, `&void` where nothing is left of it, has read its last one, and is left,
-# by an error too.
-scope_opens := pub extern «logos_scope_opens» fn (scope := @dyad, text := u32, byte := u32) -> void,
+# give: that scope opens (`scope_opens`), has finished a line, `&void` where nothing is left of it, has read its last
+# one, and is left, by an error too.
 scope_line := pub extern «logos_scope_line» fn (line := @dyad) -> void,
 scope_ends := pub extern «logos_scope_ends» fn (scope := @dyad) -> void,
 scope_leaves := pub extern «logos_scope_leaves» fn (scope := @dyad) -> void,
@@ -67,6 +66,8 @@ parse_tape := pub type (
     edits := pub mut u64 0,
     # The first place on the line that was written since the driver put its own here: a word there may have its turn.
     changed := pub mut i32 0,
+    # The last such place.
+    changed_to := pub mut i32 0,
     # What stands on the line before this place has run where a word needed what it gives, until a word there is written.
     ran := pub mut i32 0,
     _nothing := static fn () -> void! ( ),
@@ -119,6 +120,7 @@ parse_tape := pub type (
     _edited := static fn (idx := i32) -> void (
         edits = edits + 1,
         if idx < changed ( changed = idx ),
+        if idx > changed_to ( changed_to = idx ),
         if idx < ran ( ran = idx )
     ),
 
@@ -748,6 +750,19 @@ _stands := type (
     parsed := pub mut u32
 ),
 _next_stands := extern «logos_stands» fn (stands := @mut _stands) -> void,
+# Rust has run what stands before the place `ran`, and `count` words of the line stand for something else since.
+_left_has_run := fn (lines := @mut parse_tape, ran := i32, count := u64) -> void! (
+    if count > 0 (
+        stands := mut _stands (&void, 0, 0),
+        for i in 0..count (
+            _next_stands(&stands),
+            try lines@.set_dyad_at(stands.place, stands.node),
+            try lines@.set_parsed_at(stands.place, stands.parsed == 1)
+        )
+    ),
+    # Kept, so no later word asks the line again for what has run.
+    lines@.ran = ran
+),
 # The word before `place`, which goes there, for Rust, which asks only where the words on the left run first. Past the
 # first one it gives a dyad of type `void`.
 _word_before := fn (lines := @mut parse_tape, place := @mut i32) -> @dyad (
@@ -762,8 +777,18 @@ _read_after := fn (lines := @mut parse_tape, idx := i32) -> i32 (
     if (lines@.ends_line_at(next)) ( return parse_tape.VOID_INDEX ),
     return next
 ),
+_scope_opens := extern «logos_scope_opens» fn (
+    scope := @dyad, text := u32, byte := u32, lines := @mut parse_tape, place := i32, ran := @mut i32
+) -> u64,
+# `scope`, at the origin of `tape`, starts to read the text `text` at `byte`. What stands left of it runs first where a
+# word inside it needs a value.
+scope_opens := pub fn (tape := parse_tape_view, scope := @dyad, text := u32, byte := u32) -> void! (
+    ran := mut (tape.tape@.ran),
+    count := _scope_opens(scope, text, byte, tape.tape, tape.origin, &ran),
+    try _left_has_run(tape.tape, ran, count)
+),
 # The `parse` every word built in Rust shares, until it is written in Logos: Rust runs its own on a tape that holds this
-# one word and its neighbours, and says what became of it. Only here is this tape written.
+# one word and its neighbours, and says what became of it, which is written on this tape here.
 parse_in_rust := fn (tape := parse_tape_view) -> void! (
     lines := tape.tape,
     word := lines@.get(tape.origin, 0),
@@ -783,16 +808,7 @@ parse_in_rust := fn (tape := parse_tape_view) -> void! (
         beside.byte = i64 (here.byte())
     ),
     _parse_word(word, &beside),
-    if beside.others > 0 (
-        stands := mut _stands (word, 0, 0),
-        for i in 0..beside.others (
-            _next_stands(&stands),
-            try lines@.set_dyad_at(stands.place, stands.node),
-            try lines@.set_parsed_at(stands.place, stands.parsed == 1)
-        )
-    ),
-    # Kept, so no later word asks the line again for what has run.
-    lines@.ran = beside.ran,
+    try _left_has_run(lines, beside.ran, beside.others),
     for i in 0..beside.took_right ( try lines@.remove(lines@.index_of(tape.origin, 1)) ),
     for i in 0..beside.took_left ( try lines@.remove(lines@.index_of(tape.origin, -1)) ),
     if reads_on (

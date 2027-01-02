@@ -10461,6 +10461,141 @@ fn the_driver_written_in_logos_builds_what_the_rust_one_builds() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// identities/scope.logos, printing the place of each word as it has its turn and a line for each place its
+/// walks look at: with the walk of the file, then with that of tests/fixtures/whole_line_walk.logos, which
+/// looks at the whole line for each turn.
+fn traced_scopes() -> [String; 2] {
+    let scope = include_str!("../../identities/scope.logos");
+    let (before, walk) = scope.split_once("    # The word from `start` up to `end` whose").unwrap();
+    let before = ["k", "turn"].iter().fold(before.to_string(), |before, place| {
+        let turn = format!("word := parse_tape_view (lines, {place}),");
+        assert_eq!(before.matches(&turn).count(), 1, "{turn}");
+        before.replace(&turn, &format!("print «{place} {{{place}}}»,\n{turn}"))
+    });
+    [&format!("#{walk}"), include_str!("../../tests/fixtures/whole_line_walk.logos")].map(|walk| {
+        let looks = ["if not (tape@.is_parsed_at(k))", "next := tape@.index_of(k, 1),"];
+        let walk = looks.iter().fold(walk.to_string(), |walk, look| {
+            assert_eq!(walk.matches(look).count(), 1, "{look}");
+            walk.replace(look, &format!("print «look»,\n{look}"))
+        });
+        // The words of tests/fixtures/stretch_words.logos call both from outside.
+        ["_build_to_end", "unparsed_highest_rank"].iter().fold(
+            format!("{before}{walk}"),
+            |scope, name| {
+                let declared = format!("{name} := static ");
+                assert_eq!(scope.matches(&declared).count(), 1, "{name}");
+                scope.replace(&declared, &format!("{declared}pub "))
+            },
+        )
+    })
+}
+
+/// The places whose words have their turn in each of `texts`, the refusal that ends them last, and how
+/// many places were looked at for them, by the two of [`traced_scopes`] over the test's words.
+fn turns_by_both(texts: &[String]) -> Vec<[(Vec<String>, usize); 2]> {
+    let [file, whole] = traced_scopes().map(|scope| {
+        let scope = scope.lines().filter(|line| !line.starts_with("import "));
+        let mut lines = vec![scope.collect::<Vec<_>>().join("\n"), driver_words()];
+        lines.push(include_str!("../../tests/fixtures/stretch_words.logos").to_string());
+        lines.extend(texts.iter().map(|text| format!("try read(«open {text})»)")));
+        let files = tape_files(
+            "lexed := pub fn (text := string) -> @dyad (\n    \
+                byte := mut u32 0,\n    \
+                return lex_next(text_number(text), &byte, &void)\n\
+             )",
+        );
+        in_one_session(files, lines, 3, |_: &mut (), _, n, p| {
+            print::PRINTED.set(Some(Vec::new()));
+            let given = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
+            let printed = String::from_utf8(print::PRINTED.take().expect("set above")).unwrap();
+            let refusal = given.err().map(|e| match e {
+                ParseError::Run(e) => crate::report::run_message(&e),
+                e => crate::report::parse_message(&e),
+            });
+            assert!(n >= 3 || refusal.is_none(), "{refusal:?}");
+            let (looks, turns): (Vec<_>, Vec<_>) =
+                printed.lines().partition(|&line| line == "look");
+            Ok((turns.into_iter().map(String::from).chain(refusal).collect(), looks.len()))
+        })
+    });
+    let both = file.into_iter().zip(whole);
+    both.map(|(file, whole)| [file.unwrap(), whole.unwrap()]).collect()
+}
+
+/// Each word has its turn where a look at the whole line would give it: the highest `parse_rank` first, and
+/// associativity breaks ties (›The driver lexes a segment whole and builds it highest `parse_rank` first‹
+/// [[R169]]), whatever a `parse` writes on the way.
+#[test]
+fn the_driver_written_in_logos_gives_each_word_its_turn_in_order() {
+    // Two words of one rank that group each their way, at two ranks, in every order.
+    let words = ["+", "onto", "strict", "shy"];
+    let (mut lines, mut longest) = (vec![], vec![vec![]]);
+    for _ in 0..3 {
+        longest = longest
+            .iter()
+            .flat_map(|line: &Vec<_>| words.map(|word| [&line[..], &[word]].concat()))
+            .collect();
+        lines.extend(longest.clone());
+    }
+    let mut texts: Vec<_> = lines
+        .iter()
+        .map(|line| line.iter().fold("1".to_string(), |text, word| format!("{text} {word} 2")))
+        .collect();
+    let written = [
+        "1 + 2 by 3 + 4 by 5",
+        "1 by 2 by 3 ^ 4",
+        "1 soon 2 by 3 soon 4 lays 5 + 6",
+        "1 + gone gone + 2",
+        "1 + 2 lays shy + 3",
+        "1 + 2, 3 onto 4 by 5, 6 ^ 7 ^ 8",
+        "pass by + 3 onto 4",
+        "1 + pass 5mango + 2",
+        "1 + stuck 2 + 3",
+        "neg 1 + neg 2 by 3",
+        "(shy) (shy) (shy) 1",
+        "1 + 2 + (by) (shy) 3 * 4",
+        "1 + open 2 + 3 onto 4) * 5 onto 6",
+        // A turn that builds a stretch of its own, two deep, beside words whose turns go on after it.
+        "1 by 2 by 3 drives 4 + 5 by 6",
+        "1 by 2 drives 3 + 4 drives 5 by 6 onto 7",
+        "1 drives 2 by 3 drives pass 5mango",
+        "1 by 2 + 3 finishes 4 by 5 drives 6 + 7",
+        "1 + finishes 2 finishes 3 ^ 4 + 5",
+        // A word that comes before all that wait, written far from the one whose turn it is.
+        "after_all 1 + 2 + 3",
+        "1 by 2 drives before_all 3 + 4",
+        "1 by 2 by 3 drives 4 before_all 5 + 6 drives 7 + 8",
+    ];
+    texts.extend(written.map(String::from));
+    let given = turns_by_both(&texts);
+    let wrong: Vec<_> =
+        (texts.iter().zip(&given)).filter(|(_, [file, whole])| file.0 != whole.0).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What the turns of a line cost is in step with its words (›Reading a program takes time in step
+/// with its size; no walk runs once per path‹ [[R170]]), and a look at the whole line for each is not.
+#[test]
+fn the_driver_written_in_logos_looks_at_each_word_a_bounded_number_of_times() {
+    let lines: [(&str, &dyn Fn(usize) -> String); 7] = [
+        ("one rank", &|n| format!("1{}", " + 1".repeat(n))),
+        ("two ranks", &|n| format!("1{}", " * 2 + 3".repeat(n / 2))),
+        ("groups right", &|n| format!("1{}", " ^ 2".repeat(n))),
+        ("both groupings", &|n| format!("1{}", " + 2 onto 3".repeat(n / 2))),
+        ("brackets that wake", &|n| format!("{}1", "(shy) ".repeat(n))),
+        ("a lower word put in each time", &|n| format!("1{}", " by 2".repeat(n))),
+        ("a higher word put in each time", &|n| "rises ".repeat(n)),
+    ];
+    let texts: Vec<_> = lines.iter().flat_map(|(_, line)| [line(10), line(20)]).collect();
+    let given = turns_by_both(&texts);
+    for ((name, _), at) in lines.iter().zip(given.as_chunks::<2>().0) {
+        let [[small, small_whole], [large, large_whole]] = at;
+        assert!(small.0.len() >= 10 && large.0.len() >= 20, "{name}: {large:?}");
+        assert!(2 * large.1 < 5 * small.1, "{name}: {} looks, then {}", small.1, large.1);
+        assert!(large_whole.1 > 3 * small_whole.1, "{name}: {} {}", small_whole.1, large_whole.1);
+    }
+}
+
 /// The two functions the lexer is reached by from a file the start reads.
 const LEXER: &str = "text_number := pub extern «logos_text_number» fn (text := string) -> u32,\n\
     lex_next := pub extern «logos_lex_next» fn (text := u32, byte := @mut u32, end := @dyad) -> @dyad";
@@ -10519,10 +10654,14 @@ struct BothRuns {
     given: [Result<String, String>; 2],
     /// What it printed, in order, the `free` of what it made included.
     printed: [String; 2],
+    /// Of each line its scope holds, whether it is a comment.
+    comments: [Vec<bool>; 2],
     /// How many of the program's words identities/scope.logos read itself, and how many it holds.
     words: (usize, usize),
     /// The words whose `parse`, still Rust's, read on in the program, and how many words each read.
     read_by: Vec<(String, usize)>,
+    /// How many words Rust looked at ahead of identities/scope.logos, for the points in brackets.
+    scanned: usize,
 }
 
 /// How many words `text` holds, a quote and a number each being one.
@@ -10570,6 +10709,7 @@ fn run_by_both(
                     .with_places(std::mem::take(&mut places))
                     .with_lower(&core.lower);
             let given = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
+            let mut comments = Vec::new();
             // SAFETY: the scope read last is a block of the pass that has just run.
             let given = given.and_then(|last| unsafe {
                 let last = if by_logos {
@@ -10582,6 +10722,9 @@ fn run_by_both(
                 } else {
                     last
                 };
+                let block = last.map(|(node, _)| node).filter(|&d| dyad::ty(d) == core.scope);
+                let lines = block.and_then(|block| scope::exprs_of(block)).unwrap_or_default();
+                comments.extend(lines.iter().map(|&d| numtype::is_comment_type(dyad::ty(d))));
                 match last.filter(|&(node, _)| read::gives_value(&core, node).unwrap_or(false)) {
                     Some((node, bits)) => {
                         let ty = type_name(&core, read::output_type(&core, node));
@@ -10615,22 +10758,28 @@ fn run_by_both(
             }
             let words = store.listed.last().map_or(0, crate::parse::ListedText::words_read);
             let printed = print::PRINTED.take().expect("set above");
-            (given, String::from_utf8(printed).expect("a program prints text"), words)
+            (given, String::from_utf8(printed).expect("a program prints text"), comments, words)
         };
         for line in &session {
             run(line, false, true).0.unwrap();
         }
         for program in programs {
             let rust_text = program.replace("open ", "(");
-            let (by_rust, rust_printed, _) = run(&format!("({rust_text})"), false, false);
+            let (by_rust, rust_printed, rust_comments, _) =
+                run(&format!("({rust_text})"), false, false);
             let text = format!("open {program})");
-            let (by_logos, logos_printed, read) = run(&format!("try read(«{text}»)"), true, false);
+            crate::parse::WORDS_SCANNED.set(0);
+            let (by_logos, logos_printed, logos_comments, read) =
+                run(&format!("try read(«{text}»)"), true, false);
+            let scanned = crate::parse::WORDS_SCANNED.get();
             let read_by = crate::parse::READ_BY.take().into_iter();
             let both = BothRuns {
                 given: [by_rust, by_logos],
                 printed: [rust_printed, logos_printed],
+                comments: [rust_comments, logos_comments],
                 words: (read, words_of(&text)),
                 read_by: read_by.map(|(word, read)| (word, words_of(&read))).collect(),
+                scanned,
             };
             each(&program, &both);
         }
@@ -10687,6 +10836,54 @@ fn the_driver_written_in_logos_runs_the_words_built_in_rust() {
     });
 }
 
+/// Scopes inside each other are looked through once for a point where the parse needs a value, not
+/// once from each scope around it (›Reading a program takes time in step with its size; no walk runs
+/// once per path‹ [[R170]]).
+#[test]
+fn scopes_inside_each_other_are_looked_through_once() {
+    const DEPTHS: [usize; 2] = [3, 12];
+    let nested = |n: usize| format!("x := i32 1, {}x{}", "x + open ".repeat(n), ")".repeat(n));
+    let (mut scanned, mut depths) = (Vec::new(), DEPTHS.into_iter());
+    over_identities(DEPTHS.map(nested).to_vec(), move |program, both| {
+        let depth = depths.next().unwrap();
+        assert_eq!(both.given[1], Ok(format!("{} : i32", depth + 1)), "{program}");
+        scanned.push(both.scanned);
+        if let [few, many] = scanned[..] {
+            // Each scope more is `x`, `+`, `open` and `)`.
+            assert_eq!(many - few, 4 * (DEPTHS[1] - DEPTHS[0]), "{scanned:?}");
+        }
+    });
+}
+
+/// A comment is a line of the scope it stands in, before the line it leads and after any other
+/// (›A scope's `dyads` fill as its lines complete, and hold everything‹ [[R272]]).
+#[test]
+fn a_comment_is_the_same_line_of_its_scope_by_both_parsers() {
+    const LINES: &[(&str, &[bool])] = &[
+        ("# a\n5 # b\n", &[true, false, true]),
+        ("# a\nx := i32 5, # b\nx + # c\n1 # d\n", &[true, false, true, false, true, true]),
+        // A word in Logos reads another text on the way: its comment is no line of this scope.
+        (
+            "w := type (\n    \
+                 parse_rank := static pub f64 90,\n    \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(0) ),\n    \
+                 parse_on := static pub fn (tape := parse_tape_view) -> void! (\n        \
+                     if (lexed(«# b») != &void) ( try tape.tape@.remove(tape.origin) )\n    \
+                 )\n\
+             ),\nw 5 # a\n",
+            &[false, false, true],
+        ),
+    ];
+    let programs = LINES.iter().map(|&(program, _)| program.to_string()).collect();
+    let mut expected = LINES.iter();
+    over_identities(programs, move |program, both| {
+        let (_, lines) = expected.next().unwrap();
+        for by in &both.comments {
+            assert_eq!(by, lines, "{program}: {:?}", both.given);
+        }
+    });
+}
+
 /// The programs of tests/fixtures/both_parsers.txt, each by both parsers.
 #[test]
 fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
@@ -10695,7 +10892,7 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
     for line in include_str!("../../tests/fixtures/both_parsers.txt").lines() {
         match line.split_at_checked(1) {
             None | Some(("#", _)) => {}
-            Some((kind @ ("=" | "~" | "!" | "/"), error)) => group = (kind, error.trim()),
+            Some((kind @ ("=" | "~" | "!" | "/" | "?"), says)) => group = (kind, says.trim()),
             Some(_) => expected.push((line, group)),
         }
     }
@@ -10703,13 +10900,14 @@ fn the_driver_written_in_logos_gives_what_the_rust_one_gives() {
     let (mut expected, mut wrong) = (expected.into_iter(), Vec::new());
     let mut left = expected.len();
     over_identities(programs, move |program, both| {
-        let BothRuns { given: [rust, logos], printed, words, read_by } = both;
-        let (_, (kind, error)) = expected.next().unwrap();
+        let BothRuns { given: [rust, logos], printed, words, read_by, .. } = both;
+        let (_, (kind, says)) = expected.next().unwrap();
         let as_expected = match kind {
             "=" => rust == logos && printed[0] == printed[1],
             "~" => rust.is_ok() && logos.is_ok(),
+            "?" => [rust, logos].iter().any(|given| given.as_deref() != Ok(says)),
             _ => {
-                rust.is_ok() == (kind == "!") && logos.as_ref().is_err_and(|e| e.starts_with(error))
+                rust.is_ok() == (kind == "!") && logos.as_ref().is_err_and(|e| e.starts_with(says))
             }
         };
         if !as_expected {
