@@ -287,13 +287,7 @@ impl<'a> Parser<'a> {
                     };
                     return holds.map(i64::from).map_err(refused);
                 }
-                LogosStep::RunBy(d) => {
-                    let by = match p.logos_texts.is_empty() {
-                        true => Ok(p.run_by(d)),
-                        false => p.in_text(|p, _| Ok(p.run_by(d))),
-                    };
-                    return by.map(|by| by as i64).map_err(refused);
-                }
+                LogosStep::RunBy(d) => return Ok(p.run_by(d) as i64),
                 LogosStep::BracketWakes(d) => {
                     let value = p.in_text(|p, text| Ok(p.bracket_wakes(text, d)));
                     return value.map(|value| value as i64).map_err(refused);
@@ -367,7 +361,6 @@ impl<'a> Parser<'a> {
         on_line: &mut (*mut (), i32, i32),
     ) -> Result<(), ParseError> {
         let mut tape = ParsingTape::new();
-        tape.origin = Some(self.cx.origin.clone());
         tape.push(opener);
         let word = WordOnLine::new(*on_line, Vec::new(), 0);
         let word =
@@ -522,12 +515,7 @@ impl<'a> Parser<'a> {
     unsafe fn run_by(&self, d: DyadPtr) -> DyadPtr {
         let id = self.word_identity(d);
         // SAFETY: the caller's contract.
-        unsafe {
-            if self.identity_head(id).is_some() || self.ctor_of(id).is_none() {
-                return d;
-            }
-            self.awake_type(id).or_else(|| self.signature_of(id)).unwrap_or(d)
-        }
+        self.awake_type(id).or_else(|| unsafe { self.signature_of(id) }).unwrap_or(d)
     }
 
     /// The value of `d`, a bracket nothing took, unbuilt again where it wakes a `parse`, as the end
@@ -578,9 +566,8 @@ impl<'a> Parser<'a> {
         let (lefts, rights) = (near(&beside.left), near(&beside.right));
         let reads_on = usize::try_from(beside.byte).ok();
 
-        let own = self.own_word(text, word, id, reads_on.filter(|_| rights == 0))?;
+        let own = self.own_word(text, word, id)?;
         let mut tape = ParsingTape::new();
-        tape.origin = Some(self.cx.origin.clone());
         let (mut given_left, mut at) = (Vec::new(), own.start);
         for &d in &beside.left[..lefts] {
             // SAFETY: the caller's contract.
@@ -674,15 +661,12 @@ impl<'a> Parser<'a> {
         let listed = self.listed(&text.words);
         let before = listed.last_before(text.checked + 1);
         let words: Vec<Cell> = listed.between(text.checked, usize::MAX).collect();
-        let Some(last) = words.last() else { return Ok(()) };
-        text.checked = last.end();
-        let at = self.cx.pos;
+        text.checked = words.last().map_or(text.checked, Cell::end);
         let mut before = before;
         for cell in words {
             self.cx.pos = cell.end();
             self.word_lexed(cell, before.replace(cell), None)?;
         }
-        self.cx.pos = at;
         Ok(())
     }
 
@@ -807,14 +791,13 @@ impl<'a> Parser<'a> {
         self.cx.pos = at;
     }
 
-    /// The cell of `word`, whose turn it is: the one that ends at `ends` where that is known, else
-    /// the one of its identity `id` whose turn comes next on the line.
+    /// The cell of `word`, whose turn it is: the one of its identity `id` whose turn comes next on
+    /// the line.
     fn own_word(
         &mut self,
         text: &mut LogosText<'a>,
         word: DyadPtr,
         id: DyadPtr,
-        ends: Option<usize>,
     ) -> Result<Cell, ParseError> {
         let listed = self.listed(&text.words);
         let same = |cell: &Cell| cell.node() == word;
@@ -824,7 +807,7 @@ impl<'a> Parser<'a> {
         let mut words = listed.between(turn.0, turn.1);
         let found = if from_right { words.rfind(same) } else { words.find(same) };
         let Some(cell) = found else {
-            let at = ends.unwrap_or(open.line.from);
+            let at = open.line.from;
             if let Some(built) = text.words.built(word, |cell| cell.start.checked_sub(at)) {
                 return Ok(built.cell);
             }
