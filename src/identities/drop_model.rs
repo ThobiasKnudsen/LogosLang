@@ -2489,13 +2489,16 @@ impl Ends {
 
 /// [`Ends`] of the paths of one value, apart by what each gives. A path that gives a `dyad` beside
 /// one of a known type is read at that type, a copy where it must be ([`settle`]), so it says
-/// nothing of who owns the value.
+/// nothing of who owns the value, unless that type is a pointer's, which says itself whether it
+/// owns: no copy stands in for a pointer a path borrows.
 struct PathEnds {
-    /// Whether a path gives a value of a known type, and how those end.
+    /// Whether a path gives a value of a known type, whether one of those is a pointer, and how
+    /// they end.
     typed: bool,
+    pointer: bool,
     known: Ends,
     /// The paths that give a `dyad` whose node's type is known, and those where only the run
-    /// knows it.
+    /// knows it, read at a known type or not.
     boxed: Ends,
     at_run: Ends,
 }
@@ -2503,16 +2506,17 @@ struct PathEnds {
 impl PathEnds {
     const NONE: Self = PathEnds {
         typed: false,
+        pointer: false,
         known: Ends::Neither,
         boxed: Ends::Neither,
         at_run: Ends::Neither,
     };
 
     fn all(&self) -> Ends {
-        if self.typed {
-            self.known
-        } else {
-            self.boxed.with(self.at_run)
+        match (self.typed, self.pointer) {
+            (true, true) => self.known.with(self.at_run),
+            (true, false) => self.known,
+            (false, _) => self.boxed.with(self.at_run),
         }
     }
 
@@ -2545,6 +2549,11 @@ impl PathEnds {
         }
         if super::dyad_place::read_at_run(types, d) {
             self.typed = true;
+            if numtype::is_pointer_type(super::read::output_type(types, d)) {
+                self.pointer = true;
+                let ends = if marked_own(d) { Ends::Made } else { Ends::Borrowed };
+                self.at_run = self.at_run.with(ends);
+            }
             return;
         }
         if let Some(copied) = super::copy::copied(types, d) {
@@ -2566,7 +2575,7 @@ impl PathEnds {
         let t = super::read::output_type(types, node);
         // An error is no value of the result's: a `T!` hands on its `value`, made or borrowed as a
         // `T` is.
-        if t.is_null() || t == types.void_ || super::error::is_value(types, t) {
+        if t == types.void_ || super::error::is_value(types, t) {
             return;
         }
         let of = super::union::fallible_members(types, t)
@@ -2580,6 +2589,7 @@ impl PathEnds {
         };
         if t != types.dyad_ {
             self.typed = true;
+            self.pointer |= numtype::is_pointer_type(of);
             self.known = self.known.with(ends);
         } else if super::dyad_place::known_only_at_run(types, node) {
             self.at_run = self.at_run.with(ends);
@@ -2723,14 +2733,15 @@ pub(crate) unsafe fn hands_on_held(types: &Core, node: DyadPtr) -> bool {
 /// `dyad`, or a `dyad` that stands for a node of such a type. Whether they agree is then known
 /// only when that type is (›A type known only when the program runs still works; what needs it is
 /// parsed when its line runs‹ [[R377]]). An arm that leaves gives no value there. Where another
-/// path's type is known, the ones known only at run are read at that type, and nothing waits.
+/// path's type is known, the ones known only at run are read at that type, and nothing waits, unless
+/// that type is a pointer's ([`PathEnds`]).
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn ends_differ_at_run(types: &Core, node: DyadPtr) -> bool {
     let mut ends = PathEnds::NONE;
     ends.add(types, node, true);
-    !ends.typed && ends.boxed != Ends::Differ && ends.all() == Ends::Differ
+    ends.known != Ends::Differ && ends.boxed != Ends::Differ && ends.all() == Ends::Differ
 }
 
 /// Whether a value of type `t` has an end beyond its bytes, as [`teardown_of_type`] reads the

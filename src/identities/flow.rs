@@ -330,8 +330,15 @@ pub(crate) unsafe fn land_parts(
     if !passes_value(types, value) {
         return Ok(());
     }
-    let (_, Some(ValueRead { ty, unlanded: true, .. })) = given_read(types, value)? else {
+    let (_, Some(ValueRead { ty, ends, unlanded: true })) = given_read(types, value)? else {
         return Ok(());
+    };
+    // Beside a pointer a part borrows, another may borrow any: who owns it says nothing there.
+    let ty = if ends == Ends::Borrowed && numtype::is_pointer_type(ty) {
+        super::pointer::make_pointer_type(store, types, numtype::gated_pointee_of(ty))
+            .map_err(ParseError::Run)?
+    } else {
+        ty
     };
     let mut at = value;
     rewrite_given(types, &mut at, &mut |part| dyad_place::read_exactly(store, types, part, ty))?;
@@ -631,7 +638,7 @@ pub(crate) unsafe fn line_type(types: &Core, node: DyadPtr) -> DyadPtr {
         return read::output_type(types, node);
     }
     match given_read(types, node) {
-        Ok((_, Some(value))) => value.settled().map_or(types.void_, |t| super::gate::under(t)),
+        Ok((_, Some(value))) => super::gate::under(value.ty),
         _ => types.void_,
     }
 }

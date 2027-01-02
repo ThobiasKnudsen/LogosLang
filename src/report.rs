@@ -1477,6 +1477,11 @@ fn work_stack() -> String {
 pub fn compile_message(e: &CompileError) -> String {
     match e {
         CompileError::NotLowerable(_) => "this cannot be compiled yet".into(),
+        CompileError::TypeAtRun => {
+            "this cannot be compiled yet: what a `dyad` holds is read here, and its type is known \
+             only when the program runs, so the function stays interpreted"
+                .into()
+        }
         CompileError::ParsedAtRun => {
             "a line of this function is parsed only when it runs, since a type it needs is known \
              only then, and compiled code cannot parse: the function stays interpreted"

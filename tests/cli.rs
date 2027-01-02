@@ -9529,7 +9529,10 @@ fn a_line_that_reads_a_dyad_name_in_a_body_is_parsed_when_it_runs() {
              f(i64 2)",
             "this gives nothing, and a value is needed here",
         ),
-        ("f := fn (a := dyad) -> i64 ( a ), f.compile(), f(i64 42)", "cannot be compiled yet"),
+        (
+            "f := fn (a := dyad) -> i64 ( a ), f.compile(), f(i64 42)",
+            "cannot be compiled yet: what a `dyad` holds",
+        ),
     ] {
         let out = logos().arg(src).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -43792,6 +43795,39 @@ fn a_part_known_only_at_run_that_owns_memory_is_freed_once() {
     let cases: Vec<(String, &str)> = cases.iter().map(|(s, w)| (s.clone(), &**w)).collect();
     assert_runs_on_any_heap(&cases);
 
+    // A block may give its value in more than one waiting line, and a write takes its copy.
+    let lines = format!(
+        "{bag}, f := fn (d := dyad, n := i32) -> void ( \
+         x := ( if n == 1 ( d ), if n == 2 ( bag(3) ), bag(4) ), print «{{x.n}}» ), \
+         f(bag(1), 1), f(bag(1), 2), f(bag(1), 0)"
+    );
+    let write = format!(
+        "{bag}, f := fn (d := dyad, n := i32) -> void ( \
+         x := mut bag(9), x = if n == 0 ( d ) else ( bag(3) ), print «{{x.n}}» ), \
+         f(bag(1), 0), f(bag(1), 1)"
+    );
+    assert_runs_on_any_heap(&[
+        (lines, &printed("1|free 1|free 1|3|free 3|free 1|4|free 4|free 1")),
+        (write, &printed("free 9|1|free 1|free 1|free 9|3|free 3|free 1")),
+    ]);
+
+    // Two parts the parse knows decide it before the run does: a line reached by path is lent.
+    let (code, stdout, stderr) = run_line(&format!(
+        "{bag}, s := i32 5, f := fn (n := i32, d := dyad) -> void ( \
+         x := if n == 0 ( d ) else if n == 1 ( s.:start ) else ( dyad (bag(3)) ), \
+         print «got {{n}}» ), f(0, bag(5))"
+    ));
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    assert!(stderr.contains("make a value in every arm, or borrow in every arm"), "{stderr}");
+
+    // An arm that leaves with a part hands it on as the last line does.
+    let leaves = format!(
+        "{bag}, t := mut type bag, f := fn (n := i32, d := dyad) -> dyad ( \
+         if n == 0 ( return d ) else ( t (3) ) ), \
+         x := f(0, bag(5)), y := f(1, bag(5)), print «end»"
+    );
+    assert_runs_on_any_heap(&[(leaves, &printed("free 5|free 5|end|free 3|free 5"))]);
+
     // The value an arm made is freed where it is refused.
     let (code, stdout, stderr) = run_line(&format!(
         "{bag}, bog := type ( n := pub i64 ?, \
@@ -43801,6 +43837,90 @@ fn a_part_known_only_at_run_that_owns_memory_is_freed_once() {
          f(false), f(true)"
     ));
     assert_eq!((code, stdout), (Some(1), printed("3|free 3|free bog 2")), "{stderr}");
+}
+
+/// Beside an arm that makes an owning pointer, one known only at run says itself whether it owns:
+/// the one that runs hands on what it made, and one that only lends is refused where the value is
+/// taken, so each block is freed once (›Three fail-closed ownership rules, and `-> own @T`‹
+/// [[R62]]).
+#[test]
+fn a_pointer_known_only_at_run_beside_a_made_one_has_one_owner() {
+    let mk = "mk := fn (n := i64) -> own @i64 ( (alloc 1 of i64 n).value )";
+    let arms = [
+        "if n == 2 ( q ) else ( mk(n) )",
+        "if n != 2 ( mk(n) ) else ( q )",
+        "if n == 2 ( q ) else if n == 3 ( mk(3) ) else ( mk(n) )",
+    ];
+    let taken = |body: &str, calls: &str| {
+        format!("{mk}, h := fn (n := i64, q := dyad) -> own @i64 ( {body} ), {calls}")
+    };
+    let bodies: Vec<String> =
+        arms.iter().flat_map(|a| [(*a).to_owned(), format!("return {a}")]).collect();
+    let mut cases = Vec::new();
+    for body in &bodies {
+        for (y, given, held) in [("mut i64 4", "&y", "y"), ("mk(4)", "y", "y@")] {
+            let calls = format!(
+                "y := {y}, w := h(1, {given}), v := h(3, {given}), print «{{w@}} {{v@}} {{{held}}}»"
+            );
+            cases.push((taken(body, &calls), printed("1 3 4")));
+        }
+    }
+    // A name holds a lent pointer as well as a made one.
+    for arm in arms {
+        cases.push((
+            format!(
+                "{mk}, h := fn (n := i64, q := dyad) -> void ( w := {arm}, print «{{w@}}» ), \
+                 y := mut i64 4, z := mk(5), h(1, &y), h(2, &y), h(2, z), h(2, mk(6)), \
+                 print «{{z@}}»"
+            ),
+            printed("1|4|5|6|5"),
+        ));
+    }
+    cases.push((
+        format!(
+            "{mk}, k := mk(9), h := fn (n := i64, q := dyad) -> void ( \
+             w := if n == 2 ( q ) else ( k ), print «{{w@}}» ), \
+             y := i64 4, h(1, &y), h(2, &y), print «{{k@}}»"
+        ),
+        printed("9|4|9"),
+    ));
+    let cases: Vec<(String, &str)> = cases.iter().map(|(s, w)| (s.clone(), &**w)).collect();
+    assert_runs_on_any_heap(&cases);
+
+    for body in &bodies {
+        for call in
+            ["y := mut i64 4, w := h(2, &y)", "y := mk(4), w := h(2, y)", "w := h(2, mk(4))"]
+        {
+            let (code, stdout, stderr) = run_line(&taken(body, &format!("{call}, print «{{w@}}»")));
+            assert_eq!((code, &*stdout), (Some(1), ""), "{body}, {call}: {stderr}");
+            assert!(
+                stderr.contains("run error: this place owns what it holds"),
+                "{body}, {call}: {stderr}"
+            );
+        }
+    }
+    // A block's lines are no arms of an `if` that may wait whole, and nothing ends what an
+    // argument's arm makes.
+    let argument = format!(
+        "{mk}, g := fn (p := @i64) -> void ( print «{{p@}}» ), \
+         h := fn (n := i64, q := dyad) -> void ( g({}) ), y := mut i64 4, h(1, &y)",
+        arms[0]
+    );
+    for src in [taken("if n == 2 ( q ), mk(n)", "w := h(1, mk(4))"), argument] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(
+            stderr.contains("make a value in every arm, or borrow in every arm"),
+            "{src}: {stderr}"
+        );
+    }
+    // `mut` under a pointer is part of its type, and the error says it.
+    let (code, stdout, stderr) = run_line(
+        "y := mut i32 5, z := i32 6, f := fn (n := i32, q := dyad) -> void ( \
+         w := if n == 2 ( q ) else ( &z ), print «{w@}» ), f(1, &y), f(2, &y)",
+    );
+    assert_eq!((code, stdout), (Some(1), printed("6")), "{stderr}");
+    assert!(stderr.contains("`@mut i32` here and `@i32` in another"), "{stderr}");
 }
 
 /// Such a part may be read through the address of a name that holds a `dyad`: what the name holds

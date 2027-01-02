@@ -34,8 +34,9 @@ pub struct DyadPlaceIds {
     pub new_node: DyadPtr,
     pub new_node_leaf: DyadPtr,
     /// `[value, into, own, lossy, exact, op, output_type]`: the value of type `into` read out of the
-    /// node `value` gives; `own` is non-null where `value` is made there, and the read moves the
-    /// value out and frees that node unless the line holds it; `lossy` is non-null where the node
+    /// node `value` gives; `own` is `own` where `value` is made there, and the read moves the
+    /// value out and frees that node unless the line holds it, and `into` where another owns the
+    /// node and the value is taken, which the run refuses; `lossy` is non-null where the node
     /// lands in `into` as in `into lossy (…)`; `exact` is non-null where a node of another type is
     /// refused, not converted ([`read_exactly`]).
     pub read: DyadPtr,
@@ -1112,6 +1113,8 @@ struct ReadMarks {
     /// The node is made there: the value moves out of it, and the read frees it unless the line
     /// holds it.
     own: bool,
+    /// Whoever takes the value owns it ([`take_read`]), and the node is another's.
+    taken: bool,
     lossy: bool,
     /// A node of another type is refused.
     exact: bool,
@@ -1119,10 +1122,32 @@ struct ReadMarks {
 
 /// # Safety
 /// `node` must be a node from [`build_read`].
-unsafe fn read_marks(node: DyadPtr) -> ReadMarks {
+unsafe fn read_marks(types: &Core, node: DyadPtr) -> ReadMarks {
     let p = dyad::value(node) as *const DyadPtr;
     let marked = |slot: usize| !(*p.add(slot)).is_null();
-    ReadMarks { own: marked(2), lossy: marked(3), exact: marked(4) }
+    let own = *p.add(OWN) == types.own_;
+    ReadMarks { own, taken: marked(OWN) && !own, lossy: marked(3), exact: marked(4) }
+}
+
+/// The slot of a read's `own` mark: `own` where the node is made there, the type read where its
+/// value is only taken ([`take_read`]).
+const OWN: usize = 2;
+
+/// Where `node` reads an owning pointer out of a `dyad` whose node only the run knows, for whoever
+/// takes it to own: the value moves out, or the run refuses a node that only lends it, since no
+/// copy stands in for a pointer (›Three fail-closed ownership rules, and `-> own @T`‹ [[R62]]).
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store that nothing has run.
+pub(super) unsafe fn take_read(types: &Core, node: DyadPtr) {
+    if !read_at_run(types, node) {
+        return;
+    }
+    let (_, into) = parts(node);
+    let mark = (dyad::value(node) as *mut DyadPtr).add(OWN);
+    if (*mark).is_null() && super::drop_model::owning_pointee(into).is_some() {
+        *mark = into;
+    }
 }
 
 /// Whether `node` reads a `dyad` whose node only the run knows. That node may be a name that
@@ -1384,7 +1409,7 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `read_through`; a `dyad` value is a node's address or 0.
     unsafe {
         let (value, into) = parts(node);
-        let marks = read_marks(node);
+        let marks = read_marks(rt.types(), node);
         let own = marks.own && !rt.planned(value);
         let held = rt.run(value)? as usize as DyadPtr;
         if held.is_null() {
@@ -1392,6 +1417,9 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         }
         let by = given_by(rt.types(), value);
         let read = read_held(rt, (held, by), into, ReadMarks { own, ..marks });
+        if marks.taken {
+            return read.and(Err(RunError::Parse(Box::new(ParseError::NonOwningIntoOwning))));
+        }
         if !own {
             return read;
         }
@@ -1475,10 +1503,14 @@ fn lower_read(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         if made_type(lw.types(), value) != Some(into) {
             // A value that cannot be compiled says why itself, one parsed only when it runs too.
             lw.lower(value)?;
-            return Err(CompileError::NotLowerable(node));
+            return Err(if read_at_run(lw.types(), node) {
+                CompileError::TypeAtRun
+            } else {
+                CompileError::NotLowerable(node)
+            });
         }
         let carry = carry_of(lw.types(), into).ok_or(CompileError::NotLowerable(node))?;
-        let own = read_marks(node).own && !lw.planned(value);
+        let own = read_marks(lw.types(), node).own && !lw.planned(value);
         let held = lw.lower(value)?;
         lw.guard_non_null(held, handed_type(carry), |lw| {
             let mut read = lower_load(lw, carry, held, PAYLOAD_OFFSET);

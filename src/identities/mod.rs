@@ -1555,10 +1555,10 @@ unsafe fn type_name(types: &Core, node: DyadPtr) -> String {
     }
 }
 
-/// A type as an error message names it: a pointer type as it is written, `@` before its
-/// pointee, and `string` and `regex` by name, which the echo leaves to the type's `print` slot
-/// (›A value is shown as the text its type's `print` slot gives back‹ [[R305]]); any other type as
-/// [`type_name`] spells it.
+/// A type as an error message names it: a pointer type as it is written, `@` or `own @` before its
+/// pointee with the pointee's gates, and `string` and `regex` by name, which the echo leaves to the
+/// type's `print` slot (›A value is shown as the text its type's `print` slot gives back‹
+/// [[R305]]); any other type as [`type_name`] spells it.
 ///
 /// # Safety
 /// `node` must be a type identity.
@@ -1567,7 +1567,8 @@ pub(crate) unsafe fn message_type_name(types: &Core, node: DyadPtr) -> String {
         return format!("{words} {}", message_type_name(types, gate::under(node)));
     }
     if numtype::is_pointer_type(node) {
-        return format!("@{}", message_type_name(types, numtype::pointee_of(node)));
+        let own = if drop_model::owning_pointee(node).is_some() { "own " } else { "" };
+        return format!("{own}@{}", message_type_name(types, numtype::gated_pointee_of(node)));
     }
     // These two by name: stand-in for #588.
     if node == types.string_ {
@@ -1866,6 +1867,7 @@ pub(crate) unsafe fn land_given(
     ty: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
     let landed = land_held(store, types, value, ty, dyad_place::Holder::Owner)?;
+    dyad_place::take_read(types, landed);
     if read::output_type(types, value) != types.dyad_ || numtype::is_pointer_type(ty) {
         return Ok(landed);
     }
