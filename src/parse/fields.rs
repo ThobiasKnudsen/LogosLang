@@ -466,6 +466,9 @@ impl<'a> Parser<'a> {
                     self.check_receiver_write(left, member)?;
                     let output = crate::identities::read::output_type(types, value);
                     let writes = fn_receiver(f) & RECEIVER_WRITES != 0 || self.is_unfinished(f);
+                    if writes {
+                        crate::identities::slots::writes_into(types, value);
+                    }
                     if writes && crate::identities::this::receives_block(types, value) {
                         let block =
                             crate::identities::this::build_block(self.rt.store, types, value);

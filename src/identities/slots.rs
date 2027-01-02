@@ -170,7 +170,19 @@ pub(crate) unsafe fn fails_within(types: &Core, node: DyadPtr) -> bool {
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn writes_along(types: &Core, node: DyadPtr) -> Vec<DyadPtr> {
+    if let Some(from) = read_from(types, node) {
+        writes_into(types, from);
+    }
     set_along(types, node, Access::Write)
+}
+
+/// Makes each field read on the path to the place `node` reaches, `node` too, one that a write
+/// goes through ([`super::this::write_through`]).
+///
+/// # Safety
+/// As [`writes_along`].
+pub(crate) unsafe fn writes_into(types: &Core, node: DyadPtr) {
+    walk_along(types, node, &mut |at| super::this::write_through(types, at));
 }
 
 /// Makes each slot step on the path to the place `node` reaches run no slot: the place is taken,

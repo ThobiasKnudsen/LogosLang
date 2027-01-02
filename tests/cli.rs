@@ -29033,7 +29033,9 @@ fn a_fields_default_runs_once_for_each_value_made_with_it() {
                 t := type ( x := pub i32 g() ), u := type ( y := pub t, z := pub i32 1 ), \
                 ts := type ( x := pub i32 (s + 1) ), \
                 tb := type ( x := pub ( b := mut i32 a[1], b = b * 2, b + 0 ) ), \
-                to := type ( x := pub offset 64 i32 g(), y := pub offset 0 i32 1 )";
+                to := type ( x := pub offset 64 i32 g(), y := pub offset 0 i32 1 ), \
+                tf := type ( x := pub i32 (( q := mut i32 5, f := fn () -> i32 ( s = 2, q ), f() )) ), \
+                uf := type ( z := pub i32 (( k := tf, k.x )) )";
     assert_runs_in_every_scope(
         defs,
         &[
@@ -29045,6 +29047,9 @@ fn a_fields_default_runs_once_for_each_value_made_with_it() {
             ("v := ts, s = 9, z := ts, print «{v.x} {z.x}»", "8 10"),
             ("v := tb, print «{v.x}»", "12"),
             ("v := to, z := to, print «{v.x} {v.y} {z.x}»", "g|g|3 1 3"),
+            // A function the default declares reads a name of the default and writes one outside.
+            ("v := tf, print «{v.x} {s}»", "5 2"),
+            ("v := uf, print «{v.z} {s}»", "5 2"),
         ],
     );
 }
@@ -29359,6 +29364,68 @@ fn a_default_that_owns_is_refused_where_each_read_would_make_it_again() {
             "6",
         ),
     ]);
+}
+
+/// ›A field is filled at run, per evaluation; its type decides how the operand is used‹ [[R193]]: a
+/// field of a type with a `parse` of its own holds what its type says, so a write into a part of it
+/// writes into the value its default gives, which runs once for that, and a read writes nothing.
+#[test]
+fn a_write_into_a_part_of_a_field_keeps_the_rest_of_its_default() {
+    let parse =
+        "parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )";
+    let defs = format!(
+        "pr := type ( n := pub mut i32, m := pub mut i32, \
+         set := static pub fn () -> void ( n = n + 5 ), get := static pub fn () -> i32 ( n ) ), \
+         mk := fn () -> pr ( print «made», pr (1, 2) ), t := type ( p := pub mut mk(), {parse} ), \
+         two := type ( q := pub mut pr, k := pub mut i32 ), \
+         tw := type ( p := pub mut two (pr (1, 2), 3), {parse} ), \
+         un := type union ( b := mut i64, i := mut i32 ), pu := type ( u := pub mut un, m := pub mut i32 ), \
+         mu := fn () -> pu ( x := mut pu, x.u.i = 3, x.m = 4, x ), tu := type ( p := pub mut mu(), {parse} ), \
+         reads := fn (x := t) -> i32 ( x.p.n ), writes := fn (x := mut t) -> void ( x.p.n = 5 )"
+    );
+    assert_runs_in_every_scope(
+        &defs,
+        &[
+            (
+                "v := mut t, print «{v.p.n}», v.p.n = 5, print «{v.p.n} {v.p.m}», print «{v.p.n}»",
+                "made|1|made|5 2|5",
+            ),
+            ("v := mut t, v.p.n = 5, v.p.m = 6, v.p.n = 7, print «{v.p.n} {v.p.m}»", "made|7 6"),
+            (
+                "v := mut t, w := mut t, v.p.n = 5, print «{v.p.n}», print «{w.p.n}»",
+                "made|5|made|1",
+            ),
+            ("v := mut t, v.p.set(), v.p.set(), print «{v.p.n} {v.p.m}»", "made|11 2"),
+            ("v := mut t, writes(v), print «{v.p.n} {v.p.m}»", "made|5 2"),
+            (
+                "for i in 0..2 ( v := mut t, v.p.n = i, print «{v.p.n} {v.p.m}» )",
+                "made|0 2|made|1 2",
+            ),
+            ("v := mut tw, v.p.q.n = 5, print «{v.p.q.n} {v.p.q.m} {v.p.k}»", "5 2 3"),
+            ("v := mut tw, v.p.q = pr (7, 8), print «{v.p.q.n} {v.p.q.m} {v.p.k}»", "7 8 3"),
+            ("v := mut tu, v.p.u.i = 7, print «{v.p.u.i} {v.p.m}»", "7 4"),
+            // A read runs the default again, and leaves the field as it is.
+            ("v := mut t, print «{v.p.get()}», print «{v.p.get()}»", "made|1|made|1"),
+            ("v := mut t, print «{reads(v)}», print «{reads(v)}»", "made|1|made|1"),
+            ("v := mut t, k := mut i32 0, if k == 1 ( v.p.n = 5 ), print «{v.p.n}»", "made|1"),
+        ],
+    );
+    assert_runs_uncompiled(
+        &defs,
+        &[("v := mut t, v.p = pr (3, 4), v.p.n = 5, print «{v.p.n} {v.p.m}»", "5 4")],
+    );
+    // What the default's own code owns, and what a plain record's field holds, ends once.
+    assert_bodies_run_on_any_heap(
+        &format!(
+            "{PRINTING_BAG}, pr := type ( n := pub mut i32, m := pub mut i32 ), \
+             t := type ( p := pub mut (( b := mut bag (3), pr (b.n, 2) )), {parse} ), \
+             w := type ( b := pub mut bag (1), free := static pub fn () -> void ( b.free() ) )"
+        ),
+        &[
+            (true, "v := mut t, v.p.n = 5, print «{v.p.n} {v.p.m}»", "freed 3\n5 2\n"),
+            (true, "v := mut w, v.b.n = 5, print «{v.b.n}»", "5\nfreed 5\n"),
+        ],
+    );
 }
 
 /// ›Inside a type body, where a field starts is its `offset N` relation, counted in bits: `a :=
@@ -29848,6 +29915,10 @@ fn a_default_takes_the_type_written_first_on_its_line() {
         assert_runs_in_every_scope(&t, &[("v := t (4), print «{v.x} {t.size_bytes}»", "4 4")]);
     }
     // The type a `dyad` holds is the field's own where the line names it before the value.
+    assert_runs_in_every_scope(
+        "d := mut dyad (7), t := type ( x := pub d:type 4 )",
+        &[("v := t, print «{v.x}»", "4")],
+    );
     for (default, want) in [
         ("d:type 5", "5 5"),
         ("mut d:type n", "2 4"),

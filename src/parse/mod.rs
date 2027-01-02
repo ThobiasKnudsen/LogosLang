@@ -54,7 +54,7 @@ pub(crate) use mint_key::{can_change, holds_no_address, same_whenever_run, SameR
 pub use operands::PlaceFunctions;
 pub(crate) use operands::TapeRead;
 #[cfg(test)]
-pub(crate) use operands::GROUP_WALKS;
+pub(crate) use operands::{GROUP_WALKS, NAMES_CHECKED};
 pub use quotes::*;
 pub use scopes::*;
 pub use tape::*;

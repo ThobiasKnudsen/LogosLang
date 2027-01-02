@@ -42,6 +42,8 @@ pub struct ThisIds {
     /// The mark a field read carries when the type's own `parse` built it: the constructor's
     /// fill of its fresh node, which needs no `mut`.
     pub fill: DyadPtr,
+    /// The mark one carries that a write goes through, into a part of the field's value.
+    pub part: DyadPtr,
     /// A write there: `[value, k, v, type, owner, binding, op]`, a node of `type` holding v's
     /// value.
     pub store: DyadPtr,
@@ -105,10 +107,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
         run_load,
     );
     cx.lower.insert(load, lower_load);
-    let fill = {
+    let mark = |cx: &mut Cx| {
         let record = meta::token_record(cx, meta::prec::INERT, crate::parse::Assoc::Left, &[]);
         cx.store.alloc_head(cx.type_, record)
     };
+    let (fill, part) = (mark(cx), mark(cx));
     let (store, store_leaf) =
         op(cx, &["value", "k", "v", "type", "owner", "binding", "op"], &["value", "v"], run_store);
     cx.lower.insert(store, lower_store);
@@ -157,6 +160,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
         load,
         load_leaf,
         fill,
+        part,
         store,
         store_leaf,
         copy,
@@ -357,6 +361,21 @@ pub(crate) unsafe fn reads_into(types: &Core, node: DyadPtr) -> Option<DyadPtr> 
 pub(crate) unsafe fn is_fill(types: &Core, read: DyadPtr) -> bool {
     let ops = dyad::value(read) as *const DyadPtr;
     *ops.add(if dyad::ty(read) == types.this.slot { 3 } else { 4 }) == types.this.fill
+}
+
+/// Makes `read`, where it is a field read, one that a write goes through into a part of the
+/// field's value, so a field that still holds its default takes the default's value first
+/// ([`load`]).
+///
+/// # Safety
+/// `read` must be a reduced dyad from the store, built for this write alone.
+pub(super) unsafe fn write_through(types: &Core, read: DyadPtr) {
+    if dyad::ty(read) == types.this.load {
+        let mark = (dyad::value(read) as *mut DyadPtr).add(4);
+        if (*mark).is_null() {
+            *mark = types.this.part;
+        }
+    }
 }
 
 /// Whether the read is of a line's side, which a parse fills naming no field's binding; its
@@ -1249,11 +1268,27 @@ unsafe fn load(rt: &mut Runtime, node: DyadPtr, this: DyadPtr) -> Result<i64, Ru
     let carry = carry_of(rt.types(), ty).ok_or(RunError::NoLayout(ty))?;
     match field_at(rt, this, ops, *ops.add(5), *ops.add(3))? {
         Field::Bytes(addr, ..) => Ok(super::assign::load(carry, addr)),
-        // The field's default, where the slot still holds it, runs for this read.
-        Field::Slot(slot, k) => rt.while_running(std::ptr::null_mut(), node, |rt| {
-            read_slot(rt, slot, k, ty, carry, is_fill(rt.types(), node))
-        }),
+        Field::Slot(slot, k) => {
+            // The field's default, where the slot still holds it, runs for this read.
+            let given = rt.while_running(std::ptr::null_mut(), node, |rt| {
+                read_slot(rt, slot, k, ty, carry, is_fill(rt.types(), node))
+            })?;
+            let in_part = *ops.add(4) == rt.types().this.part && matches!(carry, Carry::Bytes(_));
+            if !in_part || *slot != default_of(dyad::ty(node_of_slot(slot, k)), k) {
+                return Ok(given);
+            }
+            *slot = holding(rt.store(), ty, carry, given);
+            Ok(dyad::value(*slot) as i64)
+        }
     }
+}
+
+/// The default the field `k` of `t` declares, null for none.
+///
+/// # Safety
+/// `t` must be a record type from the store with more than `k` fields.
+unsafe fn default_of(t: DyadPtr, k: usize) -> DyadPtr {
+    super::hole::default_in(super::array::items(meta::record_fields_of(t))[k])
 }
 
 /// What the field `k` of `this` gives, of type `ty`, `this` a value of a record that is no plain
