@@ -30,7 +30,6 @@ turns := pub type (
     none := static pub fn () -> turns ( return turns (0, left, parse_tape.VOID_INDEX, parse_tape.VOID_INDEX) ),
     is_none := static pub fn () -> bool ( return first == parse_tape.VOID_INDEX ),
     comes_before := static pub fn (other := turns) -> bool (
-        if is_none() ( return false ),
         if (other.is_none()) or rank > other.rank ( return true ),
         return rank == other.rank and side == right and other.side == left
     )
@@ -160,13 +159,15 @@ scope := pub type (
     # It goes on from the last turn: only where that wrote can a word stand that is not known of.
     unparsed_highest_rank := static fn (tape:=parse_tape_view, start:=i32, end:=i32, walk:=@mut turns_walk) -> i32! (
         lines := tape.tape,
+        # `link` may have moved a word, and its places then no longer stand in the order of the line.
+        if lines@.multiple_links ( walk@.now = turns.none(), walk@.wakes = false ),
         now := walk@.now,
         begins := (now.is_none()) and not walk@.wakes,
         from := if begins or lines@.changed < start ( start ) else ( lines@.changed ),
-        to := if begins ( end ) else ( lines@.changed_to ),
+        to := lines@.changed_to,
         best := mut (turns.none()),
         k := mut from,
-        while k != end and k <= to (
+        while k != end and (begins or k <= to) (
             try _look_at(lines, k, &best),
             k = lines@.index_of(k, 1)
         ),
@@ -178,7 +179,7 @@ scope := pub type (
                     k = lines@.index_of(k, -1)
                 )
             ) else (
-                while (now.comes_before(best)) and k != end and k <= now.last (
+                while (now.comes_before(best)) and k <= now.last (
                     try _look_at(lines, k, &best),
                     k = lines@.index_of(k, 1)
                 )
@@ -196,7 +197,7 @@ scope := pub type (
         ) else (
             k = if best.side == right ( best.last ) else ( best.first ),
             # One that a `parse` put there comes before those whose turns go on, which wait.
-            if walk@.wakes or ((best.comes_before(now)) and not begins) ( return k ),
+            if (best.comes_before(now)) and not begins ( return k ),
             if not begins (
                 if now.first < best.first ( best.first = now.first ),
                 if now.last > best.last ( best.last = now.last )

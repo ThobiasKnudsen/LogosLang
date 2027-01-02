@@ -35,29 +35,77 @@ finishes := type (
         end := try scope._build_to_end(tape.tape)
     )
 ),
-# Puts `look`, which comes before every word that waits, in the place `at`.
-puts_look := fn (tape := parse_tape_view, at := i32) -> void! (
-    try tape.tape@.set_dyad_at(at, lexed(«look»)),
+# Puts `word`, which then waits for its turn, in the place `at`, and has the word that does so finished.
+puts := fn (tape := parse_tape_view, at := i32, word := string) -> void! (
+    try tape.tape@.set_dyad_at(at, lexed(word)),
     try tape.tape@.set_parsed_at(at, false),
     try tape.tape@.set_parsed_at(tape.origin, true)
 ),
-# Does so in the line's first place, left of any stretch it stands in.
+last_place := fn (tape := parse_tape_view) -> i32 (
+    lines := tape.tape,
+    at := mut tape.origin,
+    while not (lines@.ends_line_at(lines@.index_of(at, 1))) ( at = lines@.index_of(at, 1) ),
+    return at
+),
+# Puts `look`, which comes before every word that waits, in the line's first place, left of any stretch it stands in.
 before_all := type (
     parse_rank := static pub f64 60,
     associativity := static pub left,
     parse := static pub fn (tape := parsing_tape) -> void! ( ),
-    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try puts_look(tape, tape.tape@.first()) )
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try puts(tape, tape.tape@.first(), «look») )
 ),
 # Does so in the line's last place, past the words that wait.
 after_all := type (
     parse_rank := static pub f64 60,
     associativity := static pub left,
     parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! ( try puts(tape, last_place(tape), «look») )
+),
+# Puts `shy` in the line's first and last place.
+hems := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
     parse_on := static pub fn (tape := parse_tape_view) -> void! (
-        lines := tape.tape,
-        at := mut tape.origin,
-        while not (lines@.ends_line_at(lines@.index_of(at, 1))) ( at = lines@.index_of(at, 1) ),
-        try puts_look(tape, at)
+        try puts(tape, tape.tape@.first(), «shy»),
+        try puts(tape, last_place(tape), «shy»)
+    )
+),
+# Is finished, and refused all the same.
+balks := type (
+    parse_rank := static pub f64 94,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        try tape.tape@.set_parsed_at(tape.origin, true),
+        error.operands «it balks»
+    )
+),
+# Whether every word of the line has had its turn, and none was refused.
+is_built := fn (tape := parse_tape_view) -> bool (
+    end := scope._build_to_end(tape.tape) catch ( return false ),
+    return true
+),
+# Puts `hems` and `balks` in the two places to its right, builds the line, and goes on past the refusal.
+catches := type (
+    parse_rank := static pub f64 60,
+    associativity := static pub left,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        try puts(tape, tape.index_of(1), «hems»),
+        try puts(tape, tape.index_of(2), «balks»),
+        built := is_built(tape)
+    )
+),
+# Links itself to the word two to its right as well, which moves it.
+links := type (
+    parse_rank := static pub f64 72,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! ( ),
+    parse_on := static pub fn (tape := parse_tape_view) -> void! (
+        tape.tape@.multiple_links = true,
+        try tape.tape@.set_parsed_at(tape.origin, true),
+        moved := try tape.tape@.link(tape.origin, tape.index_of(2))
     )
 ),
 # Hands its place on to `look`.

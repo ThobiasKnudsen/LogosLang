@@ -10241,6 +10241,12 @@ fn the_driver_written_in_logos_gives_each_word_its_turn_in_order() {
         "after_all 1 + 2 + 3",
         "1 by 2 drives before_all 3 + 4",
         "1 by 2 by 3 drives 4 before_all 5 + 6 drives 7 + 8",
+        "1 drives 2 drives before_all 3 + 4 + 5",
+        // What a line wrote before it was refused is there for the line around it, at both ends of it.
+        "1 catches 2 3 rises 4",
+        // A word that `link` moved stands at a place past the end of its line.
+        "1 + 2 links 3 + 4",
+        "1 (links) 2 (shy) 3",
     ];
     texts.extend(written.map(String::from));
     let given = turns_by_both(&texts);
